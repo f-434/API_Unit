@@ -31,6 +31,9 @@ docker compose ps
 
 首次访问浏览器会提示证书不受信任，这是自签名证书的正常提示。将 Caddy 的根证书导入系统或浏览器的“受信任的根证书颁发机构”后即可消除警告：
 
+- 在「设置 → HTTPS 根证书」直接导出 `apiunit-root-ca.crt`（需访问 HTTPS 且使用仓库自带的 Caddyfile）。
+- 或从容器复制：
+
 ```bash
 docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ./apiunit-root.crt
 ```

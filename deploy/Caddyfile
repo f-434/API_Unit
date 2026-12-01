@@ -13,16 +13,27 @@
 https://{$SITE_HOST:localhost}:8788 {
 	tls internal
 
-	encode zstd gzip
-
-	header {
-		# 隐藏后端技术栈信息
-		-Server
+	# 供设置页导出内置 CA 根证书；只暴露证书本身，不暴露私钥。
+	handle /apiunit-root-ca.crt {
+		root * /data/caddy/pki/authorities/local
+		rewrite * /root.crt
+		header Content-Type "application/x-x509-ca-cert"
+		header Content-Disposition "attachment; filename=apiunit-root-ca.crt"
+		file_server
 	}
 
-	reverse_proxy apiunit:8788 {
-		# 覆盖客户端自带的转发头，确保后端登录限流拿到真实来源 IP
-		header_up X-Real-IP {remote_host}
-		header_up X-Forwarded-For {remote_host}
+	handle {
+		encode zstd gzip
+
+		header {
+			# 隐藏后端技术栈信息
+			-Server
+		}
+
+		reverse_proxy apiunit:8788 {
+			# 覆盖客户端自带的转发头，确保后端登录限流拿到真实来源 IP
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
+		}
 	}
 }

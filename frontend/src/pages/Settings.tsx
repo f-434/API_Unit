@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Descriptions, Input, InputNumber, Popconfirm, Space, Tag, message } from 'antd'
 import {
-  CloudDownloadOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined, SaveOutlined, SyncOutlined,
+  CloudDownloadOutlined, DeleteOutlined, DownloadOutlined, PlusOutlined, ReloadOutlined, SaveOutlined, SyncOutlined,
 } from '@ant-design/icons'
 import { api } from '../api'
 import type { TokenFamilyNode } from '../types'
@@ -234,6 +234,19 @@ export default function Settings() {
   const tokenizerDir = meta?.tokenizers?.tokenizerDir || ''
   const offline = meta?.tokenizers?.offline ?? settings?.offline ?? false
 
+  // 根证书由 Caddy 同源提供；HEAD 探测避免在非内置 CA 的部署里显示无效入口。
+  const https = window.location.protocol === 'https:'
+  const { data: rootCertReady } = useQuery({
+    queryKey: ['rootCert'],
+    enabled: https,
+    retry: false,
+    staleTime: 5 * 60 * 1000,
+    queryFn: async () => {
+      const res = await fetch('/apiunit-root-ca.crt', { method: 'HEAD' })
+      return res.ok && (res.headers.get('content-disposition') || '').includes('attachment')
+    },
+  })
+
   return (
     <>
       <PageHeader title="设置" />
@@ -250,6 +263,16 @@ export default function Settings() {
           <Descriptions.Item label="当前运行中的测试">{settings?.activeRuns ?? 0} / {settings?.maxConcurrentRuns ?? '-'}</Descriptions.Item>
         </Descriptions>
       </div>
+
+      {https && rootCertReady && (
+        <div className="panel">
+          <div className="panel-title">HTTPS 根证书</div>
+          <Space wrap>
+            <Button icon={<DownloadOutlined />} href="/apiunit-root-ca.crt">导出根证书</Button>
+            <span className="muted">导入「受信任的根证书颁发机构」后重启浏览器，自签名警告即消失。</span>
+          </Space>
+        </div>
+      )}
 
       <div className="panel">
         <div className="panel-title">本地分词器</div>
