@@ -23,6 +23,8 @@ type Config struct {
 	TokenizerDir      string
 	Offline           bool
 	Version           string
+	// EnvFile 记录本地启动时加载的 .env 路径；为空表示仅使用进程环境变量。
+	EnvFile string
 
 	// CookieSecure 强制会话 Cookie 带 Secure 标记；为 false 时按请求是否为 HTTPS 自动判断。
 	CookieSecure bool
@@ -42,7 +44,10 @@ type Config struct {
 }
 
 func Load() *Config {
+	// 先加载 .env，再读取环境变量，保证本地直接运行时配置与 Docker 部署一致。
+	envFile := loadDotEnv()
 	cfg := &Config{
+		EnvFile:           envFile,
 		Addr:              env("ADDR", "127.0.0.1:8788"),
 		DataDir:           env("DATA_DIR", "./data"),
 		WebDir:            env("WEB_DIR", ""),

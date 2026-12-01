@@ -77,7 +77,7 @@ function RequestDiffOverview({ report, live, running }: { report?: RequestDiffRe
           ))}
         </div>
       </div>
-      <AuditReportView report={report.audit} />
+      <AuditReportView report={report.audit} allowBaseline={false} />
       <NotesCollapse title="快照边界" notes={report.notes} />
     </div>
   )

@@ -34,6 +34,9 @@ func main() {
 	config.HardenProcess()
 	cfg := config.Load()
 	netguard.Configure(cfg.AllowInsecureUpstream)
+	if cfg.EnvFile != "" {
+		log.Printf("已加载配置 %s（ALLOW_INSECURE_UPSTREAM=%v）", cfg.EnvFile, cfg.AllowInsecureUpstream)
+	}
 	if !cfg.AuthEnabled() {
 		log.Printf("警告：未设置 AUTH_PASSWORD，登录校验已关闭；仅应在本机调试时使用")
 	}

@@ -1,16 +1,25 @@
+import { useState } from 'react'
 import ScrollTable from './ScrollTable'
 import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS } from '../pagination'
-import { Button, Popconfirm, Space, Tag, Typography, message } from 'antd'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { api } from '../api'
+import { Button, Space, Tag, Typography } from 'antd'
 import type { AuditCell, AuditReport } from '../types'
 import { Kpi, EmptyPanel, NotesCollapse, ResponseModelCell, VerdictTag } from './common'
 import {
   auditCellStats, fmtCost, fmtMs, fmtNum, fmtPct, fmtInt, requestSuccessRate, targetAuditStats,
 } from '../format'
 import { BarChart } from './charts'
+import SaveBaselineModal from './SaveBaselineModal'
 
-function CellView({ c, onSave }: { c?: AuditCell; onSave?: (tokens: number) => void }) {
+type BaselineTarget = {
+  promptId: string
+  promptName: string
+  tokens: number
+  targetCaliber?: string
+  targetModel?: string
+  protocol?: string
+}
+
+function CellView({ c, onSave }: { c?: AuditCell; onSave?: () => void }) {
   if (!c) return <span className="muted">-</span>
   const manual = c.localSource === 'manual'
   const tokens = Math.round(c.medianInput)
@@ -29,38 +38,22 @@ function CellView({ c, onSave }: { c?: AuditCell; onSave?: (tokens: number) => v
         {c.success}/{c.count} 成功 · {fmtMs(c.avgLatencyMs)}
         {c.missingUsage > 0 && <span style={{ color: '#d97706' }}> · 缺 usage {c.missingUsage}</span>}
         {onSave && tokens > 0 && c.success > 0 && (
-          <Popconfirm
-            title={`将 ${tokens} tok 存为该提示词在 ${c.tokenFamily} 的基准？`}
-            description="会覆盖该路径下已有的校准值。"
-            onConfirm={() => onSave(tokens)}
-          >
-            <Button type="link" size="small" style={{ padding: 0, height: 'auto', fontSize: 11.5 }}>存基准</Button>
-          </Popconfirm>
+          <Button type="link" size="small" style={{ padding: 0, height: 'auto', fontSize: 11.5 }} onClick={onSave}>存基准</Button>
         )}
       </div>
     </div>
   )
 }
 
-export default function AuditReportView({ report, showCharts = true, hideSummary = false }: {
+export default function AuditReportView({ report, showCharts = true, hideSummary = false, allowBaseline = true }: {
   report?: AuditReport
   showCharts?: boolean
   /** 测试详情页顶部已展示同样的汇总，避免重复。 */
   hideSummary?: boolean
+  /** 请求差异的用例不是提示词库条目，不能写入基准。 */
+  allowBaseline?: boolean
 }) {
-  const qc = useQueryClient()
-  const backfill = useMutation({
-    mutationFn: (v: { promptId: string; family: string; tokens: number }) =>
-      api.setPromptTokenReference(v.promptId, { family: v.family, tokens: v.tokens }),
-    onSuccess: () => {
-      message.success('已写入提示词基准')
-      qc.invalidateQueries({ queryKey: ['prompts'] })
-      // 模型级回填会自动登记到口径树，刷新设置页与提示词编辑器的口径。
-      qc.invalidateQueries({ queryKey: ['meta'] })
-      qc.invalidateQueries({ queryKey: ['tokenFamilies'] })
-    },
-    onError: (e: any) => message.error(e?.message || '写入失败'),
-  })
+  const [baseline, setBaseline] = useState<BaselineTarget>()
   if (!report) return <EmptyPanel text="审计报告尚未生成（测试运行中或已中断）。" />
   const audit = auditCellStats(report)
   const reqRate = requestSuccessRate(report)
@@ -79,13 +72,16 @@ export default function AuditReportView({ report, showCharts = true, hideSummary
       key: `t_${t.targetIndex}`,
       width: 220,
       render: (_: any, row: any) => {
-        const cell = row.cells.find((c: AuditCell) => c.targetIndex === t.targetIndex)
-        const family = cell?.tokenFamily
+        const cell = row.cells.find((c: AuditCell) => c.targetIndex === t.targetIndex) as AuditCell | undefined
         return (
           <CellView
             c={cell}
-            onSave={family
-              ? tokens => backfill.mutate({ promptId: row.promptId, family, tokens })
+            onSave={allowBaseline && cell
+              ? () => setBaseline({
+                promptId: row.promptId, promptName: row.promptName,
+                tokens: Math.round(cell.medianInput), targetCaliber: cell.tokenFamily,
+                targetModel: t.model, protocol: t.protocol,
+              })
               : undefined}
           />
         )
@@ -209,6 +205,18 @@ export default function AuditReportView({ report, showCharts = true, hideSummary
       </div>
 
       <NotesCollapse notes={report.notes} />
+
+      <SaveBaselineModal
+        open={!!baseline}
+        promptId={baseline?.promptId || ''}
+        promptName={baseline?.promptName || ''}
+        tokens={baseline?.tokens || 0}
+        targetCaliber={baseline?.targetCaliber}
+        targetModel={baseline?.targetModel}
+        protocol={baseline?.protocol}
+        reportTargets={report.targets}
+        onClose={() => setBaseline(undefined)}
+      />
     </div>
   )
 }
