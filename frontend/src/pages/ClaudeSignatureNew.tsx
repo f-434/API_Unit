@@ -1,15 +1,17 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import {
-  Alert, Button, Col, Form, Input, InputNumber, Row, Select, Space, Switch, Tag, Tooltip, message,
+  Alert, Button, Col, Drawer, Form, Input, InputNumber, Row, Select, Space, Switch, Tag, Tooltip, Upload, message,
 } from 'antd'
 import {
-  DeleteOutlined, PlayCircleOutlined, PlusOutlined, SafetyCertificateOutlined,
+  DeleteOutlined, FileSearchOutlined, PlayCircleOutlined, PlusOutlined, SafetyCertificateOutlined, UploadOutlined,
 } from '@ant-design/icons'
 import { api } from '../api'
 import { PageHeader, SummaryLine } from '../components/common'
+import { SignatureDetails } from '../components/SignatureDetails'
 import { ModelMultiSelect, TargetSelect, useTargets } from '../components/TargetModel'
+import type { ClaudeSignatureParseResponse } from '../types'
 
 interface Row {
   targetId: string
@@ -36,6 +38,10 @@ const EFFORT_OPTIONS = [
   { value: 'max', label: 'max' },
 ]
 
+// 与后端 /api/claude-signature/parse 的上限保持一致。
+const MAX_PARSE_ITEMS = 200
+const MAX_PARSE_BYTES = 2 * 1024 * 1024
+
 export default function ClaudeSignatureNew() {
   const navigate = useNavigate()
   const qc = useQueryClient()
@@ -46,6 +52,61 @@ export default function ClaudeSignatureNew() {
   const count = Form.useWatch('count', form) || 5
   const concurrency = Form.useWatch('concurrency', form) || 2
   const thinking = Form.useWatch('thinking', form) || 'auto'
+  const [parseOpen, setParseOpen] = useState(false)
+  const [parseText, setParseText] = useState('')
+  const [parseResult, setParseResult] = useState<ClaudeSignatureParseResponse>()
+  const [parsing, setParsing] = useState(false)
+  const parseSeq = useRef(0)
+
+  // 离线解析与采样共用同一套 protobuf 解析器，结果不写入测试历史。
+  const runParse = async () => {
+    const text = parseText.trim()
+    if (!text) return message.error('请粘贴至少一个签名')
+    if (text.length > MAX_PARSE_BYTES) return message.error('文本过大（上限 2MB）')
+    const lines = text.split(/\r?\n/).filter(s => {
+      const line = s.trim()
+      return line && !line.startsWith('#')
+    })
+    if (!lines.length) return message.error('请粘贴至少一个签名')
+    if (lines.length > MAX_PARSE_ITEMS) return message.error(`一次最多解析 ${MAX_PARSE_ITEMS} 个签名`)
+    const seq = ++parseSeq.current
+    setParsing(true)
+    setParseResult(undefined)
+    try {
+      // 文本按行交给后端解析，避免前后端各维护一套行拆分逻辑。
+      const res = await api.parseClaudeSignatures({ text })
+      if (seq === parseSeq.current) setParseResult(res)
+    } catch (e: any) {
+      if (seq === parseSeq.current) message.error(e?.message || '解析失败')
+    } finally {
+      if (seq === parseSeq.current) setParsing(false)
+    }
+  }
+
+  const importFile = async (file: File) => {
+    if (file.size > MAX_PARSE_BYTES) {
+      message.error('文件过大（上限 2MB）')
+      return false
+    }
+    try {
+      const text = await file.text()
+      if (text.length > MAX_PARSE_BYTES) {
+        message.error('文件过大（上限 2MB）')
+        return false
+      }
+      setParseText(prev => (prev.trim() ? `${prev.replace(/\s*$/, '')}\n${text}` : text))
+    } catch {
+      message.error('读取文件失败')
+    }
+    return false
+  }
+
+  const clearParse = () => {
+    parseSeq.current++
+    setParseText('')
+    setParseResult(undefined)
+    setParsing(false)
+  }
 
   const validRows = useMemo(
     () => rows.filter(r => r.targetId && r.models.length > 0),
@@ -108,7 +169,10 @@ export default function ClaudeSignatureNew() {
 
   return (
     <>
-      <PageHeader title={<Space><SafetyCertificateOutlined /> 新建 signature 签名核验</Space>} />
+      <PageHeader
+        title={<Space><SafetyCertificateOutlined /> 新建 signature 签名核验</Space>}
+        extra={<Button icon={<FileSearchOutlined />} onClick={() => setParseOpen(true)}>解析已有签名</Button>}
+      />
 
       <Form
         form={form}
@@ -268,6 +332,53 @@ export default function ClaudeSignatureNew() {
           </Tooltip>
         </div>
       </Form>
+
+      <Drawer
+        open={parseOpen}
+        onClose={() => setParseOpen(false)}
+        width={860}
+        title="离线解析签名"
+      >
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          <Input.TextArea
+            className="code-input"
+            autoSize={{ minRows: 6, maxRows: 14 }}
+            value={parseText}
+            onChange={e => setParseText(e.target.value)}
+            placeholder="每行一个签名；空行和以 # 开头的行会被忽略，也可以导入 txt。"
+          />
+          <Space wrap>
+            <Upload accept=".txt,.sig,text/plain" showUploadList={false} beforeUpload={importFile}>
+              <Button icon={<UploadOutlined />}>导入 txt</Button>
+            </Upload>
+            <Button type="primary" loading={parsing} onClick={runParse}>解析</Button>
+            <Button onClick={clearParse}>清空</Button>
+            {parseResult && (
+              <Space size={6}>
+                <Tag>共 {parseResult.summary.total}</Tag>
+                <Tag color="green">成功 {parseResult.summary.ok}</Tag>
+                {!!parseResult.summary.failed && <Tag color="red">失败 {parseResult.summary.failed}</Tag>}
+              </Space>
+            )}
+          </Space>
+          {parseResult?.items.map((item, i) => (
+            item.error ? (
+              <Alert
+                key={`${item.label}-${i}`}
+                type="error"
+                showIcon
+                message={`${item.label} 解析失败`}
+                description={item.error}
+              />
+            ) : item.signature ? (
+              <div key={`${item.label}-${i}`}>
+                <div className="field-label">{item.label}</div>
+                <SignatureDetails sig={item.signature} index={i} />
+              </div>
+            ) : null
+          ))}
+        </Space>
+      </Drawer>
     </>
   )
 }

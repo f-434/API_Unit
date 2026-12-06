@@ -1,5 +1,5 @@
 import type {
-  Attack, DiffResponse, ImageDetectionConfigResponse, Item, ItemDetail, Kind, Live, Meta,
+  Attack, ClaudeSignatureParseResponse, DiffResponse, ImageDetectionConfigResponse, Item, ItemDetail, Kind, Live, Meta,
   Paged, Price, Prompt, Run, RunRow, RunView, Snapshot, SnapshotDetail, Target, TokenFamilyNode,
   TokenizerStatus,
 } from './types'
@@ -97,6 +97,9 @@ export const api = {
   createAuthenticityTemplate: (body: any) => post<{ item: any }>('/api/authenticity/templates', body),
   publishAuthenticityTemplate: (id: string) => post<{ ok: boolean }>(`/api/authenticity/templates/${id}/publish`),
   archiveAuthenticityTemplate: (id: string) => post<{ ok: boolean }>(`/api/authenticity/templates/${id}/archive`),
+
+  parseClaudeSignatures: (body: { items?: { label?: string; signature: string }[]; text?: string }) =>
+    post<ClaudeSignatureParseResponse>('/api/claude-signature/parse', body),
 
   imageDetectionConfig: () => get<ImageDetectionConfigResponse>('/api/image-detection/config'),
   saveImageDetectionConfig: (body: {

@@ -1020,3 +1020,15 @@ export interface SignatureReport {
   summary: SignatureSummary
   notes: string[]
 }
+
+/** 离线解析：单个签名的结果，失败时 error 带原因。 */
+export interface ClaudeSignatureParseItem {
+  label: string
+  signature?: SignatureInfo
+  error?: string
+}
+
+export interface ClaudeSignatureParseResponse {
+  items: ClaudeSignatureParseItem[]
+  summary: { total: number; ok: number; failed: number }
+}
