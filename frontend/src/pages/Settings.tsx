@@ -234,7 +234,7 @@ export default function Settings() {
   const tokenizerDir = meta?.tokenizers?.tokenizerDir || ''
   const offline = meta?.tokenizers?.offline ?? settings?.offline ?? false
 
-  // 根证书由 Caddy 同源提供；HEAD 探测避免在非内置 CA 的部署里显示无效入口。
+  // 根证书由 Caddy 同源提供；HEAD 探测避免把 SPA 回退的 HTML 当成证书。
   const https = window.location.protocol === 'https:'
   const { data: rootCertReady } = useQuery({
     queryKey: ['rootCert'],
@@ -242,8 +242,9 @@ export default function Settings() {
     retry: false,
     staleTime: 5 * 60 * 1000,
     queryFn: async () => {
-      const res = await fetch('/apiunit-root-ca.crt', { method: 'HEAD' })
-      return res.ok && (res.headers.get('content-disposition') || '').includes('attachment')
+      const res = await fetch('/apiunit-root-ca.crt', { method: 'HEAD', cache: 'no-store' })
+      if (!res.ok) return false
+      return !(res.headers.get('content-type') || '').toLowerCase().includes('text/html')
     },
   })
 
@@ -264,13 +265,17 @@ export default function Settings() {
         </Descriptions>
       </div>
 
-      {https && rootCertReady && (
+      {https && rootCertReady !== undefined && (
         <div className="panel">
           <div className="panel-title">HTTPS 根证书</div>
-          <Space wrap>
-            <Button icon={<DownloadOutlined />} href="/apiunit-root-ca.crt">导出根证书</Button>
-            <span className="muted">导入「受信任的根证书颁发机构」后重启浏览器，自签名警告即消失。</span>
-          </Space>
+          {rootCertReady ? (
+            <Space wrap>
+              <Button icon={<DownloadOutlined />} href="/apiunit-root-ca.crt">导出根证书</Button>
+              <span className="muted">导入「受信任的根证书颁发机构」后重启浏览器，自签名警告即消失。</span>
+            </Space>
+          ) : (
+            <span className="muted">未检测到内置 CA 根证书；请确认已更新 deploy/Caddyfile 并重启 Caddy。</span>
+          )}
         </div>
       )}
 
