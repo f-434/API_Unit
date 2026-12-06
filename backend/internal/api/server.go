@@ -71,6 +71,7 @@ func (s *Server) Router() http.Handler {
 		pr.Get("/api/authenticity/templates/{id}", s.handleAuthenticityTemplateGet)
 		pr.Post("/api/authenticity/templates/{id}/publish", s.handleAuthenticityTemplatePublish)
 		pr.Post("/api/authenticity/templates/{id}/archive", s.handleAuthenticityTemplateArchive)
+		pr.Post("/api/claude-signature/parse", s.handleClaudeSignatureParse)
 
 		pr.Get("/api/targets", s.handleTargetsList)
 		pr.Post("/api/targets", s.handleTargetCreate)

@@ -399,6 +399,7 @@ Base URL 支持带或不带 `/v1`、`/v1beta`、`/v1/chat/completions` 等后缀
 - 无法验证密码学签名：客户端拿不到 Anthropic 的验签公钥；`通过` 只表示结构与元数据未发现矛盾。
 - 部分签名版本按设计只含 block type，缺少 model / UUID / 时间戳属于正常情况。
 - 请求 JSON / 响应 JSON 仍按项目通用明细保存；导出 CSV 会改为签名专用列。
+- **离线解析**：页面「解析已有签名」可粘贴或导入按行分隔的签名，复用同一 protobuf 解析器；结果不写入测试历史，等价脚本的 `--parse` / `--parse-file`。离线输入只有签名本身，按 thinking 处理；`redacted_thinking` 的 data 不是 protobuf 签名，会按解析失败处理。
 
 ---
 
@@ -432,6 +433,7 @@ Base URL 支持带或不带 `/v1`、`/v1beta`、`/v1/chat/completions` 等后缀
 | GET | `/api/diffs/export` | Diff 报告 JSON/HTML |
 | GET | `/api/runs/{id}/export` | 测试报告 JSON/HTML/CSV |
 | GET/POST | `/api/authenticity/config` | 模型真实性的 MCP / 证明页配置（headers 加密存储，读取时打码） |
+| POST | `/api/claude-signature/parse` | 离线解析 thinking 签名（等价 `--parse` / `--parse-file`），不写入测试历史 |
 | GET/POST | `/api/image-detection/config` | 生图检测的在线验签 Base URL / OpenAI API Key（加密存储，读取时打码） |
 | GET | `/api/image-detection/images/{runId}/{file}` | 生图检测图片；免登录、允许跨域，供 Adobe Inspect 等在线校验站点抓取 |
 
