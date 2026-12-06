@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { Alert, Button, Tag } from 'antd'
 import {
-  ApiOutlined, BugOutlined, DiffOutlined, FileSearchOutlined, ThunderboltOutlined,
+  ApiOutlined, BugOutlined, DatabaseOutlined, DiffOutlined, FileSearchOutlined, ThunderboltOutlined,
   SafetyCertificateOutlined, PictureOutlined,
 } from '@ant-design/icons'
 import { api } from '../api'
@@ -12,6 +12,7 @@ import { fmtDuration, fmtPct, fmtTime } from '../format'
 
 const quick = [
   { key: '/stress/new', icon: <ThunderboltOutlined />, title: '并发压测', color: '#165dff' },
+  { key: '/cache-hit/new', icon: <DatabaseOutlined />, title: '缓存命中', color: '#16a34a' },
   { key: '/audit/new', icon: <FileSearchOutlined />, title: 'Token 审计', color: '#d97706' },
   { key: '/request-audit/new', icon: <DiffOutlined />, title: '请求差异审计', color: '#7c3aed' },
   { key: '/injection/new', icon: <BugOutlined />, title: '提示词注入', color: '#dc2626' },

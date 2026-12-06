@@ -66,6 +66,7 @@ export default function History() {
           <Select key="kind" allowClear placeholder="全部类型" value={kind} onChange={v => { setKind(v); setPage(1) }} style={{ width: 150 }}
             options={[
               { value: 'stress', label: '并发压测' },
+              { value: 'cache_hit', label: '缓存命中' },
               { value: 'token_audit', label: 'Token 审计' },
               { value: 'request_diff', label: '请求差异审计' },
               { value: 'injection', label: '提示词注入' },

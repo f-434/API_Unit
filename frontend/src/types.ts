@@ -1,4 +1,4 @@
-export type Kind = 'stress' | 'token_audit' | 'request_diff' | 'injection' | 'authenticity' | 'image_detection' | 'claude_signature'
+export type Kind = 'stress' | 'token_audit' | 'request_diff' | 'injection' | 'authenticity' | 'image_detection' | 'cache_hit' | 'claude_signature'
 export type Protocol = 'auto' | 'openai' | 'claude' | 'gemini'
 export type RunStatus = 'queued' | 'running' | 'completed' | 'stopped' | 'failed' | 'interrupted'
 
@@ -299,6 +299,76 @@ export interface RunSummary {
   models?: string[]
   targets?: TargetRef[]
   data?: any
+}
+
+export type CacheHitStatus = 'hit' | 'miss' | 'error'
+
+/** 缓存命中测试的单条请求。 */
+export interface CacheHitRequest {
+  index: number
+  targetId: string
+  targetName: string
+  model: string
+  protocol: string
+  requestTime: number
+  warmup: boolean
+  status: CacheHitStatus
+  httpStatus: number
+  latencyMs: number
+  promptTokens: number
+  cachedTokens: number
+  cacheWriteTokens: number
+  cacheRatio: number
+  region?: string
+  regionHeader?: string
+  requestId?: string
+  error?: string
+  cost: number
+}
+
+export interface CacheHitModel {
+  targetId: string
+  targetName: string
+  model: string
+  protocol: string
+  endpoint?: string
+  requests: number
+  succeeded: number
+  failed: number
+  warmups: number
+  hits: number
+  hitRate: number
+  inputTokens: number
+  cachedTokens: number
+  cacheRate: number
+  avgLatencyMs: number
+  regions?: Record<string, number>
+  error?: string
+}
+
+export interface CacheHitSummary {
+  models: number
+  requests: number
+  planned: number
+  succeeded: number
+  failed: number
+  warmups: number
+  hits: number
+  hitRate: number
+  inputTokens: number
+  cachedTokens: number
+  cacheRate: number
+  avgLatencyMs: number
+  regions?: Record<string, number>
+  elapsedMs: number
+  cost: number
+}
+
+export interface CacheHitReport {
+  models: CacheHitModel[]
+  requests: CacheHitRequest[]
+  summary: CacheHitSummary
+  notes: string[]
 }
 
 export interface Run {

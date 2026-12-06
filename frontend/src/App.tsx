@@ -14,6 +14,7 @@ import {
   BugOutlined,
   CloudServerOutlined,
   DashboardOutlined,
+  DatabaseOutlined,
   FileSearchOutlined,
   ExperimentOutlined,
   HistoryOutlined,
@@ -33,6 +34,7 @@ import Attacks from "./pages/Attacks";
 import Prices from "./pages/Prices";
 import Settings from "./pages/Settings";
 import StressNew from "./pages/StressNew";
+import CacheHitNew from "./pages/CacheHitNew";
 import AuditNew from "./pages/AuditNew";
 import RequestDiffNew from "./pages/RequestDiffNew";
 import InjectionNew from "./pages/InjectionNew";
@@ -50,6 +52,7 @@ const { Sider, Header, Content } = Layout;
 const menuItems = [
   { key: "/", icon: <DashboardOutlined />, label: "概览" },
   { key: "/stress/new", icon: <ThunderboltOutlined />, label: "并发压测" },
+  { key: "/cache-hit/new", icon: <DatabaseOutlined />, label: "缓存命中" },
   { key: "/audit/new", icon: <FileSearchOutlined />, label: "Token 审计" },
   { key: "/request-audit/new", icon: <DiffOutlined />, label: "请求差异审计" },
   { key: "/injection/new", icon: <BugOutlined />, label: "提示词注入" },
@@ -128,6 +131,7 @@ function Shell({ children }: { children: React.ReactNode }) {
     if (p.startsWith("/image-detection")) return ["/image-detection/new"];
     if (p.startsWith("/claude/signature")) return ["/claude/signature"];
     if (p.startsWith("/stress")) return ["/stress/new"];
+    if (p.startsWith("/cache-hit")) return ["/cache-hit/new"];
     return [];
   }, [location.pathname]);
 
@@ -204,6 +208,7 @@ export default function App() {
               <Routes>
                 <Route path="/" element={<Dashboard />} />
                 <Route path="/stress/new" element={<StressNew />} />
+                <Route path="/cache-hit/new" element={<CacheHitNew />} />
                 <Route path="/audit/new" element={<AuditNew />} />
                 <Route path="/request-audit/new" element={<RequestDiffNew />} />
                 <Route path="/injection/new" element={<InjectionNew />} />

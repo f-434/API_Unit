@@ -70,6 +70,10 @@ type ExecRequest struct {
 	// recorded/persisted. Modules use it to attach verdicts or judge results.
 	PostProcess func(ctx context.Context, it *model.Item)
 
+	// PostProcessOutcome 在 HTTP 响应解析完成后、PostProcess 之前调用。
+	// 需要读取响应头（例如提取 Region）但不想落库整组响应头的模块使用它。
+	PostProcessOutcome func(it *model.Item, out *protocol.Outcome)
+
 	// RequestOverride allows a module to send a fully customized request
 	// (tools, history, multimodal parts, safety settings, ...).
 	RequestOverride *protocol.ChatRequest
@@ -691,6 +695,9 @@ func (s *Session) Exec(ctx context.Context, req ExecRequest) (model.Item, bool) 
 	endpoint := ""
 	if out != nil {
 		endpoint = out.Endpoint
+	}
+	if req.PostProcessOutcome != nil && out != nil {
+		req.PostProcessOutcome(&it, out)
 	}
 	if req.PostProcess != nil {
 		req.PostProcess(ctx, &it)

@@ -64,6 +64,7 @@ export const kindLabel = (k?: string) => {
     case 'injection': return '提示词注入'
     case 'authenticity': return '模型真实性'
     case 'image_detection': return '生图检测'
+    case 'cache_hit': return '缓存命中'
     case 'claude_signature': return 'signature 签名核验'
     default: return k || '-'
   }
@@ -77,6 +78,7 @@ export const kindColor = (k?: string) => {
     case 'injection': return 'red'
     case 'authenticity': return 'cyan'
     case 'image_detection': return 'magenta'
+    case 'cache_hit': return 'lime'
     case 'claude_signature': return 'geekblue'
     default: return 'default'
   }
