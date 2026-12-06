@@ -14,6 +14,7 @@ import (
 
 	"apiunit/internal/model"
 	"apiunit/internal/modules/authenticity"
+	"apiunit/internal/modules/cachehit"
 	"apiunit/internal/modules/claudesignature"
 	"apiunit/internal/modules/imagedetection"
 	"apiunit/internal/modules/injection"
@@ -42,6 +43,7 @@ type exportData struct {
 	Injection       *injection.Report
 	Authenticity    *authenticity.Report
 	ImageDetection  *imagedetection.Report
+	CacheHit        *cachehit.Report
 	ClaudeSignature *claudesignature.Report
 }
 
@@ -97,6 +99,10 @@ func (s *Server) exportJSON(w http.ResponseWriter, r *http.Request, view *model.
 func (s *Server) exportCSV(w http.ResponseWriter, id string) {
 	if run, err := s.store.GetRun(id); err == nil && run.Kind == model.KindClaudeSignature {
 		s.exportSignatureCSV(w, id, run)
+		return
+	}
+	if run, err := s.store.GetRun(id); err == nil && run.Kind == model.KindCacheHit {
+		s.exportCacheHitCSV(w, id, run)
 		return
 	}
 	items, err := s.store.ListItemsAll(id, 0, false)
@@ -193,6 +199,39 @@ func (s *Server) exportSignatureCSV(w http.ResponseWriter, id string, run *model
 	}
 }
 
+// exportCacheHitCSV 输出缓存命中专用列；通用 items CSV 不含 Region、命中状态与缓存占比。
+func (s *Server) exportCacheHitCSV(w http.ResponseWriter, id string, run *model.Run) {
+	var summary model.RunSummary
+	if run.Summary != "" {
+		_ = json.Unmarshal([]byte(run.Summary), &summary)
+	}
+	var report cachehit.Report
+	if summary.Data != nil {
+		if raw, err := json.Marshal(summary.Data); err == nil {
+			_ = json.Unmarshal(raw, &report)
+		}
+	}
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="apiunit-%s-cache-hit.csv"`, id))
+	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF}) // UTF-8 BOM for Excel
+	cw := csv.NewWriter(w)
+	defer cw.Flush()
+	_ = cw.Write([]string{
+		"index", "request_time", "target", "model", "warmup", "status", "http_status",
+		"prompt_tokens", "cached_tokens", "cache_write_tokens", "cache_ratio",
+		"latency_ms", "region", "region_header", "request_id", "cost", "error",
+	})
+	for _, r := range report.Requests {
+		_ = cw.Write([]string{
+			strconv.Itoa(r.Index), time.UnixMilli(r.RequestTime).Format(time.RFC3339),
+			r.TargetName, r.Model, strconv.FormatBool(r.Warmup), r.Status, strconv.Itoa(r.HTTPStatus),
+			strconv.Itoa(r.PromptTokens), strconv.Itoa(r.CachedTokens), strconv.Itoa(r.CacheWriteTokens),
+			fmt.Sprintf("%.2f", r.CacheRatio), fmt.Sprintf("%.2f", r.LatencyMs),
+			r.Region, r.RegionHeader, r.RequestID, fmt.Sprintf("%.6f", r.Cost), r.Error,
+		})
+	}
+}
+
 func joinNonEmpty(values []string) string {
 	out := make([]string, 0, len(values))
 	for _, v := range values {
@@ -254,6 +293,11 @@ func (s *Server) exportHTML(w http.ResponseWriter, view *model.RunView) {
 			if json.Unmarshal(raw, &rep) == nil {
 				data.ImageDetection = &rep
 			}
+		case model.KindCacheHit:
+			var rep cachehit.Report
+			if json.Unmarshal(raw, &rep) == nil {
+				data.CacheHit = &rep
+			}
 		case model.KindClaudeSignature:
 			var rep claudesignature.Report
 			if json.Unmarshal(raw, &rep) == nil {
@@ -298,6 +342,7 @@ var reportTemplate = template.Must(template.New("report").Funcs(template.FuncMap
 	},
 	"num":      func(v int64) string { return strconv.FormatInt(v, 10) },
 	"duration": durationText,
+	"unixms":   formatMs,
 	"kindLabel": func(k model.RunKind) string {
 		switch k {
 		case model.KindStress:
@@ -312,6 +357,8 @@ var reportTemplate = template.Must(template.New("report").Funcs(template.FuncMap
 			return "模型真实性"
 		case model.KindImageDetection:
 			return "生图检测"
+		case model.KindCacheHit:
+			return "缓存命中"
 		case model.KindClaudeSignature:
 			return "signature 签名核验"
 		}
@@ -346,6 +393,28 @@ var reportTemplate = template.Must(template.New("report").Funcs(template.FuncMap
 			return "bad"
 		case "warn":
 			return "warn"
+		}
+		return "muted"
+	},
+	"cacheHitStatusLabel": func(s string) string {
+		switch s {
+		case "hit":
+			return "命中"
+		case "miss":
+			return "未命中"
+		case "error":
+			return "失败"
+		}
+		return s
+	},
+	"cacheHitStatusClass": func(s string) string {
+		switch s {
+		case "hit":
+			return "ok"
+		case "miss":
+			return "warn"
+		case "error":
+			return "bad"
 		}
 		return "muted"
 	},
@@ -740,6 +809,40 @@ footer{color:var(--muted);text-align:center;font-size:12px;margin-top:28px}
 </table>
 {{end}}
 <ul class="notes">{{range .ImageDetection.Notes}}<li>{{.}}</li>{{end}}</ul>
+</section>
+{{end}}
+
+{{if .CacheHit}}
+<section>
+<h2>缓存命中</h2>
+<div class="cards">
+<div class="card"><span>模型</span><b>{{.CacheHit.Summary.Models}}</b></div>
+<div class="card"><span>实测 / 计划</span><b>{{.CacheHit.Summary.Requests}} / {{.CacheHit.Summary.Planned}}</b></div>
+<div class="card"><span>命中率</span><b class="ok">{{pct .CacheHit.Summary.HitRate}}</b></div>
+<div class="card"><span>缓存 Token 占比</span><b>{{pct .CacheHit.Summary.CacheRate}}</b></div>
+<div class="card"><span>输入 / 缓存 Token</span><b>{{.CacheHit.Summary.InputTokens}} / {{.CacheHit.Summary.CachedTokens}}</b></div>
+<div class="card"><span>失败</span><b class="bad">{{.CacheHit.Summary.Failed}}</b></div>
+</div>
+<h3>模型汇总</h3>
+<table><tr><th>上游</th><th>模型</th><th class="right">请求</th><th class="right">成功 / 失败</th><th class="right">命中率</th><th class="right">缓存占比</th><th class="right">输入 / 缓存</th><th class="right">平均耗时</th><th>Region</th><th>错误</th></tr>
+{{range .CacheHit.Models}}<tr>
+<td>{{.TargetName}}</td><td class="mono">{{.Model}}</td><td class="right">{{.Requests}}</td>
+<td class="right"><span class="ok">{{.Succeeded}}</span> / <span class="bad">{{.Failed}}</span></td>
+<td class="right">{{pct .HitRate}}</td><td class="right">{{pct .CacheRate}}</td>
+<td class="right">{{.InputTokens}} / {{.CachedTokens}}</td><td class="right">{{ms .AvgLatencyMs}} ms</td>
+<td class="mono">{{range $r, $n := .Regions}}{{$r}} ×{{$n}} {{end}}</td><td class="mono bad">{{.Error}}</td>
+</tr>{{end}}</table>
+<h3>请求明细</h3>
+<table><tr><th>#</th><th>时间</th><th>上游</th><th>模型</th><th>类型</th><th>状态</th><th class="right">输入 / 缓存</th><th class="right">占比</th><th class="right">延迟</th><th>Region</th><th>请求 ID</th><th>错误</th></tr>
+{{range .CacheHit.Requests}}<tr>
+<td>{{.Index}}</td><td>{{unixms .RequestTime}}</td><td>{{.TargetName}}</td><td class="mono">{{.Model}}</td>
+<td>{{if .Warmup}}预热{{else}}实测{{end}}</td>
+<td class="{{cacheHitStatusClass .Status}}"><b>{{cacheHitStatusLabel .Status}}</b></td>
+<td class="right">{{.PromptTokens}} / {{.CachedTokens}}</td>
+<td class="right">{{pct .CacheRatio}}</td><td class="right">{{ms .LatencyMs}} ms</td>
+<td class="mono">{{.Region}}</td><td class="mono">{{.RequestID}}</td><td class="mono bad">{{.Error}}</td>
+</tr>{{end}}</table>
+<ul class="notes">{{range .CacheHit.Notes}}<li>{{.}}</li>{{end}}</ul>
 </section>
 {{end}}
 

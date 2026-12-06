@@ -401,6 +401,25 @@ Base URL 支持带或不带 `/v1`、`/v1beta`、`/v1/chat/completions` 等后缀
 - 请求 JSON / 响应 JSON 仍按项目通用明细保存；导出 CSV 会改为签名专用列。
 - **离线解析**：页面「解析已有签名」可粘贴或导入按行分隔的签名，复用同一 protobuf 解析器；结果不写入测试历史，等价脚本的 `--parse` / `--parse-file`。离线输入只有签名本身，按 thinking 处理；`redacted_thinking` 的 data 不是 protobuf 签名，会按解析失败处理。
 
+### 5.8 缓存命中（Prompt Caching）
+
+**目标**：测量 OpenAI 兼容接口的 Prompt Caching 命中率，并对比不同上游 / 模型 / Region 的缓存行为。
+
+**测试方式**
+
+- 所有实测请求共用一段确定性的长 system 前缀（默认 80 条规则，约 1800+ tokens）；可选先发送 1 次预热请求并等待，再并发或串行发送 N 次实测请求。
+- 可选发送 `prompt_cache_key`；兼容 Chat Completions 的 `cached_tokens` / `prompt_cache_hit_tokens`。
+- 命中判定：上游 usage 中 `cached_tokens > 0`。失败请求不计入命中率与缓存占比分母；预热请求单独展示，不计入实测分母。
+- 报告包含命中率、缓存 Token 占比、输入 / 缓存 Token、平均延迟、Region 分布、模型汇总与逐条请求。
+- Region 从响应头动态提取：优先匹配 `region/location/zone/area/geo/colo` 等头名，再用内置的 AWS / GCP / Azure / 阿里云 / Cloudflare 值规则兜底；可在高级参数中覆盖正则。
+- 目前仅支持 OpenAI Chat Completions。Claude 的 `cache_control`、Gemini 的 `cachedContent` 属于不同的缓存机制，不在本模块口径内。
+
+**边界**
+
+- 命中率取决于上游实际缓存策略与相同前缀；本工具只测量，不强制缓存。
+- 上游未返回 usage 或缓存字段时，结果会以 `cached_tokens=0` 呈现，需结合上游日志确认。
+- Region 是网关响应头特征，不是模型能力；部分网关会剥离或改写。
+
 ---
 
 ## 6. API 摘要
@@ -437,7 +456,7 @@ Base URL 支持带或不带 `/v1`、`/v1beta`、`/v1/chat/completions` 等后缀
 | GET/POST | `/api/image-detection/config` | 生图检测的在线验签 Base URL / OpenAI API Key（加密存储，读取时打码） |
 | GET | `/api/image-detection/images/{runId}/{file}` | 生图检测图片；免登录、允许跨域，供 Adobe Inspect 等在线校验站点抓取 |
 
-测试类型 `kind`：`stress`、`token_audit`、`request_diff`、`injection`、`authenticity`、`image_detection`、`claude_signature`。
+测试类型 `kind`：`stress`、`cache_hit`、`token_audit`、`request_diff`、`injection`、`authenticity`、`image_detection`、`claude_signature`。
 
 ---
 
@@ -493,7 +512,8 @@ npm run build
 - tiktoken / 启发式 / Gemini 规格选择
 - 注入规则判定与裁判 JSON 解析
 - 模型真实性：OpenAI / Claude / Gemini 两轮工具回环、随机 nonce 防回放、MCP/证明页配置加密、鉴权失败与“工具不支持”不误判
-- signature 签名核验：protobuf 解包、URL-safe base64、截断载荷、元数据一致性、thinking 参数回退、鉴权失败停止、重复签名识别
+- signature 签名核验：protobuf 解包、URL-safe base64、截断载荷、元数据一致性、thinking 参数回退、鉴权失败停止、重复签名识别、离线解析接口
+- 缓存命中：Region 提取、预热与实测分母、命中率 / 缓存占比汇总、`prompt_cache_key` 透传
 
 端到端已验证：
 

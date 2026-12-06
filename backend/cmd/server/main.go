@@ -16,6 +16,7 @@ import (
 	"apiunit/internal/engine"
 	"apiunit/internal/model"
 	"apiunit/internal/modules/authenticity"
+	"apiunit/internal/modules/cachehit"
 	"apiunit/internal/modules/claudesignature"
 	"apiunit/internal/modules/imagedetection"
 	"apiunit/internal/modules/injection"
@@ -81,6 +82,7 @@ func main() {
 	}()
 	manager := engine.NewManager(st, client, counter, cfg.MaxConcurrentRuns)
 	manager.Register(stress.New(st))
+	manager.Register(cachehit.New(st))
 	manager.Register(tokenaudit.New(st))
 	manager.Register(requestdiff.New(st))
 	manager.Register(injection.New(st, client))

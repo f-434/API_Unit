@@ -1,0 +1,329 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"apiunit/internal/config"
+	"apiunit/internal/engine"
+	"apiunit/internal/model"
+	"apiunit/internal/modules/cachehit"
+	"apiunit/internal/protocol"
+	"apiunit/internal/secret"
+	"apiunit/internal/store"
+	"apiunit/internal/tokens"
+)
+
+// TestCacheHitEndToEnd 走真实 HTTP API：启动缓存命中测试 → 等待完成 →
+// 校验命中率、Token 汇总、Region 与 prompt_cache_key。
+func TestCacheHitEndToEnd(t *testing.T) {
+	var calls int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer sk-test" {
+			http.Error(w, "bad auth", http.StatusUnauthorized)
+			return
+		}
+		var body struct {
+			Model          string `json:"model"`
+			PromptCacheKey string `json:"prompt_cache_key"`
+			Messages       []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if body.PromptCacheKey != "test-key" {
+			http.Error(w, "missing prompt_cache_key", http.StatusBadRequest)
+			return
+		}
+		if len(body.Messages) < 2 || body.Messages[0].Role != "system" || len(body.Messages[0].Content) < 1000 {
+			http.Error(w, "missing long system prefix", http.StatusBadRequest)
+			return
+		}
+		n := atomic.AddInt64(&calls, 1)
+		cached := 0
+		if n > 1 {
+			cached = 1800
+		}
+		w.Header().Set("X-Region", "us-east-1")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":      "chatcmpl-test",
+			"object":  "chat.completion",
+			"model":   "gpt-4o-mini",
+			"choices": []map[string]any{{"index": 0, "message": map[string]any{"role": "assistant", "content": "OK"}, "finish_reason": "stop"}},
+			"usage": map[string]any{
+				"prompt_tokens":         2000,
+				"completion_tokens":     1,
+				"total_tokens":          2001,
+				"prompt_tokens_details": map[string]any{"cached_tokens": cached},
+			},
+		})
+	}))
+	defer upstream.Close()
+
+	dir := t.TempDir()
+	box, err := secret.LoadOrCreate(filepath.Join(dir, "secret.key"))
+	if err != nil {
+		t.Fatalf("secret: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "apiunit.db"), box)
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer st.Close()
+
+	target := &model.Target{Name: "mock-openai", BaseURL: upstream.URL, Protocol: model.ProtocolOpenAI}
+	if err := st.SaveTarget(target, "sk-test"); err != nil {
+		t.Fatalf("save target: %v", err)
+	}
+
+	counter := tokens.New(filepath.Join(dir, "tokenizers"), true)
+	client := protocol.NewClient()
+	cfg := &config.Config{DataDir: dir, WebDir: dir, MaxConcurrentRuns: 2, MaxBodyBytes: 32 << 20}
+	manager := engine.NewManager(st, client, counter, 2)
+	manager.Register(cachehit.New(st))
+	ts := httptest.NewServer(New(cfg, st, manager, counter, client, box).Router())
+	defer ts.Close()
+
+	runBody := map[string]any{
+		"kind": "cache_hit",
+		"config": map[string]any{
+			"targets":         []map[string]any{{"targetId": target.ID, "model": "gpt-4o-mini"}},
+			"count":           3,
+			"concurrency":     2,
+			"warmup":          true,
+			"warmupWaitMs":    10,
+			"cacheKey":        "test-key",
+			"maxOutputTokens": 16,
+			"timeoutMs":       5000,
+		},
+	}
+	raw, _ := json.Marshal(runBody)
+	resp, err := http.Post(ts.URL+"/api/runs", "application/json", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("create run: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		data, _ := io.ReadAll(resp.Body)
+		t.Fatalf("create run HTTP %d: %s", resp.StatusCode, data)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil || created.ID == "" {
+		t.Fatalf("decode run id: %v", err)
+	}
+
+	var view struct {
+		Run     model.Run        `json:"run"`
+		Summary model.RunSummary `json:"summary"`
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		res, err := http.Get(ts.URL + "/api/runs/" + created.ID)
+		if err != nil {
+			t.Fatalf("get run: %v", err)
+		}
+		_ = json.NewDecoder(res.Body).Decode(&view)
+		res.Body.Close()
+		if view.Run.Status == model.StatusCompleted {
+			break
+		}
+		if view.Run.Status == model.StatusFailed || view.Run.Status == model.StatusStopped {
+			t.Fatalf("run status = %s error = %s", view.Run.Status, view.Run.Error)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run did not finish, status = %s", view.Run.Status)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	reportRaw, err := json.Marshal(view.Summary.Data)
+	if err != nil {
+		t.Fatalf("marshal report: %v", err)
+	}
+	var report cachehit.Report
+	if err := json.Unmarshal(reportRaw, &report); err != nil {
+		t.Fatalf("decode report: %v", err)
+	}
+	s := report.Summary
+	if s.Requests != 3 || s.Planned != 3 || s.Warmups != 1 || s.Succeeded != 3 || s.Failed != 0 {
+		t.Fatalf("summary counts = %+v", s)
+	}
+	if s.Hits != 3 || s.HitRate != 100 || s.CacheRate != 90 {
+		t.Fatalf("summary rates = %+v", s)
+	}
+	if s.InputTokens != 6000 || s.CachedTokens != 5400 {
+		t.Fatalf("summary tokens = %+v", s)
+	}
+	if s.Regions["us-east-1"] != 3 {
+		t.Fatalf("regions = %+v", s.Regions)
+	}
+	if len(report.Requests) != 4 {
+		t.Fatalf("requests = %d", len(report.Requests))
+	}
+	var warmups, hits int
+	for _, r := range report.Requests {
+		if r.Region != "us-east-1" || r.RegionHeader != "X-Region" {
+			t.Fatalf("request region = %+v", r)
+		}
+		if r.Warmup {
+			warmups++
+			if r.Status != "miss" {
+				t.Fatalf("warmup status = %s", r.Status)
+			}
+			continue
+		}
+		if r.Status == "hit" {
+			hits++
+		}
+	}
+	if warmups != 1 || hits != 3 {
+		t.Fatalf("warmups=%d hits=%d", warmups, hits)
+	}
+}
+
+func newCacheHitAPI(t *testing.T, upstreamURL string, targetProtocol model.Protocol) (string, *model.Target, func()) {
+	t.Helper()
+	dir := t.TempDir()
+	box, err := secret.LoadOrCreate(filepath.Join(dir, "secret.key"))
+	if err != nil {
+		t.Fatalf("secret: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "apiunit.db"), box)
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	target := &model.Target{Name: "mock", BaseURL: upstreamURL, Protocol: targetProtocol}
+	if err := st.SaveTarget(target, "sk-test"); err != nil {
+		_ = st.Close()
+		t.Fatalf("save target: %v", err)
+	}
+	counter := tokens.New(filepath.Join(dir, "tokenizers"), true)
+	client := protocol.NewClient()
+	cfg := &config.Config{DataDir: dir, WebDir: dir, MaxConcurrentRuns: 2, MaxBodyBytes: 32 << 20}
+	manager := engine.NewManager(st, client, counter, 2)
+	manager.Register(cachehit.New(st))
+	ts := httptest.NewServer(New(cfg, st, manager, counter, client, box).Router())
+	return ts.URL, target, func() {
+		ts.Close()
+		_ = st.Close()
+	}
+}
+
+func waitCacheHitRun(t *testing.T, base, id string) model.RunSummary {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		res, err := http.Get(base + "/api/runs/" + id)
+		if err != nil {
+			t.Fatalf("get run: %v", err)
+		}
+		var view struct {
+			Run     model.Run        `json:"run"`
+			Summary model.RunSummary `json:"summary"`
+		}
+		_ = json.NewDecoder(res.Body).Decode(&view)
+		res.Body.Close()
+		switch view.Run.Status {
+		case model.StatusCompleted:
+			return view.Summary
+		case model.StatusFailed, model.StatusStopped:
+			t.Fatalf("run status = %s error = %s", view.Run.Status, view.Run.Error)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run did not finish, status = %s", view.Run.Status)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// TestCacheHitProtocolOverride 验证显式 protocol=openai 能覆盖渠道存储的
+// claude 协议，避免把 OpenAI 请求发到 /v1/messages。
+func TestCacheHitProtocolOverride(t *testing.T) {
+	var calls int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/messages" {
+			http.Error(w, "wrong endpoint", http.StatusNotFound)
+			return
+		}
+		if r.URL.Path != "/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		atomic.AddInt64(&calls, 1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":      "chatcmpl-override",
+			"model":   "gpt-4o-mini",
+			"choices": []map[string]any{{"index": 0, "message": map[string]any{"role": "assistant", "content": "OK"}, "finish_reason": "stop"}},
+			"usage": map[string]any{
+				"prompt_tokens": 1000, "completion_tokens": 1, "total_tokens": 1001,
+				"prompt_tokens_details": map[string]any{"cached_tokens": 0},
+			},
+		})
+	}))
+	defer upstream.Close()
+
+	base, target, cleanup := newCacheHitAPI(t, upstream.URL, model.ProtocolClaude)
+	defer cleanup()
+
+	raw, _ := json.Marshal(map[string]any{
+		"kind": "cache_hit",
+		"config": map[string]any{
+			"targets":     []map[string]any{{"targetId": target.ID, "model": "gpt-4o-mini", "protocol": "openai"}},
+			"count":       1,
+			"concurrency": 1,
+			"warmup":      false,
+			"timeoutMs":   5000,
+		},
+	})
+	resp, err := http.Post(base+"/api/runs", "application/json", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("create run: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		data, _ := io.ReadAll(resp.Body)
+		t.Fatalf("create run HTTP %d: %s", resp.StatusCode, data)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil || created.ID == "" {
+		t.Fatalf("decode run id: %v", err)
+	}
+
+	summary := waitCacheHitRun(t, base, created.ID)
+	rawReport, err := json.Marshal(summary.Data)
+	if err != nil {
+		t.Fatalf("marshal report: %v", err)
+	}
+	var report cachehit.Report
+	if err := json.Unmarshal(rawReport, &report); err != nil {
+		t.Fatalf("decode report: %v", err)
+	}
+	if report.Summary.Succeeded != 1 {
+		t.Fatalf("summary = %+v", report.Summary)
+	}
+	if len(report.Models) != 1 || report.Models[0].Protocol != "openai" {
+		t.Fatalf("models = %+v", report.Models)
+	}
+	if atomic.LoadInt64(&calls) != 1 {
+		t.Fatalf("calls = %d", calls)
+	}
+}

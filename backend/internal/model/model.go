@@ -31,6 +31,8 @@ const (
 	KindInjection      RunKind = "injection"
 	KindAuthenticity   RunKind = "authenticity"
 	KindImageDetection RunKind = "image_detection"
+	// KindCacheHit 是 OpenAI Prompt Caching 命中率测试。
+	KindCacheHit RunKind = "cache_hit"
 	// KindClaudeSignature 是 Claude 专案下的 thinking signature 解析与一致性核验。
 	KindClaudeSignature RunKind = "claude_signature"
 )

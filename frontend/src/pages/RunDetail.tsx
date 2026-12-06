@@ -9,7 +9,7 @@ import {
 } from '@ant-design/icons'
 import { api, subscribeRun } from '../api'
 import type {
-  AuditReport, AuthenticityReport, ImageDetectionReport, InjectionReport, Live, RequestDiffReport, SignatureReport,
+  AuditReport, AuthenticityReport, CacheHitReport, ImageDetectionReport, InjectionReport, Live, RequestDiffReport, SignatureReport,
 } from '../types'
 import {
   kindLabel, fmtInt, fmtPct, fmtDuration, fmtCost, auditCellStats,
@@ -20,6 +20,7 @@ import StressReportView from '../components/StressReportView'
 import AuditReportView from '../components/AuditReportView'
 import InjectionReportView from '../components/InjectionReportView'
 import AuthenticityReportView from '../components/AuthenticityReportView'
+import CacheHitReportView from '../components/CacheHitReportView'
 import ImageDetectionReportView from '../components/ImageDetectionReportView'
 import SignatureReportView from '../components/SignatureReportView'
 import RunItems from '../components/RunItems'
@@ -192,6 +193,10 @@ export default function RunDetail() {
     ? (reportData as ImageDetectionReport | undefined)
     : undefined
   const imageSummary = imageReport?.summary
+  const cacheReport = kind === 'cache_hit'
+    ? (reportData as CacheHitReport | undefined)
+    : undefined
+  const cacheSummary = cacheReport?.summary
   const signatureReport = kind === 'claude_signature'
     ? (reportData as SignatureReport | undefined)
     : undefined
@@ -222,6 +227,20 @@ export default function RunDetail() {
           <Kpi label="C2PA 检出" value={fmtInt(imageSummary.c2paDetected)} color={imageSummary.c2paDetected ? '#16a34a' : undefined} />
           <Kpi label="SynthID 检出" value={fmtInt(imageSummary.synthIdDetected)} color={imageSummary.synthIdDetected ? '#0891b2' : undefined} />
           <Kpi label="在线验签" value={fmtInt(imageSummary.onlineChecked)} />
+        </>
+      ) : cacheSummary ? (
+        <>
+          <Kpi label="模型数" value={fmtInt(cacheSummary.models)} />
+          <Kpi label="实测 / 计划" value={`${fmtInt(cacheSummary.requests)} / ${fmtInt(cacheSummary.planned)}`} />
+          <Kpi
+            label="命中率"
+            value={cacheSummary.succeeded ? fmtPct(cacheSummary.hitRate) : '-'}
+            color={!cacheSummary.succeeded ? undefined : cacheSummary.hitRate >= 80 ? '#16a34a' : cacheSummary.hitRate >= 50 ? '#d97706' : '#dc2626'}
+          />
+          <Kpi label="缓存 Token 占比" value={cacheSummary.succeeded ? fmtPct(cacheSummary.cacheRate) : '-'} />
+          <Kpi label="输入 / 缓存 Token" value={`${fmtInt(cacheSummary.inputTokens)} / ${fmtInt(cacheSummary.cachedTokens)}`} />
+          <Kpi label="平均耗时" value={fmtDuration(cacheSummary.avgLatencyMs)} />
+          <Kpi label="失败" value={fmtInt(cacheSummary.failed)} color={cacheSummary.failed ? '#dc2626' : undefined} />
         </>
       ) : authSummary ? (
         <>
@@ -334,6 +353,16 @@ export default function RunDetail() {
       {
         key: 'overview', label: '检测结果',
         children: <ImageDetectionReportView report={imageReport} runId={id} live={live} />,
+      },
+      { key: 'items', label: '结果明细', children: <RunItems runId={id} kind={kind} models={models.filter(Boolean)} polling={isRunning && tabKey === 'items'} /> },
+      { key: 'raw', label: '原始报告', children: <JsonBlock value={reportData || {}} maxHeight={620} /> },
+      { key: 'config', label: '配置', children: <JsonBlock value={data.config} maxHeight={620} /> },
+    ]
+  } else if (kind === 'cache_hit') {
+    tabs = [
+      {
+        key: 'overview', label: '命中报告',
+        children: <CacheHitReportView report={cacheReport} live={live} />,
       },
       { key: 'items', label: '结果明细', children: <RunItems runId={id} kind={kind} models={models.filter(Boolean)} polling={isRunning && tabKey === 'items'} /> },
       { key: 'raw', label: '原始报告', children: <JsonBlock value={reportData || {}} maxHeight={620} /> },
