@@ -41,7 +41,8 @@ func NewRegionExtractor(headerRegex, valueRegex string) (*RegionExtractor, error
 	if strings.TrimSpace(headerRegex) == "" {
 		headerRegex = defaultRegionHeaderRegex
 	}
-	headerRe, err := regexp.Compile(headerRegex)
+	// http.Header 的键会被规范化为 X-Region 形式；用户填写 x-region 时也应命中。
+	headerRe, err := regexp.Compile("(?i)(?:" + headerRegex + ")")
 	if err != nil {
 		return nil, fmt.Errorf("Region 头名正则无效: %w", err)
 	}

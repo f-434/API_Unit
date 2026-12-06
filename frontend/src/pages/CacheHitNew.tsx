@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import {
-  Alert, Button, Col, Collapse, Form, Input, InputNumber, Row, Space, Switch, message,
+  Alert, Button, Col, Collapse, Form, Input, InputNumber, Row, Select, Space, Switch, message,
 } from 'antd'
 import { DatabaseOutlined, PlayCircleOutlined } from '@ant-design/icons'
 import { api } from '../api'
@@ -27,7 +27,9 @@ function expandLabel(label: string | undefined, modelCount: number, model: strin
 // 与后端 model.InferProtocol 保持一致，提前提示 auto 渠道实际会走哪种协议。
 function inferProtocol(protocol: string, model: string): string {
   if (protocol && protocol !== 'auto') return protocol
-  const m = model.toLowerCase().replace(/^.*[/:]/, '')
+  let m = model.toLowerCase()
+  const cut = m.search(/[/:]/)
+  if (cut >= 0) m = m.slice(cut + 1)
   if (m.includes('claude')) return 'claude'
   if (m.includes('gemini') || m.includes('learnlm')) return 'gemini'
   return 'openai'
@@ -77,11 +79,12 @@ export default function CacheHitNew() {
 
   const submit = async (v: any) => {
     if (!expanded.length) return message.error('请至少配置一个上游和模型')
-    if (nonOpenAI.length === expanded.length) return message.error('缓存命中测试仅支持 OpenAI Chat Completions')
+    if (nonOpenAI.length === expanded.length) return message.error('缓存命中测试仅支持 OpenAI 协议（Chat Completions / Responses）')
     setSubmitting(true)
     try {
       const config = {
         targets: expanded,
+        apiStyle: v.apiStyle || 'chat',
         count: Number(v.count),
         concurrency: Number(v.concurrency),
         warmup: !!v.warmup,
@@ -124,6 +127,7 @@ export default function CacheHitNew() {
         onFinish={submit}
         initialValues={{
           targets: [{ targetId: '', model: '', models: [], label: '', tokenizer: 'auto', protocol: 'auto' }],
+          apiStyle: 'chat',
           count: 5, concurrency: 5, warmup: true, warmupWaitMs: 1000,
           cacheKey: '', autoPrompt: true, prefixRepeat: 80, systemPrompt: '',
           userPrompt: 'Reply with only: OK', maxOutputTokens: 256, timeoutSec: 120,
@@ -149,6 +153,11 @@ export default function CacheHitNew() {
         <div className="panel">
           <div className="panel-title">2. 缓存场景</div>
           <Row gutter={[14, 6]}>
+            <Col xs={12} lg={4}>
+              <Form.Item name="apiStyle" label="接口">
+                <Select options={[{ value: 'chat', label: 'Chat Completions' }, { value: 'responses', label: 'Responses' }]} />
+              </Form.Item>
+            </Col>
             <Col xs={12} lg={4}><Form.Item name="count" label="每模型请求数"><InputNumber min={1} max={200} style={{ width: '100%' }} /></Form.Item></Col>
             <Col xs={12} lg={4}><Form.Item name="concurrency" label="并发"><InputNumber min={1} max={64} style={{ width: '100%' }} /></Form.Item></Col>
             <Col xs={12} lg={4}><Form.Item name="warmup" label="预热" valuePropName="checked"><Switch /></Form.Item></Col>

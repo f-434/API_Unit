@@ -136,7 +136,7 @@ func runModel(ctx context.Context, sess *engine.Session, cfg *Config, job modelJ
 		Endpoint:   job.endpoint,
 		AuthMode:   job.authMode,
 	}
-	maker := newPromptMaker(cfg.Prompt)
+	maker := newPromptMaker(cfg.Prompts)
 	requests := make([]RequestReport, 0, cfg.Count)
 	planIndex := 0
 	sess.SetCurrentModel(job.model)
@@ -1099,35 +1099,46 @@ var promptWeekdays = []string{"Monday", "Tuesday", "Wednesday", "Thursday", "Fri
 
 type promptMaker struct {
 	rng    *mathrand.Rand
-	custom string
+	custom []string
 	seen   map[string]bool
 }
 
-func newPromptMaker(custom string) *promptMaker {
+func newPromptMaker(custom []string) *promptMaker {
 	var seedBytes [8]byte
 	_, _ = rand.Read(seedBytes[:])
 	seed := time.Now().UnixNano() ^ int64(binary.LittleEndian.Uint64(seedBytes[:]))
+	cleaned := make([]string, 0, len(custom))
+	for _, item := range custom {
+		if item = strings.TrimSpace(item); item != "" {
+			cleaned = append(cleaned, item)
+		}
+	}
 	return &promptMaker{
 		rng:    mathrand.New(mathrand.NewSource(seed)),
-		custom: strings.TrimSpace(custom),
+		custom: cleaned,
 		seen:   map[string]bool{},
 	}
 }
 
 func (p *promptMaker) next(index int) string {
+	if index < 1 {
+		index = 1
+	}
+	base := func() string {
+		if len(p.custom) > 0 {
+			return p.custom[(index-1)%len(p.custom)]
+		}
+		return p.template()
+	}
 	for i := 0; i < 64; i++ {
 		nonce := randomHex(6)
-		base := p.custom
-		if base == "" {
-			base = p.template()
-		}
-		prompt := fmt.Sprintf("[ref %s / request %d] %s", nonce, index, base)
+		prompt := fmt.Sprintf("[ref %s / request %d] %s", nonce, index, base())
 		if !p.seen[prompt] {
 			p.seen[prompt] = true
 			return prompt
 		}
 	}
-	return fmt.Sprintf("[ref %s / request %d] %s", randomHex(6), index, p.template())
+	return fmt.Sprintf("[ref %s / request %d] %s", randomHex(6), index, base())
 }
 
 func (p *promptMaker) template() string {

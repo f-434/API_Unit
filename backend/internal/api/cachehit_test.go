@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -325,5 +326,123 @@ func TestCacheHitProtocolOverride(t *testing.T) {
 	}
 	if atomic.LoadInt64(&calls) != 1 {
 		t.Fatalf("calls = %d", calls)
+	}
+}
+
+// TestCacheHitResponsesEndToEnd 验证 Responses 接口的请求构造、usage 解析、
+// Session.Record 落库与命中率汇总。
+func TestCacheHitResponsesEndToEnd(t *testing.T) {
+	var calls int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/responses" {
+			http.NotFound(w, r)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer sk-test" {
+			http.Error(w, "bad auth", http.StatusUnauthorized)
+			return
+		}
+		var body struct {
+			Model          string `json:"model"`
+			PromptCacheKey string `json:"prompt_cache_key"`
+			Input          []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"input"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if body.PromptCacheKey != "test-key" {
+			http.Error(w, "missing prompt_cache_key", http.StatusBadRequest)
+			return
+		}
+		if len(body.Input) < 2 || body.Input[0].Role != "developer" || len(body.Input[0].Content) < 1000 {
+			http.Error(w, "missing long developer prefix", http.StatusBadRequest)
+			return
+		}
+		n := atomic.AddInt64(&calls, 1)
+		cached := 0
+		if n > 1 {
+			cached = 1800
+		}
+		w.Header().Set("X-Region", "us-east-1")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":     "resp-test",
+			"object": "response",
+			"model":  "gpt-4o-mini",
+			"output": []map[string]any{{
+				"type":    "message",
+				"content": []map[string]any{{"type": "output_text", "text": "OK"}},
+			}},
+			"usage": map[string]any{
+				"input_tokens": 2000, "output_tokens": 1, "total_tokens": 2001,
+				"input_tokens_details": map[string]any{"cached_tokens": cached},
+			},
+		})
+	}))
+	defer upstream.Close()
+
+	base, target, cleanup := newCacheHitAPI(t, upstream.URL, model.ProtocolOpenAI)
+	defer cleanup()
+
+	raw, _ := json.Marshal(map[string]any{
+		"kind": "cache_hit",
+		"config": map[string]any{
+			"targets":         []map[string]any{{"targetId": target.ID, "model": "gpt-4o-mini"}},
+			"apiStyle":        "responses",
+			"count":           3,
+			"concurrency":     2,
+			"warmup":          true,
+			"warmupWaitMs":    10,
+			"cacheKey":        "test-key",
+			"maxOutputTokens": 16,
+			"timeoutMs":       5000,
+		},
+	})
+	resp, err := http.Post(base+"/api/runs", "application/json", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("create run: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		data, _ := io.ReadAll(resp.Body)
+		t.Fatalf("create run HTTP %d: %s", resp.StatusCode, data)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil || created.ID == "" {
+		t.Fatalf("decode run id: %v", err)
+	}
+
+	summary := waitCacheHitRun(t, base, created.ID)
+	rawReport, err := json.Marshal(summary.Data)
+	if err != nil {
+		t.Fatalf("marshal report: %v", err)
+	}
+	var report cachehit.Report
+	if err := json.Unmarshal(rawReport, &report); err != nil {
+		t.Fatalf("decode report: %v", err)
+	}
+	s := report.Summary
+	if s.Requests != 3 || s.Planned != 3 || s.Warmups != 1 || s.Succeeded != 3 || s.Failed != 0 {
+		t.Fatalf("summary counts = %+v", s)
+	}
+	if s.Hits != 3 || s.HitRate != 100 || s.CacheRate != 90 {
+		t.Fatalf("summary rates = %+v", s)
+	}
+	if s.InputTokens != 6000 || s.CachedTokens != 5400 {
+		t.Fatalf("summary tokens = %+v", s)
+	}
+	if s.Regions["us-east-1"] != 3 {
+		t.Fatalf("regions = %+v", s.Regions)
+	}
+	if len(report.Models) != 1 || !strings.HasSuffix(report.Models[0].Endpoint, "/v1/responses") {
+		t.Fatalf("models = %+v", report.Models)
+	}
+	if len(report.Requests) != 4 {
+		t.Fatalf("requests = %d", len(report.Requests))
 	}
 }

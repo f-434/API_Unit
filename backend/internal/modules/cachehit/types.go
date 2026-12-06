@@ -18,6 +18,7 @@ type Config struct {
 	Concurrency     int                `json:"concurrency"`  // 实测阶段的在途请求数
 	Warmup          bool               `json:"warmup"`       // 是否先发送预热请求
 	WarmupWaitMs    *int               `json:"warmupWaitMs"` // 预热后等待时间；nil 表示未设置
+	APIStyle        string             `json:"apiStyle"`     // chat | responses
 	CacheKey        string             `json:"cacheKey"`     // 可选 prompt_cache_key
 	SystemPrompt    string             `json:"systemPrompt"` // 留空自动生成
 	PrefixRepeat    int                `json:"prefixRepeat"` // 自动前缀重复次数

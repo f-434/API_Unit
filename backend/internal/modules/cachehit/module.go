@@ -65,6 +65,14 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("请至少选择一个有效目标")
 	}
 	c.Targets = targets
+	c.APIStyle = strings.ToLower(strings.TrimSpace(c.APIStyle))
+	switch c.APIStyle {
+	case "", "chat":
+		c.APIStyle = "chat"
+	case "responses":
+	default:
+		return nil, fmt.Errorf("接口类型无效: %s", c.APIStyle)
+	}
 
 	if c.Count <= 0 {
 		c.Count = 5
@@ -179,7 +187,6 @@ func (m *Module) Run(ctx context.Context, sess *engine.Session, cfgAny any) erro
 		planned += int64(len(jobs))
 	}
 	sess.SetPlanned(planned)
-	sess.SetExtra("cacheHitTotal", planned)
 
 	var mu sync.Mutex
 	requests := make([]RequestReport, 0, planned)
@@ -269,11 +276,14 @@ func (m *Module) resolveJobs(cfg *Config) ([]job, []ModelReport) {
 			continue
 		}
 		endpoint := protocol.Endpoint(root, model.ProtocolOpenAI, spec.Model, false)
+		if cfg.APIStyle == "responses" {
+			endpoint = root + "/v1/responses"
+		}
 		if proto != model.ProtocolOpenAI {
 			skipped = append(skipped, ModelReport{
 				TargetID: info.ID, TargetName: spec.Label, Model: spec.Model,
 				Protocol: string(proto), Endpoint: endpoint,
-				Error: "缓存命中测试仅支持 OpenAI Chat Completions，已跳过",
+				Error: "缓存命中测试仅支持 OpenAI 协议（Chat Completions / Responses），已跳过",
 			})
 			continue
 		}
@@ -286,6 +296,9 @@ func (m *Module) resolveJobs(cfg *Config) ([]job, []ModelReport) {
 }
 
 func runRequest(ctx context.Context, sess *engine.Session, cfg *Config, j job, extractor *RegionExtractor, systemPrompt string, warmup bool, index int) (model.Item, bool) {
+	if cfg.APIStyle == "responses" {
+		return runResponses(ctx, sess, cfg, j, extractor, systemPrompt, warmup, index)
+	}
 	zero := 0.0
 	nonce := randomHex(6)
 	userPrompt := fmt.Sprintf("%s (request %d, ref %s)", cfg.UserPrompt, index, nonce)
@@ -316,6 +329,7 @@ func runRequest(ctx context.Context, sess *engine.Session, cfg *Config, j job, e
 			"warmup":      warmup,
 			"repetition":  index,
 			"cacheKey":    cfg.CacheKey,
+			"apiStyle":    "chat",
 		},
 		RequestOverride: &protocol.ChatRequest{
 			Model: j.spec.Model, Messages: msgs, MaxTokens: cfg.MaxOutputTokens,
@@ -383,6 +397,8 @@ func buildReport(jobs []job, skipped []ModelReport, requests []RequestReport, cf
 		if m == nil {
 			continue
 		}
+		// 成本按整次运行累计，包含预热；其他指标只统计实测请求。
+		summary.Cost += r.Cost
 		if r.Warmup {
 			m.Warmups++
 			summary.Warmups++
@@ -390,7 +406,6 @@ func buildReport(jobs []job, skipped []ModelReport, requests []RequestReport, cf
 		}
 		m.Requests++
 		summary.Requests++
-		summary.Cost += r.Cost
 		if r.Status == "error" {
 			m.Failed++
 			summary.Failed++
@@ -467,7 +482,7 @@ func buildReport(jobs []job, skipped []ModelReport, requests []RequestReport, cf
 		Notes: []string{
 			"命中判定：上游 usage 中 cached_tokens > 0；失败请求不计入命中率分母。",
 			"缓存命中依赖相同前缀与上游实际缓存策略；本工具只测量，不强制缓存。",
-			"仅支持 OpenAI Chat Completions；Claude / Gemini 的缓存机制不同，不在本模块口径内。",
+			"支持 OpenAI Chat Completions / Responses；Claude / Gemini 的缓存机制不同，不在本模块口径内。",
 			"Region 来自响应头；不同网关的头名不统一，可在高级参数中覆盖正则。",
 		},
 	}
@@ -477,7 +492,6 @@ func (m *Module) Summary(sess *engine.Session) model.RunSummary {
 	base := sess.Headline()
 	if rep, ok := sess.ModuleResult().(*Report); ok {
 		base.Data = rep
-		base.Planned = rep.Summary.Planned
 		models := make([]string, 0, len(rep.Models))
 		for _, x := range rep.Models {
 			if x.Model != "" {

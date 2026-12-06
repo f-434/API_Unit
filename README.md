@@ -373,7 +373,7 @@ Base URL 支持带或不带 `/v1`、`/v1beta`、`/v1/chat/completions` 等后缀
 **采样**
 
 - 每个模型独立设置请求次数；模型之间按配置并发，同一模型内按间隔串行。
-- 每次请求使用不同提示词（自动数学题 + 随机 nonce），避免重复提示词导致 thinking 被抑制。
+- 每次请求使用不同提示词（自动数学题，或用户提供的多行基础提示词按请求轮换，再追加随机 nonce），避免重复提示词导致 thinking 被抑制。
 - thinking 模式支持 `auto` / `adaptive` / `budget` / `off`，可选 `output_config.effort`。
 - 参数被上游拒绝时按 `首选 → 去掉 effort → budget → adaptive → off` 自动回退；鉴权、模型不存在等错误会停止该模型后续请求。
 - 只重试传输错误、429 与 5xx；参数回退不占重试次数。
@@ -408,11 +408,12 @@ Base URL 支持带或不带 `/v1`、`/v1beta`、`/v1/chat/completions` 等后缀
 **测试方式**
 
 - 所有实测请求共用一段确定性的长 system 前缀（默认 80 条规则，约 1800+ tokens）；可选先发送 1 次预热请求并等待，再并发或串行发送 N 次实测请求。
-- 可选发送 `prompt_cache_key`；兼容 Chat Completions 的 `cached_tokens` / `prompt_cache_hit_tokens`。
+- 接口可选 OpenAI Chat Completions（默认）或 Responses；Responses 直接请求 `/v1/responses`，使用 `input` + `input_tokens_details.cached_tokens`。
+- 可选发送 `prompt_cache_key`；兼容 Chat Completions 的 `cached_tokens` / `prompt_cache_hit_tokens`，以及 Responses 的 `input_tokens_details.cached_tokens`。
 - 命中判定：上游 usage 中 `cached_tokens > 0`。失败请求不计入命中率与缓存占比分母；预热请求单独展示，不计入实测分母。
 - 报告包含命中率、缓存 Token 占比、输入 / 缓存 Token、平均延迟、Region 分布、模型汇总与逐条请求。
 - Region 从响应头动态提取：优先匹配 `region/location/zone/area/geo/colo` 等头名，再用内置的 AWS / GCP / Azure / 阿里云 / Cloudflare 值规则兜底；可在高级参数中覆盖正则。
-- 目前仅支持 OpenAI Chat Completions。Claude 的 `cache_control`、Gemini 的 `cachedContent` 属于不同的缓存机制，不在本模块口径内。
+- 支持 OpenAI Chat Completions 与 Responses 两种接口。Claude 的 `cache_control`、Gemini 的 `cachedContent` 属于不同的缓存机制，不在本模块口径内。
 
 **边界**
 

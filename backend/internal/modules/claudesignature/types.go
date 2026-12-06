@@ -41,8 +41,9 @@ type Config struct {
 	MaxTokens    int          `json:"maxTokens"`
 	Thinking     string       `json:"thinking"` // auto | adaptive | budget | off
 	BudgetTokens int          `json:"budgetTokens"`
-	Effort       string       `json:"effort"` // "" | low | medium | high | xhigh | max
-	Prompt       string       `json:"prompt"` // 可选的基础提示词；留空自动生成
+	Effort       string       `json:"effort"`            // "" | low | medium | high | xhigh | max
+	Prompt       string       `json:"prompt"`            // 兼容旧配置：单条基础提示词
+	Prompts      []string     `json:"prompts,omitempty"` // 多条基础提示词，按请求轮换
 	Retry        RetryConfig  `json:"retry"`
 }
 

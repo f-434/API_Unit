@@ -143,7 +143,7 @@ export default function ClaudeSignatureNew() {
         thinking: v.thinking || 'auto',
         budgetTokens: Number(v.budgetTokens || 4096),
         effort: v.effort || '',
-        prompt: v.prompt || '',
+        prompts: String(v.prompts || '').split(/\r?\n/).map((s: string) => s.trim()).filter(Boolean),
         retry: {
           maxRetries: Number(v.maxRetries ?? 2),
           backoffMs: Number(v.backoffMs ?? 800),
@@ -293,8 +293,8 @@ export default function ClaudeSignatureNew() {
             <Col xs={8} lg={3}><Form.Item name="retryOn5xx" label="重试 5xx" valuePropName="checked"><Switch /></Form.Item></Col>
             <Col xs={8} lg={3}><Form.Item name="retryOnNetwork" label="重试网络错误" valuePropName="checked"><Switch /></Form.Item></Col>
             <Col xs={24} lg={15}>
-              <Form.Item name="prompt" label="基础提示词（可选，留空自动生成）">
-                <Input.TextArea autoSize={{ minRows: 1, maxRows: 3 }} placeholder="每次请求都会追加随机 nonce，避免 thinking 被抑制" />
+              <Form.Item name="prompts" label="基础提示词（每行一条，可选）">
+                <Input.TextArea autoSize={{ minRows: 1, maxRows: 4 }} placeholder="留空自动生成；每行一个基础提示词，按请求轮换" />
               </Form.Item>
             </Col>
           </Row>
