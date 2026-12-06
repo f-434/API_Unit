@@ -38,8 +38,7 @@ const EFFORT_OPTIONS = [
   { value: 'max', label: 'max' },
 ]
 
-// 与后端 /api/claude-signature/parse 的上限保持一致。
-const MAX_PARSE_ITEMS = 200
+// 文本大小与后端 /api/claude-signature/parse 保持一致；条数由后端统一校验。
 const MAX_PARSE_BYTES = 2 * 1024 * 1024
 
 export default function ClaudeSignatureNew() {
@@ -63,12 +62,6 @@ export default function ClaudeSignatureNew() {
     const text = parseText.trim()
     if (!text) return message.error('请粘贴至少一个签名')
     if (text.length > MAX_PARSE_BYTES) return message.error('文本过大（上限 2MB）')
-    const lines = text.split(/\r?\n/).filter(s => {
-      const line = s.trim()
-      return line && !line.startsWith('#')
-    })
-    if (!lines.length) return message.error('请粘贴至少一个签名')
-    if (lines.length > MAX_PARSE_ITEMS) return message.error(`一次最多解析 ${MAX_PARSE_ITEMS} 个签名`)
     const seq = ++parseSeq.current
     setParsing(true)
     setParseResult(undefined)
@@ -83,6 +76,14 @@ export default function ClaudeSignatureNew() {
     }
   }
 
+  // 文本变化后立即作废旧结果，避免展示与输入不一致的解析卡片。
+  const editParseText = (value: string | ((prev: string) => string)) => {
+    parseSeq.current++
+    setParseText(value)
+    setParseResult(undefined)
+    setParsing(false)
+  }
+
   const importFile = async (file: File) => {
     if (file.size > MAX_PARSE_BYTES) {
       message.error('文件过大（上限 2MB）')
@@ -94,19 +95,14 @@ export default function ClaudeSignatureNew() {
         message.error('文件过大（上限 2MB）')
         return false
       }
-      setParseText(prev => (prev.trim() ? `${prev.replace(/\s*$/, '')}\n${text}` : text))
+      editParseText(prev => (prev.trim() ? `${prev.replace(/\s*$/, '')}\n${text}` : text))
     } catch {
       message.error('读取文件失败')
     }
     return false
   }
 
-  const clearParse = () => {
-    parseSeq.current++
-    setParseText('')
-    setParseResult(undefined)
-    setParsing(false)
-  }
+  const clearParse = () => editParseText('')
 
   const validRows = useMemo(
     () => rows.filter(r => r.targetId && r.models.length > 0),
@@ -344,7 +340,7 @@ export default function ClaudeSignatureNew() {
             className="code-input"
             autoSize={{ minRows: 6, maxRows: 14 }}
             value={parseText}
-            onChange={e => setParseText(e.target.value)}
+            onChange={e => editParseText(e.target.value)}
             placeholder="每行一个签名；空行和以 # 开头的行会被忽略，也可以导入 txt。"
           />
           <Space wrap>
