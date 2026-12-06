@@ -49,6 +49,14 @@ func TestRegionExtractorCustom(t *testing.T) {
 	if region != "sin" || source != "X-Colo" {
 		t.Fatalf("got (%q, %q)", region, source)
 	}
+	lower, err := NewRegionExtractor(`^x-region$`, "")
+	if err != nil {
+		t.Fatalf("lowercase header regex: %v", err)
+	}
+	region, source = lower.Extract(http.Header{"X-Region": {"us-east-1"}})
+	if region != "us-east-1" || source != "X-Region" {
+		t.Fatalf("lowercase regex got (%q, %q)", region, source)
+	}
 	if _, err := NewRegionExtractor(`(`, ""); err == nil {
 		t.Fatal("expected invalid header regex error")
 	}

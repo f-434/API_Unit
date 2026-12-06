@@ -112,7 +112,7 @@ func (s *Server) exportCSV(w http.ResponseWriter, id string) {
 	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="apiunit-%s-items.csv"`, id))
-	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF}) // UTF-8 BOM for Excel
+	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF}) // Excel 需要 UTF-8 BOM
 	cw := csv.NewWriter(w)
 	defer cw.Flush()
 	_ = cw.Write([]string{
@@ -149,7 +149,7 @@ func (s *Server) exportSignatureCSV(w http.ResponseWriter, id string, run *model
 	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="apiunit-%s-signatures.csv"`, id))
-	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF}) // UTF-8 BOM for Excel
+	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF}) // Excel 需要 UTF-8 BOM
 	cw := csv.NewWriter(w)
 	defer cw.Flush()
 	_ = cw.Write([]string{
@@ -213,7 +213,7 @@ func (s *Server) exportCacheHitCSV(w http.ResponseWriter, id string, run *model.
 	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="apiunit-%s-cache-hit.csv"`, id))
-	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF}) // UTF-8 BOM for Excel
+	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF}) // Excel 需要 UTF-8 BOM
 	cw := csv.NewWriter(w)
 	defer cw.Flush()
 	_ = cw.Write([]string{

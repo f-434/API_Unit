@@ -98,8 +98,26 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 	}
 	c.Prompt = strings.TrimSpace(c.Prompt)
 	if len([]rune(c.Prompt)) > 4000 {
-		return nil, fmt.Errorf("自定义提示词不能超过 4000 字")
+		return nil, fmt.Errorf("单条提示词不能超过 4000 字")
 	}
+	prompts := make([]string, 0, len(c.Prompts)+1)
+	for _, raw := range c.Prompts {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if len([]rune(p)) > 4000 {
+			return nil, fmt.Errorf("单条提示词不能超过 4000 字")
+		}
+		prompts = append(prompts, p)
+	}
+	if len(prompts) == 0 && c.Prompt != "" {
+		prompts = append(prompts, c.Prompt)
+	}
+	if len(prompts) > 50 {
+		return nil, fmt.Errorf("提示词不能超过 50 条")
+	}
+	c.Prompts = prompts
 	if c.Retry.MaxRetries < 0 {
 		c.Retry.MaxRetries = 0
 	}
