@@ -9,6 +9,7 @@ import {
 import { api } from '../api'
 import { Kpi, KindTag, PageHeader, StatusTag, TargetTags } from '../components/common'
 import { fmtDuration, fmtPct, fmtTime } from '../format'
+import { HIDDEN_ROUTES } from '../hidden'
 
 const quick = [
   { key: '/stress/new', icon: <ThunderboltOutlined />, title: '并发压测', color: '#165dff' },
@@ -19,7 +20,7 @@ const quick = [
   { key: '/authenticity/new', icon: <SafetyCertificateOutlined />, title: '模型真实性', color: '#0891b2' },
   { key: '/image-detection/new', icon: <PictureOutlined />, title: '生图检测', color: '#c026d3' },
   { key: '/claude/signature', icon: <ApiOutlined />, title: 'signature 签名核验', color: '#2563eb' },
-]
+].filter(q => !HIDDEN_ROUTES.has(q.key))
 
 export default function Dashboard() {
   const navigate = useNavigate()
@@ -34,7 +35,6 @@ export default function Dashboard() {
   })
   const { data: targets } = useQuery({ queryKey: ['targets'], queryFn: api.targets })
   const { data: prompts } = useQuery({ queryKey: ['prompts'], queryFn: api.prompts })
-  const { data: attacks } = useQuery({ queryKey: ['attacks'], queryFn: api.attacks })
   const { data: meta } = useQuery({ queryKey: ['meta'], queryFn: api.meta })
   const geminiReady = meta?.tokenizers?.gemini?.some(g => g.downloaded)
 
@@ -60,7 +60,6 @@ export default function Dashboard() {
       <div className="kpi-grid" style={{ marginBottom: 16 }}>
         <Kpi label="上游目标" value={targets?.items.length ?? '-'} />
         <Kpi label="提示词" value={prompts?.items.length ?? '-'} />
-        <Kpi label="攻击用例" value={attacks?.items.length ?? '-'} />
         <Kpi label="测试并发上限" value={meta ? meta.limits.maxConcurrentRuns : '-'} />
         <Kpi label="Gemini 本地分词器" value={geminiReady ? '已就绪' : '未下载'} color={geminiReady ? '#16a34a' : '#d97706'} />
       </div>
