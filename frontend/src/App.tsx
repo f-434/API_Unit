@@ -15,16 +15,17 @@ import {
   CloudServerOutlined,
   DashboardOutlined,
   DatabaseOutlined,
-  FileSearchOutlined,
+  DiffOutlined,
   ExperimentOutlined,
+  FileSearchOutlined,
   HistoryOutlined,
   LogoutOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
   ThunderboltOutlined,
-  DiffOutlined,
   PictureOutlined,
 } from "@ant-design/icons";
+import { HIDDEN_ROUTES } from "./hidden";
 import { api } from "./api";
 import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
@@ -49,7 +50,7 @@ import TargetFormModal from "./components/TargetFormModal";
 
 const { Sider, Header, Content } = Layout;
 
-const menuItems = [
+const menuItems = ([
   { key: "/", icon: <DashboardOutlined />, label: "概览" },
   { key: "/stress/new", icon: <ThunderboltOutlined />, label: "并发压测" },
   { key: "/cache-hit/new", icon: <DatabaseOutlined />, label: "缓存命中" },
@@ -74,7 +75,7 @@ const menuItems = [
   { key: "/attacks", icon: <ExperimentOutlined />, label: "攻击用例" },
   // { key: '/prices', icon: <DollarOutlined />, label: '模型定价' },
   { key: "/settings", icon: <SettingOutlined />, label: "设置" },
-];
+] as const).filter((i) => !("key" in i) || !HIDDEN_ROUTES.has(i.key));
 
 function Protected({ children }: { children: React.ReactNode }) {
   const { data, isLoading } = useQuery({
@@ -121,7 +122,7 @@ function Shell({ children }: { children: React.ReactNode }) {
     const p = location.pathname;
     if (p === "/") return ["/"];
     const exact = menuItems.find((i) => "key" in i && i.key === p);
-    if (exact) return [exact.key as string];
+    if (exact && "key" in exact) return [exact.key];
     if (p.startsWith("/runs")) return ["/runs"];
     if (p.startsWith("/audit")) return ["/audit/new"];
     if (p.startsWith("/request-audit")) return ["/request-audit/new"];
