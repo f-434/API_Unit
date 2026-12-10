@@ -12,9 +12,10 @@ import "strings"
 // “参数取值非法”（例如 temperature 超出范围）误判成兼容性问题。
 
 const (
-	ParamTemperature = "temperature"
-	ParamTopP        = "top_p"
-	ParamTopK        = "top_k"
+	ParamTemperature    = "temperature"
+	ParamTopP           = "top_p"
+	ParamTopK           = "top_k"
+	ParamCandidateCount = "n"
 )
 
 // samplingParamAliases 列出上游错误信息中可能出现的参数拼写。
@@ -25,6 +26,7 @@ var samplingParamAliases = []struct {
 	{ParamTemperature, []string{"temperature"}},
 	{ParamTopP, []string{"top_p", "top-p", "topp"}},
 	{ParamTopK, []string{"top_k", "top-k", "topk"}},
+	{ParamCandidateCount, []string{"n"}},
 }
 
 // unsupportedPhrases 是“该参数不被支持或已废弃”的常见措辞。
@@ -40,13 +42,22 @@ var unsupportedPhrases = []string{
 // 仅识别 400/422 响应：这类错误发生在生成任何内容之前，重试是安全的；
 // 2xx 流中途报错时重试可能造成重复生成/计费，交由原有的重试策略处理。
 func RejectedSamplingParams(out *Outcome) []string {
-	if out == nil || out.OK || out.ErrorMessage == "" {
+	if out == nil || out.OK {
 		return nil
 	}
-	if out.Status != 400 && out.Status != 422 {
+	return RejectedSamplingParamsFromError(out.Status, out.ErrorMessage)
+}
+
+// RejectedSamplingParamsFromError 是 RejectedSamplingParams 的纯函数版本，
+// 供不经过 protocol 客户端、自己构建 HTTP 请求的模块复用。
+func RejectedSamplingParamsFromError(status int, message string) []string {
+	if message == "" {
 		return nil
 	}
-	msg := strings.ToLower(out.ErrorMessage)
+	if status != 400 && status != 422 {
+		return nil
+	}
+	msg := strings.ToLower(message)
 	var rejected []string
 	for _, item := range samplingParamAliases {
 		for _, alias := range item.Aliases {
@@ -136,6 +147,11 @@ func StripSamplingParams(req *ChatRequest, params []string) []string {
 				req.TopK = nil
 				removed[param] = true
 			}
+		case ParamCandidateCount:
+			if req.CandidateCount != nil {
+				req.CandidateCount = nil
+				removed[param] = true
+			}
 		}
 	}
 	for _, extra := range []map[string]any{req.ExtraGeneration, req.ExtraBody} {
@@ -173,6 +189,8 @@ func extraKeyMatchesParam(key, param string) bool {
 		return norm(key) == "topp"
 	case ParamTopK:
 		return norm(key) == "topk"
+	case ParamCandidateCount:
+		return norm(key) == "n"
 	}
 	return false
 }

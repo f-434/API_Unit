@@ -392,6 +392,7 @@ func (s *Server) handleRunItems(w http.ResponseWriter, r *http.Request) {
 	}
 	filter := store.ItemFilter{
 		RunID:    chi.URLParam(r, "id"),
+		TargetID: q.Get("targetId"),
 		Model:    q.Get("model"),
 		CaseID:   q.Get("caseId"),
 		OnlyFail: q.Get("onlyFail") == "1" || q.Get("onlyFail") == "true",
@@ -408,6 +409,13 @@ func (s *Server) handleRunItems(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// 智力测试的可预览 HTML 可能很大，只通过单条详情接口返回；列表响应
+	// 里去掉，避免结果表格一次拉取几十 MB 的 meta。
+	for i := range items {
+		if items[i].Meta != nil {
+			delete(items[i].Meta, "intelHtml")
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total, "limit": filter.Limit, "offset": filter.Offset})
 }
 
@@ -423,6 +431,42 @@ func (s *Server) handleRunItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"item": item})
+}
+
+// handleRunItemIntelDownload 下载智力测试单个场景的完整网页或独立 SVG。
+// 内容取自落库的 intelHtml（已移除脚本并注入 CSP），不重新请求上游。
+func (s *Server) handleRunItemIntelDownload(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "itemID"), 10, 64)
+	if err != nil {
+		apiError(w, http.StatusBadRequest, "无效的结果 ID")
+		return
+	}
+	item, err := s.store.GetItem(chi.URLParam(r, "id"), id)
+	if err != nil {
+		apiError(w, http.StatusNotFound, "结果不存在")
+		return
+	}
+	html := metaString(item.Meta, "intelHtml")
+	if html == "" {
+		apiError(w, http.StatusNotFound, "该结果没有可下载的 HTML/SVG")
+		return
+	}
+	name := intelFileName(item.Model, metaInt(item.Meta, "intelIndex"), metaString(item.Meta, "intelSubject"))
+	switch strings.ToLower(r.URL.Query().Get("format")) {
+	case "svg":
+		svg := extractIntelSVG(html)
+		if svg == "" {
+			apiError(w, http.StatusNotFound, "该结果没有可导出的 SVG")
+			return
+		}
+		w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+		w.Header().Set("Content-Disposition", contentDisposition(name+".svg"))
+		_, _ = w.Write([]byte(svg))
+	default:
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Disposition", contentDisposition(name+".html"))
+		_, _ = w.Write([]byte(html))
+	}
 }
 
 func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {

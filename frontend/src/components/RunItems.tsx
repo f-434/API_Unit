@@ -12,7 +12,7 @@ import type { Item, ItemDetail } from '../types'
 import {
   errorTypeLabel, fmtCost, fmtInt, fmtMs, fmtTime, tokenSourceLabel, truncate, verdictColor, verdictLabel,
 } from '../format'
-import { CopyButton, EmptyPanel, JsonBlock, ResponseModelCell, VerdictTag } from './common'
+import { CopyButton, EmptyPanel, IntelDownloadButtons, JsonBlock, ResponseModelCell, VerdictTag } from './common'
 
 function actualModel(it: Item): string | undefined {
   if (it.responseModel) return it.responseModel
@@ -156,6 +156,27 @@ export function ItemDrawer({ runId, itemId, open, onClose }: { runId: string; it
                   ? <JsonBlock value={it.responseJson} maxHeight={440} />
                   : <Alert type="info" showIcon message="未捕获响应正文" description="创建任务时需开启“保存请求/响应正文”；流式响应最多保留 1MB 原文。" />,
               },
+              ...(it.meta?.intelHtml ? [{
+                key: 'intel', label: '动画预览',
+                children: (
+                  <>
+                    <iframe
+                      title="SVG 动画预览"
+                      sandbox=""
+                      srcDoc={String(it.meta.intelHtml)}
+                      style={{ width: '100%', height: 520, border: '1px solid #e5e6eb', borderRadius: 8, background: '#fff' }}
+                    />
+                    <div style={{ marginTop: 8 }}>
+                      <IntelDownloadButtons
+                        html={String(it.meta.intelHtml)}
+                        name={`智力测试-${it.model}-${it.meta?.intelSubject || '场景'}-${it.meta?.intelIndex || 1}`}
+                        runId={runId}
+                        itemId={it.id}
+                      />
+                    </div>
+                  </>
+                ),
+              }] : []),
               { key: 'meta', label: 'Meta', children: <JsonBlock value={it.meta || {}} maxHeight={440} /> },
             ]}
           />

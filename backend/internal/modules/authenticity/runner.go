@@ -110,7 +110,9 @@ func runModel(ctx context.Context, sess *engine.Session, st *store.Store, cfg *C
 	if cfg.Checks.Capability {
 		r.stage("真实能力挑战")
 		r.runChallenge()
-	} else {
+	} else if needsBaseResponse(cfg) {
+		// 只有依赖一次成功响应的检查才需要连通性探测；仅开启智力测试、
+		// 指纹或工具调用时不再隐式多发一次 ping。
 		r.stage("连通性探测")
 		r.runPing()
 	}
@@ -136,6 +138,10 @@ func runModel(ctx context.Context, sess *engine.Session, st *store.Store, cfg *C
 	if cfg.Checks.Signature && r.protocolName == model.ProtocolGemini {
 		r.stage("思维签名真实性")
 		r.runGeminiSignature()
+	}
+	if cfg.Checks.Intelligence {
+		r.stage("智力测试：SVG 动画生成")
+		r.runIntelligence()
 	}
 	if cfg.Hosted.Enabled && (r.hosted.MCP.ServerURL != "" || r.hosted.Proof.BaseURL != "") {
 		r.stage("工具调用（MCP / 证明页）")
@@ -169,6 +175,12 @@ func runModel(ctx context.Context, sess *engine.Session, st *store.Store, cfg *C
 		pub.finish(j, rep.Verdict, rep.Error)
 	}
 	return rep
+}
+
+// needsBaseResponse 表示关闭能力挑战后，是否仍有检查依赖一次成功的
+// 基础响应（来源识别、身份特征、usage 一致性、本地分词器对比）。
+func needsBaseResponse(cfg *Config) bool {
+	return cfg.Checks.Source || cfg.Checks.Identity || cfg.Checks.Consistency || cfg.Checks.Tokenizer
 }
 
 func newChallenge(nonceLen int) ChallengeReport {
@@ -261,7 +273,7 @@ func countChecks(checks []CheckReport) (pass, fail, na, total int) {
 }
 
 func dimensions(checks []CheckReport) []DimensionReport {
-	order := []string{GroupFingerprint, GroupSource, GroupCapability, GroupIdentity, GroupConsistency, GroupSignature, GroupHosted, GroupCustom}
+	order := []string{GroupFingerprint, GroupSource, GroupCapability, GroupIdentity, GroupConsistency, GroupSignature, GroupIntelligence, GroupHosted, GroupCustom}
 	index := map[string]*DimensionReport{}
 	out := make([]DimensionReport, 0, len(order))
 	for _, g := range order {
@@ -381,6 +393,13 @@ func (r *modelRun) recordSourceProbe(res httpResult, caseID, caseName, apiStyle 
 }
 
 func (r *modelRun) record(res httpResult, caseID, caseName, category, output string, checks ...CheckReport) model.Item {
+	return r.recordExtra(res, caseID, caseName, category, output, nil, checks...)
+}
+
+// recordExtra 与 record 相同，但允许追加模块专属的 meta 字段（例如智力
+// 测试提取出的可预览 HTML）。Meta 会在写入前就合并，避免记录后才修改
+// 导致落库丢失。
+func (r *modelRun) recordExtra(res httpResult, caseID, caseName, category, output string, extra map[string]any, checks ...CheckReport) model.Item {
 	status := primaryStatus(checks)
 	secrets := r.secretValues()
 	it := model.Item{
@@ -415,6 +434,9 @@ func (r *modelRun) record(res httpResult, caseID, caseName, category, output str
 	}
 	if r.lastModel != "" {
 		it.Meta["upstreamModel"] = r.lastModel
+	}
+	for k, v := range extra {
+		it.Meta[k] = v
 	}
 	if len(checks) > 0 {
 		it.Meta["checkId"] = checks[0].ID

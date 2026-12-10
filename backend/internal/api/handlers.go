@@ -327,6 +327,14 @@ func applyPromptOverrideState(p *model.Prompt) {
 		(p.TokenOverridesHash == "" || p.TokenOverridesHash != model.HashText(p.Content))
 }
 
+// registerModelOverrides 把模型级手工基准路径登记到口径树。
+// 提示词库可直接新增模型并填写 Token 数，保存后设置页无需再手动添加节点。
+func (s *Server) registerModelOverrides(overrides map[string]int) {
+	for path := range overrides {
+		_ = tokenmeta.EnsureModelPath(s.store, path)
+	}
+}
+
 func (s *Server) handlePromptCreate(w http.ResponseWriter, r *http.Request) {
 	var req promptReq
 	if err := decode(r, &req, 1<<20); err != nil {
@@ -354,6 +362,7 @@ func (s *Server) handlePromptCreate(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.registerModelOverrides(p.TokenOverrides)
 	applyPromptOverrideState(p)
 	writeJSON(w, http.StatusCreated, map[string]any{"item": p})
 }
@@ -401,6 +410,7 @@ func (s *Server) handlePromptUpdate(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.registerModelOverrides(p.TokenOverrides)
 	applyPromptOverrideState(&p)
 	writeJSON(w, http.StatusOK, map[string]any{"item": p})
 }
@@ -522,6 +532,7 @@ func (s *Server) handlePromptsImport(w http.ResponseWriter, r *http.Request) {
 			apiError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		s.registerModelOverrides(item.TokenOverrides)
 		created++
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"created": created})

@@ -27,6 +27,14 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return nil, fmt.Errorf("配置解析失败: %w", err)
 	}
+	// 区分“客户端没有传 checks”和“客户端显式取消了全部检测项”：
+	// 前者沿用默认检测项，后者必须原样生效，不能静默恢复默认。
+	var rawFields map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &rawFields)
+	checksProvided := false
+	if v, ok := rawFields["checks"]; ok && strings.TrimSpace(string(v)) != "null" {
+		checksProvided = true
+	}
 	if len(c.Targets) == 0 {
 		return nil, fmt.Errorf("请至少选择一个上游目标")
 	}
@@ -112,10 +120,9 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 		c.Retry.MaxBackoffMs = 5000
 	}
 
-	// Defaults: all evidence groups on; the tokenizer comparison is opt-in
-	// because it is family-level evidence and the most prone to noise.
-	if !c.Checks.Fingerprint && !c.Checks.Source && !c.Checks.Capability &&
-		!c.Checks.Identity && !c.Checks.Consistency && !c.Checks.Signature && !c.Checks.Tokenizer {
+	// 只有客户端完全没有提供 checks 时才套用默认检测项；显式传入的
+	// 全 false 选择必须保留，交给后面的“至少一个检测项”校验处理。
+	if !checksProvided {
 		c.Checks = ChecksConfig{
 			Fingerprint: true, Source: true, Capability: true,
 			Identity: true, Consistency: true, Signature: true, Tokenizer: false,
@@ -146,6 +153,48 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 	}
 	if *c.Challenge.Temperature < 0 || *c.Challenge.Temperature > 2 {
 		return nil, fmt.Errorf("temperature 必须在 0-2 之间")
+	}
+
+	// 智力测试：支持多场景，每个场景生成一次。Prompt 是旧版单场景字段，
+	// 两者都没有时使用默认场景；输出上限默认 16K，避免完整 HTML/SVG 动画
+	// 在中途被截断。
+	rawPrompts := c.Intelligence.Prompts
+	if len(rawPrompts) == 0 && strings.TrimSpace(c.Intelligence.Prompt) != "" {
+		rawPrompts = []string{c.Intelligence.Prompt}
+	}
+	seenPrompt := map[string]bool{}
+	prompts := make([]string, 0, len(rawPrompts))
+	for _, p := range rawPrompts {
+		p = strings.TrimSpace(p)
+		if p == "" || seenPrompt[p] {
+			continue
+		}
+		if len([]rune(p)) > 120 {
+			return nil, fmt.Errorf("智力测试场景不能超过 120 个字符")
+		}
+		seenPrompt[p] = true
+		prompts = append(prompts, p)
+	}
+	if len(prompts) == 0 {
+		prompts = []string{intelDefaultSubject}
+	}
+	if len(prompts) > 8 {
+		return nil, fmt.Errorf("智力测试最多选择 8 个场景")
+	}
+	c.Intelligence.Prompts = prompts
+	c.Intelligence.Prompt = prompts[0]
+	if c.Intelligence.MaxTokens <= 0 {
+		c.Intelligence.MaxTokens = 16384
+	}
+	if c.Intelligence.MaxTokens < 1024 || c.Intelligence.MaxTokens > 32768 {
+		return nil, fmt.Errorf("智力测试输出上限必须在 1024-32768 之间")
+	}
+	if c.Intelligence.Temperature == nil {
+		v := 0.7
+		c.Intelligence.Temperature = &v
+	}
+	if *c.Intelligence.Temperature < 0 || *c.Intelligence.Temperature > 2 {
+		return nil, fmt.Errorf("智力测试 temperature 必须在 0-2 之间")
 	}
 
 	c.Hosted.Profile = strings.ToLower(strings.TrimSpace(c.Hosted.Profile))
@@ -223,6 +272,12 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 				return nil, fmt.Errorf("自定义探针 %s 的期望类型无效: %s", p.ID, e.Type)
 			}
 		}
+	}
+	anyCheck := c.Checks.Fingerprint || c.Checks.Source || c.Checks.Capability ||
+		c.Checks.Identity || c.Checks.Consistency || c.Checks.Signature ||
+		c.Checks.Tokenizer || c.Checks.Intelligence
+	if checksProvided && !anyCheck && !c.Hosted.Enabled && len(c.CustomProbes) == 0 {
+		return nil, fmt.Errorf("请至少启用一个检测项")
 	}
 	return &c, nil
 }
@@ -386,6 +441,9 @@ func notes(cfg *Config) []string {
 		out = append(out, "工具调用检测已启用；MCP / 证明页请求中的凭据只在本次运行使用，报告会脱敏。hosted 全通过可作为强证据，但恶意端点仍可改写 MCP 请求或伪造工具结果，请结合指纹与来源证据一起看。")
 	} else {
 		out = append(out, "工具调用检测未启用，MCP / 联网搜索相关检查记为 N/A；本地挑战仍会执行。")
+	}
+	if cfg.Checks.Intelligence {
+		out = append(out, "智力测试要求模型生成 SVG 骑行动画；报告只判断输出能否解析成可预览的 HTML/SVG，动画质量、主题贴合度和完成度交给使用者对照预览判断。预览在沙箱 iframe 中渲染，模型生成的脚本不会执行，外部资源会被 CSP 拦截。")
 	}
 	return out
 }

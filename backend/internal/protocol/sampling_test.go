@@ -37,6 +37,16 @@ func TestRejectedSamplingParams(t *testing.T) {
 			want: []string{ParamTopK},
 		},
 		{
+			name: "OpenAI n 不被支持",
+			out:  Outcome{Status: 400, ErrorMessage: "Unsupported parameter: 'n' is not supported with this model."},
+			want: []string{ParamCandidateCount},
+		},
+		{
+			name: "n 取值非法不应当作不兼容",
+			out:  Outcome{Status: 400, ErrorMessage: "n must be between 1 and 128"},
+			want: nil,
+		},
+		{
 			name: "取值非法不应当作不兼容",
 			out:  Outcome{Status: 400, ErrorMessage: "temperature must be between 0 and 2"},
 			want: nil,
@@ -65,27 +75,34 @@ func TestRejectedSamplingParams(t *testing.T) {
 }
 
 func TestStripSamplingParams(t *testing.T) {
-	temp, topP, topK := 0.2, 0.9, 40
+	temp, topP, topK, count := 0.2, 0.9, 40, 2
 	req := ChatRequest{
 		Temperature:     &temp,
 		TopP:            &topP,
 		TopK:            &topK,
+		CandidateCount:  &count,
 		ExtraGeneration: map[string]any{"temperature": 0.3, "max_tokens": 10},
-		ExtraBody:       map[string]any{"topP": 0.8, "seed": 1},
+		ExtraBody:       map[string]any{"topP": 0.8, "seed": 1, "n": 2},
 	}
-	got := StripSamplingParams(&req, []string{ParamTemperature, ParamTopP, ParamTopK})
-	want := []string{ParamTemperature, ParamTopP, ParamTopK}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("removed = %v, want %v", got, want)
+	params := []string{ParamTemperature, ParamTopP, ParamTopK, ParamCandidateCount}
+	got := StripSamplingParams(&req, params)
+	if !reflect.DeepEqual(got, params) {
+		t.Fatalf("removed = %v, want %v", got, params)
 	}
 	if req.Temperature != nil || req.TopP != nil || req.TopK != nil {
 		t.Fatal("采样参数字段应被清空")
+	}
+	if req.CandidateCount != nil {
+		t.Fatal("CandidateCount 字段应被清空")
 	}
 	if _, ok := req.ExtraGeneration["temperature"]; ok {
 		t.Fatal("ExtraGeneration 中的 temperature 应被移除")
 	}
 	if _, ok := req.ExtraBody["topP"]; ok {
 		t.Fatal("ExtraBody 中的 topP 应被移除")
+	}
+	if _, ok := req.ExtraBody["n"]; ok {
+		t.Fatal("ExtraBody 中的 n 应被移除")
 	}
 	if _, ok := req.ExtraGeneration["max_tokens"]; !ok {
 		t.Fatal("无关字段不应被移除")

@@ -1,6 +1,6 @@
 import ScrollTable from '../components/ScrollTable'
 import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS } from '../pagination'
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Button, Checkbox, Form, Input, InputNumber, Modal, Popconfirm, Space, Tag, Tooltip, message,
@@ -10,8 +10,13 @@ import { api } from '../api'
 import type { Prompt, TokenFamilyNode } from '../types'
 import { PageHeader, EllipsisText } from '../components/common'
 import { fmtTime } from '../format'
+import { sanitizeModelKey } from '../tokenmeta'
 
 type FamilyRow = { path: string; label: string; depth: number; extra?: boolean }
+
+// 校准时临时新增的模型行：保存提示词时并入 tokenOverrides，
+// 后端会把模型级路径登记到口径树，无需先去设置页添加。
+type ModelDraft = { id: number; parent: string; key: string; tokens?: number }
 
 // 把口径树拍平为“缩进 + 路径”，一级节点本身也可维护默认值。
 function flattenFamilies(nodes: TokenFamilyNode[], prefix = '', depth = 0): FamilyRow[] {
@@ -47,6 +52,17 @@ export default function Prompts() {
   const hasOverrides = Form.useWatch('tokenOverrides', form) as Record<string, number> | undefined
   const [tokenCount, setTokenCount] = useState<number>()
   const [counting, setCounting] = useState(false)
+  const [modelDrafts, setModelDrafts] = useState<ModelDraft[]>([])
+  const draftSeq = useRef(0)
+
+  const addModelDraft = (parent: string) => {
+    draftSeq.current += 1
+    setModelDrafts(prev => [...prev, { id: draftSeq.current, parent, key: '' }])
+  }
+  const patchModelDraft = (id: number, patch: Partial<ModelDraft>) =>
+    setModelDrafts(prev => prev.map(d => d.id === id ? { ...d, ...patch } : d))
+  const removeModelDraft = (id: number) =>
+    setModelDrafts(prev => prev.filter(d => d.id !== id))
 
   const familyRows = useMemo(() => flattenFamilies(meta?.tokenFamilies || []), [meta])
   const familyLabels = useMemo(() => {
@@ -98,29 +114,48 @@ export default function Prompts() {
     return data.filter(p => p.name.toLowerCase().includes(s) || p.content.toLowerCase().includes(s) || p.category.toLowerCase().includes(s))
   }, [data, q])
 
+  // 表单常驻挂载（forceRender）：打开时先清空再回填，
+  // 避免不同提示词的校准路径与数值互相残留。
+  useEffect(() => {
+    if (!open) return
+    form.resetFields()
+    setModelDrafts([])
+    if (editing) {
+      form.setFieldsValue({
+        name: editing.name, category: editing.category, content: editing.content,
+        tokenOverrides: { ...(editing.tokenOverrides || {}) }, recalibrate: false,
+      })
+    } else {
+      form.setFieldsValue({ category: 'custom', tokenOverrides: {}, recalibrate: false })
+    }
+  }, [open, editing, form])
+
   const openCreate = () => {
     setEditing(null)
-    form.resetFields()
-    form.setFieldsValue({ category: 'custom', tokenOverrides: {}, recalibrate: false })
     setOpen(true)
   }
   const openEdit = (p: Prompt) => {
     setEditing(p)
-    // 必须先清空表单：不同提示词的校准路径集合不同，
-    // 残留字段会把上一条提示词的 Token 数带到当前提示词。
-    form.resetFields()
-    form.setFieldsValue({
-      name: p.name, category: p.category, content: p.content,
-      tokenOverrides: { ...(p.tokenOverrides || {}) }, recalibrate: false,
-    })
     setOpen(true)
   }
 
   const save = useMutation({
     mutationFn: (v: any) => {
+      const overrides = cleanOverrides(v.tokenOverrides)
+      // 校准面板里新增的模型与提示词同一次保存，不再先跑设置页登记口径。
+      for (const draft of modelDrafts) {
+        const key = sanitizeModelKey(draft.key)
+        const tokens = Number(draft.tokens)
+        if (!key) {
+          if (Number.isFinite(tokens) && tokens > 0) throw new Error('请填写新增模型的模型 ID')
+          continue
+        }
+        if (!Number.isFinite(tokens) || tokens <= 0) throw new Error(`请填写模型 ${key} 的 Token 数`)
+        overrides[`${draft.parent}/${key}`] = Math.round(tokens)
+      }
       const body = {
         name: v.name, category: v.category, content: v.content,
-        tokenOverrides: cleanOverrides(v.tokenOverrides),
+        tokenOverrides: overrides,
         recalibrate: !!v.recalibrate,
       }
       return editing ? api.updatePrompt(editing.id, body) : api.createPrompt(body)
@@ -129,6 +164,9 @@ export default function Prompts() {
       message.success(editing ? '已更新' : '已创建')
       setOpen(false)
       qc.invalidateQueries({ queryKey: ['prompts'] })
+      // 新增模型已登记到口径树，刷新设置页与下次打开弹窗的数据。
+      qc.invalidateQueries({ queryKey: ['meta'] })
+      qc.invalidateQueries({ queryKey: ['tokenFamilies'] })
     },
     onError: (e: any) => message.error(e?.message || '保存失败'),
   })
@@ -224,6 +262,8 @@ export default function Prompts() {
         <ScrollTable rowKey="id" loading={isLoading} dataSource={filtered} columns={columns as any} pagination={{ pageSize: DEFAULT_PAGE_SIZE, pageSizeOptions: PAGE_SIZE_OPTIONS, showSizeChanger: true }} />
       </div>
 
+      {/* 保持表单常驻挂载：destroyOnClose 会在打开前销毁字段，开发模式下
+          与 StrictMode/effect 时序叠加时 setFieldsValue 会丢失。 */}
       <Modal
         open={open}
         title={editing ? '编辑提示词' : '新建提示词'}
@@ -231,7 +271,7 @@ export default function Prompts() {
         onOk={() => form.submit()}
         confirmLoading={save.isPending}
         width={760}
-        destroyOnClose
+        forceRender
         styles={{ body: { maxHeight: '62vh', overflowY: 'auto', paddingRight: 8 } }}
       >
         <Form form={form} layout="vertical" preserve={false} onFinish={v => save.mutate(v)}>
@@ -261,15 +301,41 @@ export default function Prompts() {
           <div style={{ border: '1px solid #f0f0f0', borderRadius: 6, padding: '6px 10px' }}>
             {overrideRows.length === 0 && <span className="muted">加载口径中…</span>}
             {overrideRows.map(row => (
-              <div key={row.path} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '3px 0', paddingLeft: row.depth * 16 }}>
-                <span style={{ flex: 1 }}>
-                  {row.label}
-                  {(row.depth > 0 || row.extra) && <span className="muted small-mono" style={{ marginLeft: 8 }}>{row.path}</span>}
-                </span>
-                <Form.Item name={['tokenOverrides', row.path]} noStyle>
-                  <InputNumber min={1} precision={0} placeholder="按分词器" style={{ width: 150 }} />
-                </Form.Item>
-              </div>
+              <Fragment key={row.path}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '3px 0', paddingLeft: row.depth * 16 }}>
+                  <span style={{ flex: 1 }}>
+                    {row.label}
+                    {(row.depth > 0 || row.extra) && <span className="muted small-mono" style={{ marginLeft: 8 }}>{row.path}</span>}
+                  </span>
+                  {/* 平台节点下直接新增模型：保存提示词时一并登记口径并写入 Token 数。 */}
+                  {row.depth === 1 && !row.extra && (
+                    <Button size="small" type="text" icon={<PlusOutlined />} title="新增模型校准" onClick={() => addModelDraft(row.path)} />
+                  )}
+                  <Form.Item name={['tokenOverrides', row.path]} noStyle>
+                    <InputNumber min={1} precision={0} placeholder="按分词器" style={{ width: 150 }} />
+                  </Form.Item>
+                </div>
+                {modelDrafts.filter(d => d.parent === row.path).map(draft => (
+                  <div key={draft.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '3px 0', paddingLeft: (row.depth + 1) * 16 }}>
+                    <Input
+                      size="small"
+                      value={draft.key}
+                      placeholder="模型 ID"
+                      style={{ flex: 1 }}
+                      onChange={e => patchModelDraft(draft.id, { key: sanitizeModelKey(e.target.value) })}
+                    />
+                    <InputNumber
+                      min={1}
+                      precision={0}
+                      placeholder="Token 数"
+                      style={{ width: 150 }}
+                      value={draft.tokens}
+                      onChange={v => patchModelDraft(draft.id, { tokens: v === null || v === undefined ? undefined : Number(v) })}
+                    />
+                    <Button size="small" type="text" danger icon={<DeleteOutlined />} title="移除新增模型" onClick={() => removeModelDraft(draft.id)} />
+                  </div>
+                ))}
+              </Fragment>
             ))}
           </div>
         </Form>

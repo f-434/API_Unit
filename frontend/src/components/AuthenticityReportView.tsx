@@ -10,8 +10,9 @@ import { api } from '../api'
 import type {
   AuthenticityCheck, AuthenticityLiveModel, AuthenticityModelReport, AuthenticityReport, Live,
 } from '../types'
-import { EmptyPanel, JsonBlock, Kpi, NotesCollapse } from './common'
+import { EmptyPanel, IntelDownloadButtons, JsonBlock, Kpi, NotesCollapse } from './common'
 import { ItemDrawer } from './RunItems'
+import { fmtBytes, fmtMs, fmtTime } from '../format'
 
 const verdictColor: Record<string, string> = {
   authentic: 'green',
@@ -37,7 +38,7 @@ const weightLabel: Record<string, string> = {
   hard: '硬证据', capability: '能力', metadata: '元数据', soft: '软证据',
 }
 
-const groupOrder = ['接口指纹', '响应来源', '工具调用情况', '模型身份', '数据一致性', '思维签名真实性', '自定义探针']
+const groupOrder = ['接口指纹', '响应来源', '工具调用情况', '模型身份', '数据一致性', '思维签名真实性', '智力测试', '自定义探针']
 
 interface ExecRow {
   key: string
@@ -145,10 +146,11 @@ function groupChecks(checks: AuthenticityCheck[]) {
 }
 
 function CheckRow({
-  check, runId, model, onOpen, onTemplate,
+  check, runId, targetId, model, onOpen, onTemplate,
 }: {
   check: AuthenticityCheck
   runId: string
+  targetId?: string
   model: string
   onOpen?: (c: AuthenticityCheck) => void
   onTemplate?: (c: AuthenticityCheck) => void
@@ -157,25 +159,67 @@ function CheckRow({
   const [expanded, setExpanded] = useState(false)
   const [loading, setLoading] = useState(false)
   const [detail, setDetail] = useState<{ item?: any; error?: string } | null>(null)
+  const [previewOpen, setPreviewOpen] = useState(false)
+  const [previewItems, setPreviewItems] = useState<any[]>([])
+  const [previewLoading, setPreviewLoading] = useState(false)
 
   // 按 caseId 找回产生该检查证据的 item，再取完整正文。列表接口不返回
   // 请求/响应体，所以这里先定位 id，再调用单条详情接口。
+  const fetchItem = async () => {
+    if (!check.caseId) return null
+    const res = await api.items(runId, { targetId, model, caseId: check.caseId, limit: 50 })
+    const scoped = (res.items || []).filter((it: any) => !targetId || it.targetId === targetId)
+    const hit = scoped.find((it: any) => !check.repetition || it.repetition === check.repetition) || scoped[0]
+    if (!hit) return null
+    const d = await api.item(runId, hit.id)
+    return d.item
+  }
+
   const load = async () => {
     if (!check.caseId) return
     setLoading(true)
     try {
-      const res = await api.items(runId, { model, caseId: check.caseId, limit: 50 })
-      const hit = (res.items || []).find((it: any) => !check.repetition || it.repetition === check.repetition) || res.items?.[0]
-      if (!hit) {
-        setDetail({ error: '未找到对应请求正文（可能已被保留策略清理）' })
-        return
-      }
-      const d = await api.item(runId, hit.id)
-      setDetail({ item: d.item })
+      const item = await fetchItem()
+      setDetail(item ? { item } : { error: '未找到对应请求正文（可能已被保留策略清理）' })
     } catch (e: any) {
       setDetail({ error: e?.message || '读取请求正文失败' })
     } finally {
       setLoading(false)
+    }
+  }
+
+  // 智力测试每个场景各存一条 item；预览时按场景顺序取回全部结果并排展示。
+  const fetchIntelItems = async () => {
+    const res = await api.items(runId, { targetId, model, category: 'intelligence', limit: 100 })
+    const list = (res.items || []).filter((it: any) =>
+      (!targetId || it.targetId === targetId) &&
+      (!check.repetition || it.repetition === check.repetition))
+    const details = await Promise.all(list.map(async (it: any) => (await api.item(runId, it.id)).item))
+    details.sort((a: any, b: any) => {
+      const ai = Number(a.meta?.intelIndex || 0)
+      const bi = Number(b.meta?.intelIndex || 0)
+      if (ai !== bi) return ai - bi
+      return (a.startedAt || 0) - (b.startedAt || 0)
+    })
+    return details
+  }
+
+  // 结果直接渲染在沙箱 iframe 里；sandbox 为空字符串表示禁用脚本、表单、
+  // 顶层跳转，只用于展示 SVG/CSS 动画。
+  const openPreview = async () => {
+    setPreviewLoading(true)
+    try {
+      const items = await fetchIntelItems()
+      if (!items.length) {
+        message.warning('没有可预览的智力测试结果')
+        return
+      }
+      setPreviewItems(items)
+      setPreviewOpen(true)
+    } catch (e: any) {
+      message.error(e?.message || '读取预览失败')
+    } finally {
+      setPreviewLoading(false)
     }
   }
 
@@ -202,6 +246,11 @@ function CheckRow({
           {check.evidence && <div className="auth-check-evidence">{check.evidence}</div>}
         </div>
         <div className="auth-check-actions">
+          {check.id === 'IT1' && (
+            <Button size="small" type="link" icon={<EyeOutlined />} loading={previewLoading} onClick={openPreview}>
+              并排预览
+            </Button>
+          )}
           {check.caseId && (
             <Button size="small" type="link" icon={<CodeOutlined />} onClick={toggle}>
               {expanded ? '收起' : '请求/响应'}
@@ -248,6 +297,27 @@ function CheckRow({
                       ? <JsonBlock value={detail.item.meta.responseHeaders} maxHeight={240} />
                       : <Alert type="info" showIcon message="该次请求没有保存响应头（旧数据或请求失败）" />,
                   },
+                  ...(detail.item.meta?.intelHtml ? [{
+                    key: 'intel', label: '本场景预览',
+                    children: (
+                      <>
+                        <iframe
+                          title="SVG 动画预览"
+                          sandbox=""
+                          srcDoc={String(detail.item.meta.intelHtml)}
+                          style={{ width: '100%', height: 420, border: '1px solid #e5e6eb', borderRadius: 8, background: '#fff' }}
+                        />
+                        <div style={{ marginTop: 8 }}>
+                          <IntelDownloadButtons
+                            html={String(detail.item.meta.intelHtml)}
+                            name={`智力测试-${detail.item.model}-${detail.item.meta?.intelSubject || '场景'}-${detail.item.meta?.intelIndex || 1}`}
+                            runId={runId}
+                            itemId={detail.item.id}
+                          />
+                        </div>
+                      </>
+                    ),
+                  }] : []),
                 ]}
               />
               {onOpen && (
@@ -257,6 +327,78 @@ function CheckRow({
           ) : (
             <p className="muted" style={{ margin: 0 }}>暂无关联的请求/响应</p>
           )}
+        </div>
+      )}
+      <Modal
+        open={previewOpen}
+        onCancel={() => setPreviewOpen(false)}
+        footer={null}
+        width={1220}
+        title={`SVG 动画对比（${previewItems.length} 个场景）`}
+        styles={{ body: { maxHeight: '72vh', overflowY: 'auto' } }}
+        destroyOnClose
+      >
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 12 }}>
+          {previewItems.map((item, i) => <IntelPreviewCard key={item.id || i} item={item} index={i} runId={runId} />)}
+        </div>
+      </Modal>
+    </div>
+  )
+}
+
+// 单个场景的对照卡片：动画在上，请求时间与提示词在下。
+function IntelPreviewCard({ item, index, runId }: { item: any; index: number; runId: string }) {
+  const meta = item.meta || {}
+  const html = meta.intelHtml ? String(meta.intelHtml) : ''
+  const subject = meta.intelSubject || item.caseName || `场景 ${index + 1}`
+  const prompt = meta.intelPrompt || subject
+  const total = Number(meta.intelTotal || 0)
+  const sceneIndex = Number(meta.intelIndex || index + 1)
+  return (
+    <div style={{ border: '1px solid #e5e6eb', borderRadius: 10, padding: 10, background: '#fff', minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
+        <b style={{ fontSize: 13, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {total ? `场景 ${sceneIndex}/${total} · ` : ''}{subject}
+        </b>
+        <Tag color={item.ok ? 'green' : 'red'}>{item.ok ? '生成成功' : '生成失败'}</Tag>
+      </div>
+      {html ? (
+        <iframe
+          title={`SVG 动画预览 ${sceneIndex}`}
+          sandbox=""
+          srcDoc={html}
+          style={{ width: '100%', height: 320, border: '1px solid #e5e6eb', borderRadius: 8, background: '#fff', display: 'block' }}
+        />
+      ) : (
+        <Alert
+          type={item.ok ? 'info' : 'error'}
+          showIcon
+          message={item.ok ? '没有可预览的 HTML/SVG' : '生成失败'}
+          description={meta.intelError || item.errorMessage || ''}
+        />
+      )}
+      <div className="muted" style={{ marginTop: 8, fontSize: 12, display: 'flex', flexWrap: 'wrap', gap: '4px 12px' }}>
+        <span>请求时间 {fmtTime(meta.intelStartedAt || item.startedAt)}</span>
+        <span>耗时 {fmtMs(item.latencyMs)}</span>
+        {!!meta.intelBytes && <span>{fmtBytes(meta.intelBytes)}</span>}
+      </div>
+      <div
+        className="small-mono"
+        style={{
+          marginTop: 6, padding: '6px 8px', borderRadius: 6, background: '#f7f8fa',
+          color: '#4e5969', fontSize: 12, lineHeight: 1.5, maxHeight: 110, overflow: 'auto', whiteSpace: 'pre-wrap',
+        }}
+      >
+        {prompt}
+      </div>
+      {html && (
+        <div style={{ marginTop: 8 }}>
+          <IntelDownloadButtons
+            html={html}
+            name={`智力测试-${item.model}-${subject}-场景${sceneIndex}`}
+            runId={runId}
+            itemId={item.id}
+          />
         </div>
       )}
     </div>
@@ -347,8 +489,9 @@ export default function AuthenticityReportView({
       return
     }
     try {
-      const res = await api.items(runId, { model: model.model, caseId: check.caseId, limit: 50 })
-      const hit = (res.items || []).find((it: any) => !check.repetition || it.repetition === check.repetition) || res.items?.[0]
+      const res = await api.items(runId, { targetId: model.targetId, model: model.model, caseId: check.caseId, limit: 50 })
+      const scoped = (res.items || []).filter((it: any) => !model.targetId || it.targetId === model.targetId)
+      const hit = scoped.find((it: any) => !check.repetition || it.repetition === check.repetition) || scoped[0]
       if (!hit) {
         message.info('未找到对应请求正文（可能已被保留策略清理）')
         return
@@ -368,7 +511,7 @@ export default function AuthenticityReportView({
     let item: any = null
     if (check.caseId) {
       try {
-        const res = await api.items(runId, { model: model.model, caseId: check.caseId, limit: 50 })
+        const res = await api.items(runId, { targetId: model.targetId, model: model.model, caseId: check.caseId, limit: 50 })
         const hit = (res.items || []).find((it: any) => !check.repetition || it.repetition === check.repetition) || res.items?.[0]
         if (hit) {
           const d = await api.item(runId, hit.id)
@@ -453,7 +596,7 @@ export default function AuthenticityReportView({
                     <div className="auth-check-group" key={g.name}>
                       <div className="auth-check-group-title">{g.name}<span className="count">{g.checks.length} 项</span></div>
                       {g.checks.map((c, i) => (
-                        <CheckRow key={c.id + c.name + i} check={c} runId={runId} model={m.model} />
+                        <CheckRow key={c.id + c.name + i} check={c} runId={runId} targetId={m.targetId} model={m.model} />
                       ))}
                     </div>
                   ))}
@@ -569,6 +712,7 @@ export default function AuthenticityReportView({
                       key={c.id + c.name + (c.repetition || 0) + i}
                       check={c}
                       runId={runId}
+                      targetId={row.targetId}
                       model={row.model}
                       onOpen={cc => openCheck(row.modelReport, cc)}
                       onTemplate={cc => openTemplateModal(row.modelReport, cc)}
