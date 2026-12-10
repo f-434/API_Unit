@@ -150,6 +150,46 @@ func TestBuildOpenAIRichRequest(t *testing.T) {
 	}
 }
 
+// n（候选数量）只在显式多候选且模型支持时发送：默认值 1 无需下发，
+// gpt-6.2 等推理模型会因请求体中出现 n 而直接报错。
+func TestBuildOpenAIBodyCandidateCount(t *testing.T) {
+	count := 2
+	cases := []struct {
+		name  string
+		model string
+		count *int
+		wantN bool
+	}{
+		{"推理模型默认不带 n", "gpt-6.2", nil, false},
+		{"推理模型多候选也不带 n", "gpt-6.2", &count, false},
+		{"普通模型默认不带 n", "gpt-4o", nil, false},
+		{"普通模型多候选带 n", "gpt-4o", &count, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b, err := BuildBody(model.ProtocolOpenAI, ChatRequest{
+				Model:          c.model,
+				Messages:       []ChatMessage{{Role: "user", Content: "hi"}},
+				CandidateCount: c.count,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var body map[string]any
+			if err := json.Unmarshal(b, &body); err != nil {
+				t.Fatal(err)
+			}
+			n, ok := body["n"]
+			if ok != c.wantN {
+				t.Fatalf("n present=%t, want %t: %s", ok, c.wantN, b)
+			}
+			if c.wantN && n.(float64) != 2 {
+				t.Fatalf("n=%v, want 2", n)
+			}
+		})
+	}
+}
+
 func TestParseAPIError(t *testing.T) {
 	msg, code := ParseAPIError([]byte(`{"error":{"message":"no channel","code":"model_not_found"}}`))
 	if msg != "no channel" || code != "model_not_found" {

@@ -1,11 +1,15 @@
 package api
 
 import (
+	"encoding/base64"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"html/template"
 	"net/http"
+	"net/url"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +41,7 @@ type exportData struct {
 	Duration        string
 	ConfigJSON      string
 	Items           []model.Item
+	IntelScenes     []intelSceneExport
 	Stress          *stressExport
 	Audit           *tokenaudit.Report
 	RequestDiff     *requestdiff.Report
@@ -45,6 +50,192 @@ type exportData struct {
 	ImageDetection  *imagedetection.Report
 	CacheHit        *cachehit.Report
 	ClaudeSignature *claudesignature.Report
+}
+
+// intelSceneExport 是导出报告里的一个智力测试场景。HTML 是已清洗、可
+// 直接放进沙箱 iframe 的完整页面；SVG 是从中提取出的独立图形。
+type intelSceneExport struct {
+	TargetName string  `json:"targetName"`
+	Model      string  `json:"model"`
+	Repetition int     `json:"repetition,omitempty"`
+	Index      int     `json:"index"`
+	Total      int     `json:"total,omitempty"`
+	Subject    string  `json:"subject"`
+	Prompt     string  `json:"prompt"`
+	StartedAt  string  `json:"startedAt"`
+	LatencyMs  float64 `json:"latencyMs"`
+	Bytes      int     `json:"bytes,omitempty"`
+	Complete   bool    `json:"complete"`
+	Error      string  `json:"error,omitempty"`
+	HTML       string  `json:"html,omitempty"`
+	SVG        string  `json:"svg,omitempty"`
+	FileName   string  `json:"fileName"`
+}
+
+var (
+	intelSVGRe        = regexp.MustCompile(`(?is)<svg\b.*?</svg>`)
+	intelStyleRe      = regexp.MustCompile(`(?is)<style\b[^>]*>(.*?)</style>`)
+	intelSVGOpenRe    = regexp.MustCompile(`(?is)<svg\b[^>]*>`)
+	intelUnsafeFileRe = regexp.MustCompile(`[\\/:*?"<>|\s]+`)
+)
+
+func buildIntelScenes(items []model.Item) []intelSceneExport {
+	out := make([]intelSceneExport, 0)
+	for _, it := range items {
+		if it.Category != "intelligence" && !metaBool(it.Meta, "intelligence") {
+			continue
+		}
+		html := metaString(it.Meta, "intelHtml")
+		subject := metaString(it.Meta, "intelSubject")
+		index := metaInt(it.Meta, "intelIndex")
+		if subject == "" {
+			subject = fmt.Sprintf("场景 %d", index)
+		}
+		prompt := metaString(it.Meta, "intelPrompt")
+		if prompt == "" {
+			prompt = subject
+		}
+		started := it.StartedAt
+		if v := metaInt64(it.Meta, "intelStartedAt"); v > 0 {
+			started = v
+		}
+		errMsg := metaString(it.Meta, "intelError")
+		if errMsg == "" && !it.OK {
+			errMsg = it.ErrorMessage
+		}
+		out = append(out, intelSceneExport{
+			TargetName: it.TargetName,
+			Model:      it.Model,
+			Repetition: it.Repetition,
+			Index:      index,
+			Total:      metaInt(it.Meta, "intelTotal"),
+			Subject:    subject,
+			Prompt:     prompt,
+			StartedAt:  formatMs(started),
+			LatencyMs:  it.LatencyMs,
+			Bytes:      metaInt(it.Meta, "intelBytes"),
+			Complete:   metaBool(it.Meta, "intelComplete"),
+			Error:      errMsg,
+			HTML:       html,
+			SVG:        extractIntelSVG(html),
+			FileName:   intelFileName(it.Model, index, subject),
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Model != out[j].Model {
+			return out[i].Model < out[j].Model
+		}
+		if out[i].Repetition != out[j].Repetition {
+			return out[i].Repetition < out[j].Repetition
+		}
+		return out[i].Index < out[j].Index
+	})
+	return out
+}
+
+// extractIntelSVG 提取 <svg>，并把页面中位于 SVG 之前的 <style> 合并进
+// 图形，保证下载后的独立 SVG 仍能播放 CSS 动画。
+func extractIntelSVG(html string) string {
+	loc := intelSVGRe.FindStringIndex(html)
+	if loc == nil {
+		return ""
+	}
+	svg := html[loc[0]:loc[1]]
+	var styles []string
+	for _, m := range intelStyleRe.FindAllStringSubmatch(html[:loc[0]], -1) {
+		if len(m) > 1 && strings.TrimSpace(m[1]) != "" {
+			styles = append(styles, m[1])
+		}
+	}
+	if len(styles) > 0 {
+		if open := intelSVGOpenRe.FindStringIndex(svg); open != nil {
+			svg = svg[:open[1]] + "<style>" + strings.Join(styles, "\n") + "</style>" + svg[open[1]:]
+		}
+	}
+	return svg
+}
+
+func intelFileName(modelName string, index int, subject string) string {
+	base := fmt.Sprintf("intel-%s-s%d-%s", modelName, index, subject)
+	base = strings.Trim(intelUnsafeFileRe.ReplaceAllString(base, "-"), "-")
+	runes := []rune(base)
+	if len(runes) > 80 {
+		base = string(runes[:80])
+	}
+	if base == "" {
+		base = "intel"
+	}
+	return base
+}
+
+// contentDisposition 同时给出 ASCII 回退名和 RFC 5987 的 UTF-8 名，
+// 避免中文文件名在部分浏览器里变成乱码。
+func contentDisposition(filename string) string {
+	ascii := strings.Map(func(r rune) rune {
+		if r < 128 {
+			return r
+		}
+		return '_'
+	}, filename)
+	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, ascii, url.PathEscape(filename))
+}
+
+func metaString(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	s, _ := m[key].(string)
+	return s
+}
+
+func metaBool(m map[string]any, key string) bool {
+	if m == nil {
+		return false
+	}
+	v, _ := m[key].(bool)
+	return v
+}
+
+func metaInt(m map[string]any, key string) int {
+	return int(metaInt64(m, key))
+}
+
+func metaInt64(m map[string]any, key string) int64 {
+	if m == nil {
+		return 0
+	}
+	switch v := m[key].(type) {
+	case float64:
+		return int64(v)
+	case int:
+		return int64(v)
+	case int64:
+		return v
+	case json.Number:
+		n, _ := v.Int64()
+		return n
+	}
+	return 0
+}
+
+func metaNumberString(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	if _, ok := m[key]; !ok {
+		return ""
+	}
+	return strconv.FormatInt(metaInt64(m, key), 10)
+}
+
+func metaBoolString(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	if _, ok := m[key]; !ok {
+		return ""
+	}
+	return strconv.FormatBool(metaBool(m, key))
 }
 
 func (s *Server) handleRunExport(w http.ResponseWriter, r *http.Request) {
@@ -76,6 +267,15 @@ func (s *Server) exportJSON(w http.ResponseWriter, r *http.Request, view *model.
 		"summary":    view.Summary,
 		"config":     view.Config,
 		"exportedAt": model.NowMs(),
+	}
+	// 智力测试报告包含每个场景的提示词、时间与可下载的 HTML/SVG，
+	// 不要求用户额外勾选“含明细”。
+	if view.Run.Kind == model.KindAuthenticity {
+		if items, err := s.store.ListItemsAll(view.Run.ID, 50000, false); err == nil {
+			if scenes := buildIntelScenes(items); len(scenes) > 0 {
+				payload["intelligence"] = scenes
+			}
+		}
 	}
 	if r.URL.Query().Get("items") == "1" {
 		items, err := s.store.ListItemsAll(view.Run.ID, 50000, false)
@@ -120,9 +320,14 @@ func (s *Server) exportCSV(w http.ResponseWriter, id string) {
 		"latency_ms", "ttft_ms", "tpot_ms", "prompt_tokens", "completion_tokens",
 		"total_tokens", "cost", "error_type", "error_message", "request_id", "started_at",
 		"output_text", "request_json", "response_json",
+		"intel_subject", "intel_prompt", "intel_index", "intel_total", "intel_bytes", "intel_complete", "intel_error",
 	})
 	for _, it := range items {
 		checksJSON, _ := json.Marshal(it.Checks)
+		intelError := metaString(it.Meta, "intelError")
+		if intelError == "" && it.Category == "intelligence" && !it.OK {
+			intelError = it.ErrorMessage
+		}
 		_ = cw.Write([]string{
 			strconv.FormatInt(it.ID, 10), strconv.Itoa(it.Index), strconv.Itoa(it.Repetition), it.Model, it.ResponseModelName(), it.TargetName, it.CaseName, it.Category, it.Verdict, string(checksJSON),
 			strconv.FormatBool(it.OK), strconv.Itoa(it.Status), it.FinishReason,
@@ -131,6 +336,9 @@ func (s *Server) exportCSV(w http.ResponseWriter, id string) {
 			fmt.Sprintf("%.6f", it.Cost), it.ErrorType, it.ErrorMessage, it.RequestID,
 			time.UnixMilli(it.StartedAt).Format(time.RFC3339),
 			it.OutputText, it.RequestJSON, it.ResponseJSON,
+			metaString(it.Meta, "intelSubject"), metaString(it.Meta, "intelPrompt"),
+			metaNumberString(it.Meta, "intelIndex"), metaNumberString(it.Meta, "intelTotal"),
+			metaNumberString(it.Meta, "intelBytes"), metaBoolString(it.Meta, "intelComplete"), intelError,
 		})
 	}
 }
@@ -254,6 +462,9 @@ func (s *Server) exportHTML(w http.ResponseWriter, view *model.RunView) {
 	if items, err := s.store.ListItemsAll(view.Run.ID, 50000, false); err == nil {
 		data.Items = items
 	}
+	if view.Run.Kind == model.KindAuthenticity {
+		data.IntelScenes = buildIntelScenes(data.Items)
+	}
 	if view.Config != nil {
 		if b, err := json.MarshalIndent(view.Config, "", "  "); err == nil {
 			data.ConfigJSON = string(b)
@@ -334,6 +545,10 @@ func durationText(ms int64) string {
 var reportTemplate = template.Must(template.New("report").Funcs(template.FuncMap{
 	"ms":  func(v float64) string { return fmt.Sprintf("%.1f", v) },
 	"pct": func(v float64) string { return fmt.Sprintf("%.2f%%", v) },
+	// dataURI 用于把单个场景的 HTML/SVG 变成可直接下载的链接。
+	"dataURI": func(mime, content string) template.URL {
+		return template.URL("data:" + mime + ";base64," + base64.StdEncoding.EncodeToString([]byte(content)))
+	},
 	"money": func(v float64) string {
 		if v == 0 {
 			return "-"
@@ -595,6 +810,11 @@ th{background:#fafafa;color:#374151;font-weight:600;white-space:nowrap}
 .bar{height:8px;background:#eef2f7;border-radius:99px;overflow:hidden;min-width:80px}
 .bar i{display:block;height:100%;background:var(--brand)}
 .notes{color:var(--muted);font-size:12.5px;padding-left:18px}
+.intel-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-top:10px}
+.intel-card{border:1px solid var(--line);border-radius:10px;padding:10px;background:#fff;min-width:0}
+.intel-card iframe{width:100%;height:300px;border:1px solid var(--line);border-radius:8px;background:#fff}
+.intel-prompt{white-space:pre-wrap;word-break:break-word;background:#f7f8fa;border-radius:8px;padding:8px;font-size:12px;max-height:120px;overflow:auto;margin:8px 0 0}
+.intel-actions{display:flex;gap:12px;margin-top:8px;font-size:12px}
 details pre{white-space:pre-wrap;word-break:break-all;background:#0f172a;color:#e2e8f0;padding:14px;border-radius:10px;font-size:12px;max-height:520px;overflow:auto}
 footer{color:var(--muted);text-align:center;font-size:12px;margin-top:28px}
 @media print{body{background:#fff}section,header{break-inside:avoid}}
@@ -777,6 +997,35 @@ footer{color:var(--muted);text-align:center;font-size:12px;margin-top:28px}
 </tr>{{end}}
 </table>
 {{end}}
+{{end}}
+
+{{if .IntelScenes}}
+<h3>智力测试结果</h3>
+<div class="intel-grid">
+{{range .IntelScenes}}
+<div class="intel-card">
+<div class="meta" style="justify-content:space-between">
+<span><b class="mono">{{.Model}}</b> · {{.TargetName}}{{if .Repetition}} · 第 {{.Repetition}} 次{{end}}</span>
+<span>场景 {{if .Index}}{{.Index}}{{else}}-{{end}}{{if .Total}}/{{.Total}}{{end}} · {{.Subject}}</span>
+</div>
+{{if .HTML}}
+<iframe srcdoc="{{.HTML}}" sandbox="" style="width:100%;height:300px;border:1px solid var(--line);border-radius:8px;background:#fff"></iframe>
+{{else}}
+<p class="bad">{{if .Error}}{{.Error}}{{else}}没有可预览的 HTML/SVG{{end}}</p>
+{{end}}
+<div class="meta" style="margin-top:6px">
+<span>请求时间: {{.StartedAt}}</span><span>耗时: {{ms .LatencyMs}} ms</span>{{if .Bytes}}<span>大小: {{.Bytes}} 字节</span>{{end}}{{if .HTML}}{{if not .Complete}}<span class="warn">结构不完整（预览已尽量修复）</span>{{end}}{{end}}
+</div>
+{{if .Prompt}}<pre class="intel-prompt">{{.Prompt}}</pre>{{end}}
+{{if .HTML}}
+<div class="intel-actions">
+<a href="{{dataURI "text/html;charset=utf-8" .HTML}}" download="{{.FileName}}.html">下载 HTML</a>
+{{if .SVG}}<a href="{{dataURI "image/svg+xml;charset=utf-8" .SVG}}" download="{{.FileName}}.svg">下载 SVG</a>{{end}}
+</div>
+{{end}}
+</div>
+{{end}}
+</div>
 {{end}}
 
 <ul class="notes">{{range .Authenticity.Notes}}<li>{{.}}</li>{{end}}</ul>

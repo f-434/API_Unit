@@ -118,6 +118,7 @@ func (s *Server) Router() http.Handler {
 		pr.Post("/api/runs/{id}/retest", s.handleRunRetest)
 		pr.Get("/api/runs/{id}/items", s.handleRunItems)
 		pr.Get("/api/runs/{id}/items/{itemID}", s.handleRunItem)
+		pr.Get("/api/runs/{id}/items/{itemID}/intel", s.handleRunItemIntelDownload)
 		pr.Get("/api/runs/{id}/events", s.handleRunEvents)
 		pr.Get("/api/runs/{id}/export", s.handleRunExport)
 

@@ -383,16 +383,17 @@ func (r *modelRun) hostedGenericGemini() {
 	}
 	prompt := fmt.Sprintf("请使用 google_search 搜索 %s 的证明页，提取 secret。最终只输出 JSON：%s",
 		r.proofTarget(domain), fmt.Sprintf(`{"challenge":%q,"secret":"<证明页中的 secret>"}`, r.challenge.Nonce))
+	gen := map[string]any{"maxOutputTokens": 1024}
+	if geminiSupportsTemperature(r.job.model) {
+		gen["temperature"] = 0
+	}
 	body := map[string]any{
 		"contents": []any{map[string]any{
 			"role":  "user",
 			"parts": []any{map[string]any{"text": prompt}},
 		}},
-		"tools": []any{map[string]any{"googleSearch": map[string]any{}}},
-		"generationConfig": map[string]any{
-			"maxOutputTokens": 1024,
-			"temperature":     0,
-		},
+		"tools":            []any{map[string]any{"googleSearch": map[string]any{}}},
+		"generationConfig": gen,
 	}
 	res := r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.hostedTimeout())
 	r.observe(res)
@@ -431,16 +432,17 @@ func (r *modelRun) hostedLegacyGemini() {
 		return
 	}
 	prompt := fmt.Sprintf("请使用 google_search 搜索 %s 的主站内容，最终回答中必须包含 %s。", domain, r.hosted.Legacy.Keyword)
+	gen := map[string]any{"maxOutputTokens": 1024}
+	if geminiSupportsTemperature(r.job.model) {
+		gen["temperature"] = 0
+	}
 	body := map[string]any{
 		"contents": []any{map[string]any{
 			"role":  "user",
 			"parts": []any{map[string]any{"text": prompt}},
 		}},
-		"tools": []any{map[string]any{"googleSearch": map[string]any{}}},
-		"generationConfig": map[string]any{
-			"maxOutputTokens": 1024,
-			"temperature":     0,
-		},
+		"tools":            []any{map[string]any{"googleSearch": map[string]any{}}},
+		"generationConfig": gen,
 	}
 	res := r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.hostedTimeout())
 	r.observe(res)

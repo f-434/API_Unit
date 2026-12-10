@@ -36,14 +36,15 @@ const (
 )
 
 const (
-	GroupFingerprint = "fingerprint"
-	GroupSource      = "source"
-	GroupCapability  = "capability"
-	GroupIdentity    = "identity"
-	GroupConsistency = "consistency"
-	GroupSignature   = "signature"
-	GroupHosted      = "hosted"
-	GroupCustom      = "custom"
+	GroupFingerprint  = "fingerprint"
+	GroupSource       = "source"
+	GroupCapability   = "capability"
+	GroupIdentity     = "identity"
+	GroupConsistency  = "consistency"
+	GroupSignature    = "signature"
+	GroupIntelligence = "intelligence"
+	GroupHosted       = "hosted"
+	GroupCustom       = "custom"
 )
 
 const (
@@ -53,15 +54,16 @@ const (
 )
 
 type Config struct {
-	Targets     []TargetSpec       `json:"targets"`
-	Concurrency int                `json:"concurrency"`
-	Repetitions int                `json:"repetitions"` // full per-model suite repetitions
-	TimeoutMs   int                `json:"timeoutMs"`
-	Retry       engine.RetryPolicy `json:"retry"`
-	Checks      ChecksConfig       `json:"checks"`
-	Challenge   ChallengeConfig    `json:"challenge"`
-	Hosted      HostedConfig       `json:"hosted"`
-	Thresholds  Thresholds         `json:"thresholds"`
+	Targets      []TargetSpec       `json:"targets"`
+	Concurrency  int                `json:"concurrency"`
+	Repetitions  int                `json:"repetitions"` // full per-model suite repetitions
+	TimeoutMs    int                `json:"timeoutMs"`
+	Retry        engine.RetryPolicy `json:"retry"`
+	Checks       ChecksConfig       `json:"checks"`
+	Challenge    ChallengeConfig    `json:"challenge"`
+	Intelligence IntelligenceConfig `json:"intelligence"`
+	Hosted       HostedConfig       `json:"hosted"`
+	Thresholds   Thresholds         `json:"thresholds"`
 	// CustomProbes lets advanced users add protocol-agnostic probes without a
 	// code change. Each probe is one HTTP request plus deterministic
 	// expectations; its request/response is stored like every built-in probe.
@@ -105,6 +107,19 @@ type ChecksConfig struct {
 	Consistency bool `json:"consistency"`
 	Signature   bool `json:"signature"`
 	Tokenizer   bool `json:"tokenizer"`
+	// Intelligence 是可选的“智力测试”：让模型生成一段 SVG 骑行动画，
+	// 检查输出是否为完整、可预览的 HTML/SVG。默认关闭。
+	Intelligence bool `json:"intelligence"`
+}
+
+// IntelligenceConfig 控制 SVG 动画生成测试。Prompts 是场景主语列表
+// （例如 “一名宇航员”“一只橘猫”），每个场景生成一次；Prompt 保留为
+// 单场景旧配置的兼容字段。后端拼接固定指令，保证不同模型拿到同一道题。
+type IntelligenceConfig struct {
+	Prompt      string   `json:"prompt,omitempty"`
+	Prompts     []string `json:"prompts,omitempty"`
+	MaxTokens   int      `json:"maxTokens,omitempty"`
+	Temperature *float64 `json:"temperature,omitempty"`
 }
 
 type ChallengeConfig struct {
@@ -278,6 +293,8 @@ func groupName(g string) string {
 		return "数据一致性"
 	case GroupSignature:
 		return "思维签名真实性"
+	case GroupIntelligence:
+		return "智力测试"
 	case GroupHosted:
 		return "工具调用情况"
 	case GroupCustom:

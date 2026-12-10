@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { Button, Collapse, Empty, Space, Tag, Tooltip, Typography, message } from 'antd'
-import { CopyOutlined, CheckOutlined } from '@ant-design/icons'
+import { CopyOutlined, CheckOutlined, DownloadOutlined } from '@ant-design/icons'
 import type { Kind, TargetRef } from '../types'
 import {
   kindColor, kindLabel, protocolLabel, severityColor, severityLabel, statusColor,
@@ -213,5 +213,88 @@ export function EllipsisText({ text, width = 260 }: { text?: string; width?: num
         {text}
       </span>
     </Tooltip>
+  )
+}
+
+function intelDownloadName(name: string): string {
+  return (name.replace(/[\\/:*?"<>|\s]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || 'intel').slice(0, 100)
+}
+
+function triggerDownload(filename: string, content: string, mime: string) {
+  const blob = new Blob([content], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.style.display = 'none'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+// 从预览 HTML 中提取独立 SVG，并把页面里 SVG 之前的 <style> 合并进去，
+// 让下载后的 .svg 仍能播放 CSS 动画。
+function extractStandaloneSvg(html: string): string {
+  const doc = new DOMParser().parseFromString(html, 'text/html')
+  const svg = doc.querySelector('svg')
+  if (!svg) return ''
+  const styles = Array.from(doc.querySelectorAll('style'))
+    .filter(s => !svg.contains(s))
+    .map(s => s.textContent || '')
+    .filter(Boolean)
+  if (styles.length) {
+    const style = doc.createElementNS('http://www.w3.org/2000/svg', 'style')
+    style.textContent = styles.join('\n')
+    svg.insertBefore(style, svg.firstChild)
+  }
+  if (!svg.getAttribute('xmlns')) svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
+  return '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(svg)
+}
+
+/** 智力测试场景的下载按钮：完整网页 + 可独立打开的 SVG。 */
+export function IntelDownloadButtons({
+  html, name, runId, itemId, size = 'small',
+}: {
+  html?: string
+  name: string
+  runId?: string
+  itemId?: number
+  size?: 'small' | 'middle'
+}) {
+  if (!html) return null
+  const base = intelDownloadName(name)
+  const canSvg = !!extractStandaloneSvg(html)
+  // 有落库 ID 时走后端下载接口：由 Content-Disposition 触发下载，不受
+  // 页面 CSP 对 blob: 的限制，也更适合大文件。
+  const serverBase = runId && itemId ? `/api/runs/${encodeURIComponent(runId)}/items/${itemId}/intel` : ''
+  return (
+    <Space size={4} wrap>
+      {serverBase ? (
+        <Button size={size} icon={<DownloadOutlined />} href={`${serverBase}?format=html`}>下载 HTML</Button>
+      ) : (
+        <Button size={size} icon={<DownloadOutlined />} onClick={() => triggerDownload(`${base}.html`, html, 'text/html;charset=utf-8')}>
+          下载 HTML
+        </Button>
+      )}
+      {canSvg && (serverBase ? (
+        <Button size={size} icon={<DownloadOutlined />} href={`${serverBase}?format=svg`}>下载 SVG</Button>
+      ) : (
+        <Button
+          size={size}
+          icon={<DownloadOutlined />}
+          onClick={() => {
+            const svg = extractStandaloneSvg(html)
+            if (!svg) {
+              message.warning('没有可导出的 SVG 元素')
+              return
+            }
+            triggerDownload(`${base}.svg`, svg, 'image/svg+xml;charset=utf-8')
+          }}
+        >
+          下载 SVG
+        </Button>
+      ))}
+    </Space>
   )
 }

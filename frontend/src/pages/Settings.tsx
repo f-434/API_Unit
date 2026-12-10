@@ -10,6 +10,7 @@ import type { TokenFamilyNode } from '../types'
 import { EllipsisText, PageHeader } from '../components/common'
 import AuthenticityHostedSettings from '../components/AuthenticityHostedSettings'
 import { fmtDuration } from '../format'
+import { sanitizeModelKey } from '../tokenmeta'
 
 function updateFamily(
   nodes: TokenFamilyNode[], path: number[], patch: Partial<TokenFamilyNode>,
@@ -46,16 +47,6 @@ function removeFamily(nodes: TokenFamilyNode[], path: number[]): TokenFamilyNode
 
 // 口径固定为 家族 → 平台 → 模型 三级。
 const MAX_FAMILY_DEPTH = 3
-
-// 与后端 tokenmeta.ModelKey 保持一致：小写、去掉 models/ 前缀、非法字符折叠为短横线。
-function sanitizeKey(raw: string): string {
-  return raw
-    .toLowerCase()
-    .replace(/^models\//, '')
-    .replace(/[^a-z0-9._:@-]+/g, '-')
-    .replace(/^[^a-z0-9]+/, '')
-    .replace(/-+$/, '')
-}
 
 // 计算某个节点下已有多少个子节点，用于定位刚新增的空节点。
 function childCountAt(nodes: TokenFamilyNode[], path: number[]): number {
@@ -115,7 +106,7 @@ function FamilyRows({ nodes, path, editingKey, onPatch, onAdd, onRemove, onBlur 
                     size="small"
                     value={node.key}
                     placeholder={keyPlaceholder(path.length)}
-                    onChange={e => onPatch(p, { key: sanitizeKey(e.target.value) })}
+                    onChange={e => onPatch(p, { key: sanitizeModelKey(e.target.value) })}
                     onBlur={onBlur}
                   />
                 : <span className="caliber-key mono">{node.key}</span>}

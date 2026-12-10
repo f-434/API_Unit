@@ -2,9 +2,11 @@ package api
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	"apiunit/internal/model"
+	"apiunit/internal/modules/authenticity"
 	"apiunit/internal/modules/imagedetection"
 )
 
@@ -40,5 +42,80 @@ func TestReportTemplateImageDetection(t *testing.T) {
 	}
 	if !bytes.Contains(buf.Bytes(), []byte("生图检测")) {
 		t.Fatal("HTML 报告缺少生图检测区块")
+	}
+}
+
+func TestBuildIntelScenes(t *testing.T) {
+	html := `<!DOCTYPE html><html><head><style>@keyframes spin{to{transform:rotate(360deg)}}</style></head><body><svg><circle r="5"/></svg></body></html>`
+	items := []model.Item{{
+		TargetName: "mock", Model: "claude-opus-5-5", Category: "intelligence", OK: true,
+		LatencyMs: 1234, StartedAt: 123456789,
+		Meta: map[string]any{
+			"intelligence":   true,
+			"intelSubject":   "一名宇航员",
+			"intelPrompt":    "生成一个完整的 HTML 文件",
+			"intelIndex":     float64(1),
+			"intelTotal":     float64(2),
+			"intelStartedAt": float64(123456789),
+			"intelBytes":     float64(len(html)),
+			"intelComplete":  true,
+			"intelHtml":      html,
+		},
+	}}
+	scenes := buildIntelScenes(items)
+	if len(scenes) != 1 {
+		t.Fatalf("scenes=%d", len(scenes))
+	}
+	s := scenes[0]
+	if s.Subject != "一名宇航员" || s.Index != 1 || s.Total != 2 || s.Prompt == "" || !s.Complete {
+		t.Fatalf("scene=%+v", s)
+	}
+	if !strings.Contains(s.SVG, "@keyframes spin") || !strings.Contains(s.SVG, "<circle") {
+		t.Fatalf("svg=%s", s.SVG)
+	}
+}
+
+func TestReportTemplateIntelligence(t *testing.T) {
+	html := `<!DOCTYPE html><html><head><style>.wheel{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}</style></head><body><svg><circle class="wheel" r="5"/><circle class="wheel" r="5"/></svg></body></html>`
+	data := exportData{
+		Run:      model.Run{ID: "r_test", Kind: model.KindAuthenticity, Status: model.StatusCompleted},
+		Headline: model.RunSummary{Total: 1, Success: 1},
+		Authenticity: &authenticity.Report{
+			Models: []authenticity.ModelReport{{
+				Model: "claude-opus-5-5", TargetName: "mock", Repetitions: 1,
+				Checks: []authenticity.CheckReport{{
+					ID: "IT1", Group: "intelligence", GroupName: "智力测试",
+					Name: "生成结果可解析", Status: "pass", Weight: "capability",
+				}},
+			}},
+		},
+		IntelScenes: []intelSceneExport{{
+			TargetName: "mock", Model: "claude-opus-5-5", Index: 1, Total: 1,
+			Subject: "一名宇航员", Prompt: "生成一个完整的 HTML 文件", StartedAt: "2026-12-07 10:00:00",
+			LatencyMs: 1234, Bytes: len(html), Complete: true,
+			HTML: html, SVG: extractIntelSVG(html), FileName: intelFileName("claude-opus-5-5", 1, "一名宇航员"),
+		}},
+	}
+	var buf bytes.Buffer
+	if err := reportTemplate.Execute(&buf, data); err != nil {
+		t.Fatalf("渲染智力测试报告失败: %v", err)
+	}
+	body := buf.String()
+	for _, want := range []string{
+		"智力测试结果", "一名宇航员", "生成一个完整的 HTML 文件",
+		"srcdoc=\"&lt;!DOCTYPE html&gt;", "下载 HTML", "下载 SVG",
+		"data:text/html;charset=utf-8;base64,", "data:image/svg",
+		"download=\"intel-claude-opus-5-5-s1", "animation:spin",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("HTML 报告缺少 %q", want)
+		}
+	}
+	if strings.Contains(body, "#ZgotmplZ") {
+		t.Fatal("data URI 被 html/template 过滤")
+	}
+	svg := extractIntelSVG(html)
+	if !strings.Contains(svg, "animation:spin") || !strings.Contains(svg, "<circle") {
+		t.Fatalf("独立 SVG 提取失败: %s", svg)
 	}
 }

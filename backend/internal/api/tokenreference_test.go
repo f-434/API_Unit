@@ -99,6 +99,18 @@ func TestPromptTokenReferenceFlow(t *testing.T) {
 		t.Fatal("新建提示词的基准不应失效")
 	}
 
+	// 提示词库内新增的模型级基准应自动登记到口径树，设置页无需再手动添加模型。
+	var famAfterCreate struct {
+		Items []map[string]any `json:"items"`
+	}
+	if code := doJSON(t, http.MethodGet, ts.URL+"/api/token-families", nil, &famAfterCreate); code != http.StatusOK {
+		t.Fatalf("families HTTP %d", code)
+	}
+	rawCreate, _ := json.Marshal(famAfterCreate.Items)
+	if !strings.Contains(string(rawCreate), `"gemini-2.5-pro"`) {
+		t.Fatalf("提示词新增的模型应登记到口径树: %s", rawCreate)
+	}
+
 	count := func(content, modelName string) tokens.Result {
 		var res tokens.Result
 		if code := doJSON(t, http.MethodPost, ts.URL+"/api/tokenizers/count", map[string]any{

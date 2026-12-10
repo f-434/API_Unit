@@ -398,6 +398,16 @@ func systemPrompt(cfg ChallengeConfig) string {
 }
 
 func openAIChatBody(modelName string, messages []any, cfg ChallengeConfig, tools bool, force bool, thinking bool) map[string]any {
+	// OpenAI 推理模型（o1/o3/o4、GPT-5 系列）使用 developer 角色而非 system。
+	if isOpenAIReasoningName(modelName) {
+		for _, item := range messages {
+			if m, ok := item.(map[string]any); ok {
+				if role, _ := m["role"].(string); strings.EqualFold(role, "system") {
+					m["role"] = "developer"
+				}
+			}
+		}
+	}
 	body := map[string]any{
 		"model":       modelName,
 		"messages":    messages,
@@ -436,10 +446,14 @@ func openAIChatBody(modelName string, messages []any, cfg ChallengeConfig, tools
 
 func claudeBody(modelName string, messages []any, system string, cfg ChallengeConfig, tools bool, force bool, thinking bool) map[string]any {
 	body := map[string]any{
-		"model":       modelName,
-		"max_tokens":  cfg.MaxTokens,
-		"messages":    messages,
-		"temperature": *cfg.Temperature,
+		"model":      modelName,
+		"max_tokens": cfg.MaxTokens,
+		"messages":   messages,
+	}
+	// Claude 5.x / Fable / Mythos / Opus 4.7+ 已移除采样参数，发送
+	// temperature 会直接 400；旧模型仍保留该参数。
+	if cfg.Temperature != nil && claudeSupportsTemperature(modelName) {
+		body["temperature"] = *cfg.Temperature
 	}
 	if system != "" {
 		body["system"] = system
@@ -476,7 +490,10 @@ func claudeBody(modelName string, messages []any, system string, cfg ChallengeCo
 func geminiBody(modelName string, contents []any, cfg ChallengeConfig, tools bool, force bool, thinking bool) map[string]any {
 	gen := map[string]any{
 		"maxOutputTokens": cfg.MaxTokens,
-		"temperature":     *cfg.Temperature,
+	}
+	// Gemini 3.x 已弃用 temperature/topP/topK，主动省略；2.5 及更早仍支持。
+	if cfg.Temperature != nil && geminiSupportsTemperature(modelName) {
+		gen["temperature"] = *cfg.Temperature
 	}
 	if thinking {
 		if geminiMajor(modelName) >= 3 || geminiMajor(modelName) == 0 {
@@ -505,6 +522,31 @@ func geminiBody(modelName string, contents []any, cfg ChallengeConfig, tools boo
 		body["toolConfig"] = map[string]any{"functionCallingConfig": cfgMap}
 	}
 	return body
+}
+
+// claudeSupportsTemperature 判断模型是否仍接受 temperature。
+// 依据 Anthropic 模型迁移文档：Claude 5.x / Fable / Mythos / Opus 4.7+
+// 已移除采样参数；更早模型（Claude 3.x / 4.x / 4.5）仍可携带。
+func claudeSupportsTemperature(name string) bool {
+	n := normalizeModel(name)
+	// 兼容 opus-5.5 / opus-4.8 这类用点号的中转模型名。
+	n = strings.ReplaceAll(n, ".", "-")
+	for _, part := range []string{
+		"fable", "mythos",
+		"opus-5", "sonnet-5", "haiku-5",
+		"opus-4-7", "opus-4-8",
+	} {
+		if strings.Contains(n, part) {
+			return false
+		}
+	}
+	return true
+}
+
+// geminiSupportsTemperature 判断 Gemini 模型是否仍接受 temperature。
+// Gemini 3.x 已把采样参数标记为不支持，2.5 及更早继续使用。
+func geminiSupportsTemperature(name string) bool {
+	return geminiMajor(name) < 3
 }
 
 func isOpenAIReasoningName(name string) bool {

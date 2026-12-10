@@ -911,6 +911,7 @@ func (s *Store) InsertItems(items []model.Item) error {
 
 type ItemFilter struct {
 	RunID    string
+	TargetID string
 	Model    string
 	CaseID   string
 	OnlyFail bool
@@ -932,6 +933,10 @@ func (s *Store) ListItems(f ItemFilter) ([]model.Item, int, error) {
 	}
 	where := []string{"run_id=?"}
 	args := []any{f.RunID}
+	if f.TargetID != "" {
+		where = append(where, "target_id=?")
+		args = append(args, f.TargetID)
+	}
 	if f.Model != "" {
 		where = append(where, "model=?")
 		args = append(args, f.Model)

@@ -212,10 +212,20 @@ func (r *modelRun) do(ctx context.Context, method, endpoint string, headers map[
 func (r *modelRun) postWithRetry(ctx context.Context, endpoint string, headers map[string]string, body any, timeout time.Duration) httpResult {
 	attempts := r.cfg.Retry.MaxRetries + 1
 	var last httpResult
+	samplingRetried := false
 	for i := 1; i <= attempts; i++ {
 		last = r.post(ctx, endpoint, headers, body, timeout)
 		if ctx.Err() != nil {
 			return last
+		}
+		// 新模型可能已经移除 temperature/top_p/top_k。识别上游的显式拒绝后，
+		// 从请求体里删掉对应字段并立即重试一次；不占用普通重试预算。
+		if last.Err == nil && !samplingRetried {
+			if removed := dropRejectedSamplingParams(body, last); len(removed) > 0 {
+				samplingRetried = true
+				i--
+				continue
+			}
 		}
 		if last.Err == nil {
 			if last.Status == http.StatusTooManyRequests ||
@@ -246,6 +256,62 @@ func (r *modelRun) postWithRetry(ctx context.Context, endpoint string, headers m
 		}
 	}
 	return last
+}
+
+// dropRejectedSamplingParams 识别“模型不接受某个采样参数”的 400/422，
+// 并在请求体里删除对应字段。支持顶层字段与 Gemini 的 generationConfig。
+func dropRejectedSamplingParams(body any, res httpResult) []string {
+	rejected := protocol.RejectedSamplingParamsFromError(res.Status, errorMessage(res.Body))
+	if len(rejected) == 0 {
+		return nil
+	}
+	m, ok := body.(map[string]any)
+	if !ok {
+		return nil
+	}
+	return stripSamplingKeys(m, rejected)
+}
+
+func stripSamplingKeys(m map[string]any, params []string) []string {
+	removed := map[string]bool{}
+	strip := func(target map[string]any) {
+		for key := range target {
+			for _, param := range params {
+				if samplingKeyMatches(key, param) {
+					delete(target, key)
+					removed[param] = true
+				}
+			}
+		}
+	}
+	strip(m)
+	for _, key := range []string{"generationConfig", "generation_config"} {
+		if nested, ok := m[key].(map[string]any); ok {
+			strip(nested)
+		}
+	}
+	out := make([]string, 0, len(removed))
+	for _, param := range params {
+		if removed[param] {
+			out = append(out, param)
+		}
+	}
+	return out
+}
+
+func samplingKeyMatches(key, param string) bool {
+	norm := strings.ToLower(key)
+	norm = strings.ReplaceAll(norm, "_", "")
+	norm = strings.ReplaceAll(norm, "-", "")
+	switch param {
+	case protocol.ParamTemperature:
+		return norm == "temperature"
+	case protocol.ParamTopP:
+		return norm == "topp"
+	case protocol.ParamTopK:
+		return norm == "topk"
+	}
+	return false
 }
 
 // ---------- loose JSON helpers ----------

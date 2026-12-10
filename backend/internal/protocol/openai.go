@@ -20,11 +20,11 @@ func buildOpenAIBody(req ChatRequest) ([]byte, error) {
 		"model":    req.Model,
 		"messages": openAIMessages(req.Messages),
 	}
-	n := 1
-	if req.CandidateCount != nil && *req.CandidateCount > 0 {
-		n = *req.CandidateCount
+	// 仅在显式请求多候选时发送 n；默认单候选由上游隐式处理。
+	// 新版推理模型（如 gpt-6.2 系列）会拒绝请求体中的 n。
+	if req.CandidateCount != nil && *req.CandidateCount > 0 && !reasoning {
+		body["n"] = *req.CandidateCount
 	}
-	body["n"] = n
 	if req.Stream {
 		body["stream"] = true
 		body["stream_options"] = map[string]any{"include_usage": true}
