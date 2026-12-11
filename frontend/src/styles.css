@@ -152,6 +152,19 @@ a { color: #165dff; }
 .case-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .form-hint { color: #86909c; font-size: 12px; }
 .code-input textarea { font-family: ui-monospace, Consolas, monospace; font-size: 12px; line-height: 1.5; }
+/* 列宽自适应用的离屏测量容器：单行、脱离文档流，避免影响页面布局。 */
+.autofit-measurer {
+  position: fixed;
+  top: 0;
+  left: -10000px;
+  z-index: -1;
+  display: inline-block;
+  width: max-content;
+  max-width: none;
+  white-space: nowrap;
+  visibility: hidden;
+  pointer-events: none;
+}
 /* 宽表格：顶部加一条与底部原生滚动条同步的代理条，方便回到任意横向位置。 */
 .scroll-table { min-width: 0; }
 .scroll-table-top {
