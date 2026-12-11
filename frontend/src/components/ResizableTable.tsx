@@ -144,6 +144,9 @@ export default function ResizableTable<T extends object = any>({
       return {
         ...column,
         ...(width !== undefined ? { width } : {}),
+        // 用户手动调过宽度（或从 localStorage 恢复）的列不再参与自动扩列，
+        // 否则拖窄后会被内容宽度顶回去，手柄看起来像卡住。
+        ...(stored != null ? { autoFit: false } : {}),
         onHeaderCell: () => ({
           ...original,
           width,
