@@ -27,7 +27,7 @@ func TestManualBaselineDrivesOverhead(t *testing.T) {
 	rep := BuildReport(10, "min", []TargetRef{{
 		TargetID: "t1", Label: "目标 1", Model: "gemini-2.5-flash",
 		Protocol: "gemini", TokenFamily: "gemini/vt",
-	}}, []model.Prompt{{ID: "p1", Name: "审计"}}, acc)
+	}}, []model.Prompt{{ID: "p1", Name: "审计"}}, acc, true)
 
 	if len(rep.Prompts) != 1 || len(rep.Prompts[0].Cells) != 1 {
 		t.Fatalf("报告结构异常: %+v", rep.Prompts)
@@ -101,6 +101,7 @@ func TestRunUsesModelBaselineWithoutCaliber(t *testing.T) {
 		TimeoutMs:        5000,
 		AnomalyThreshold: 10,
 		Baseline:         "min",
+		CheckLocal:       true,
 	}
 	sess := engine.NewSession("r_test", model.KindTokenAudit, st, protocol.NewClient(), tokens.New(dir, true), nil)
 	if err := New(st).Run(context.Background(), sess, cfg); err != nil {
@@ -116,6 +117,18 @@ func TestRunUsesModelBaselineWithoutCaliber(t *testing.T) {
 	}
 	if cell.Overhead != 3 || cell.OverheadPct != float64(10-7)/7*100 {
 		t.Fatalf("偏差计算异常: %+v", cell)
+	}
+
+	// 关闭“对比本地分词器”后不应再计算/展示本地基准。
+	cfg.CheckLocal = false
+	sess2 := engine.NewSession("r_test2", model.KindTokenAudit, st, protocol.NewClient(), tokens.New(dir, true), nil)
+	if err := New(st).Run(context.Background(), sess2, cfg); err != nil {
+		t.Fatalf("run without local: %v", err)
+	}
+	rep2 := sess2.GetExtra("auditReport").(*Report)
+	cell2 := rep2.Prompts[0].Cells[0]
+	if cell2.LocalTokens != 0 || cell2.LocalSource != "" || cell2.OverheadPct != 0 {
+		t.Fatalf("关闭本地对比后仍出现本地数据: %+v", cell2)
 	}
 }
 

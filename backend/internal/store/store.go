@@ -862,6 +862,13 @@ const itemColumns = `id,run_id,item_index,attempts,target_id,target_name,model,p
 	cache_write_tokens,reasoning_tokens,local_prompt_tokens,token_source,cost,error_type,error_message,request_id,finish_reason,
 	output_preview,output_text,request_json,response_json,verdict,judge_json,checks_json,meta_json,created_at`
 
+// itemColumnsLight 与 itemColumns 列数一致，但不从 SQLite 读取三个正文大字段，
+// 避免“轻量读取”仍然传输并分配全部请求/响应文本。
+const itemColumnsLight = `id,run_id,item_index,attempts,target_id,target_name,model,protocol,case_id,case_name,category,severity,repetition,
+	started_at,start_offset_ms,latency_ms,ttft_ms,generation_ms,tpot_ms,status,ok,prompt_tokens,completion_tokens,total_tokens,cached_tokens,
+	cache_write_tokens,reasoning_tokens,local_prompt_tokens,token_source,cost,error_type,error_message,request_id,finish_reason,
+	output_preview,'' AS output_text,'' AS request_json,'' AS response_json,verdict,judge_json,checks_json,meta_json,created_at`
+
 func (s *Store) InsertItems(items []model.Item) error {
 	if len(items) == 0 {
 		return nil
@@ -975,7 +982,7 @@ func (s *Store) ListItems(f ItemFilter) ([]model.Item, int, error) {
 	}
 	// item_index is assigned when a request starts. Ordering by the database
 	// row id breaks under concurrency because workers finish out of order.
-	rows, err := s.db.Query(`SELECT `+itemColumns+` FROM run_items WHERE `+clause+` ORDER BY item_index `+order+`, id `+order+` LIMIT ? OFFSET ?`, append(args, f.Limit, f.Offset)...)
+	rows, err := s.db.Query(`SELECT `+itemColumnsLight+` FROM run_items WHERE `+clause+` ORDER BY item_index `+order+`, id `+order+` LIMIT ? OFFSET ?`, append(args, f.Limit, f.Offset)...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1053,7 +1060,11 @@ func (s *Store) ListItemsAll(runID string, limit int, light bool) ([]model.Item,
 	if limit <= 0 || limit > 200000 {
 		limit = 200000
 	}
-	rows, err := s.db.Query(`SELECT `+itemColumns+` FROM run_items WHERE run_id=? ORDER BY id ASC LIMIT ?`, runID, limit)
+	cols := itemColumns
+	if light {
+		cols = itemColumnsLight
+	}
+	rows, err := s.db.Query(`SELECT `+cols+` FROM run_items WHERE run_id=? ORDER BY id ASC LIMIT ?`, runID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1067,6 +1078,48 @@ func (s *Store) ListItemsAll(runID string, limit int, light bool) ([]model.Item,
 		out = append(out, it)
 	}
 	return out, rows.Err()
+}
+
+// StreamItemsAll 逐行读取运行明细，避免导出时一次性把所有正文装进内存。
+func (s *Store) StreamItemsAll(runID string, light bool, fn func(model.Item) error) error {
+	cols := itemColumns
+	if light {
+		cols = itemColumnsLight
+	}
+	rows, err := s.db.Query(`SELECT `+cols+` FROM run_items WHERE run_id=? ORDER BY id ASC`, runID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		it, err := scanItem(rows, light)
+		if err != nil {
+			return err
+		}
+		if err := fn(it); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// ItemsPayloadBytes 返回运行明细正文（输出/请求/响应）的总字节数，
+// 用于在导出前限制一次性载入内存的大小。
+func (s *Store) ItemsPayloadBytes(runID string) (int64, error) {
+	var n int64
+	err := s.db.QueryRow(`SELECT COALESCE(SUM(
+		LENGTH(CAST(output_text AS BLOB)) + LENGTH(CAST(request_json AS BLOB)) +
+		LENGTH(CAST(response_json AS BLOB))
+	),0) FROM run_items WHERE run_id=?`, runID).Scan(&n)
+	return n, err
+}
+
+// ItemsMetaBytes 返回运行明细元数据（含智力场景 HTML）的总字节数。
+func (s *Store) ItemsMetaBytes(runID string) (int64, error) {
+	var n int64
+	err := s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(CAST(meta_json AS BLOB))),0)
+		FROM run_items WHERE run_id=?`, runID).Scan(&n)
+	return n, err
 }
 
 func (s *Store) CountItems(runID string) (int, error) {

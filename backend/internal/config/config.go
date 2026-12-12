@@ -3,6 +3,7 @@ package config
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,22 +13,27 @@ import (
 
 // Config holds process-level configuration. Everything has a safe local default.
 type Config struct {
-	Addr              string
-	DataDir           string
-	WebDir            string
-	AuthPassword      string
-	CookieSecret      []byte
-	RetentionDays     int
-	MaxConcurrentRuns int
-	MaxBodyBytes      int64
-	TokenizerDir      string
-	Offline           bool
-	Version           string
+	Addr         string
+	DataDir      string
+	WebDir       string
+	AuthPassword string
+	// AuthPasswordFileErr 记录 AUTH_PASSWORD_FILE 的读取错误；启动时必须据此拒绝无鉴权运行。
+	AuthPasswordFileErr error
+	CookieSecret        []byte
+	RetentionDays       int
+	MaxConcurrentRuns   int
+	MaxBodyBytes        int64
+	TokenizerDir        string
+	Offline             bool
+	Version             string
 	// EnvFile 记录本地启动时加载的 .env 路径；为空表示仅使用进程环境变量。
 	EnvFile string
 
 	// CookieSecure 强制会话 Cookie 带 Secure 标记；为 false 时按请求是否为 HTTPS 自动判断。
 	CookieSecure bool
+	// TrustProxyHeaders 表示应用位于可信反向代理之后，允许读取 X-Real-IP /
+	// X-Forwarded-For 作为来源 IP。直接暴露时不要开启，否则可被伪造绕过登录限流。
+	TrustProxyHeaders bool
 	// AllowInsecureUpstream 允许通过明文 HTTP 向公网地址发送 API Key，默认关闭。
 	AllowInsecureUpstream bool
 	// MasterKey / MasterKeyFile 用于把主密钥与 SQLite 数据分开存放；
@@ -46,20 +52,23 @@ type Config struct {
 func Load() *Config {
 	// 先加载 .env，再读取环境变量，保证本地直接运行时配置与 Docker 部署一致。
 	envFile := loadDotEnv()
+	password, passwordErr := loadPassword()
 	cfg := &Config{
-		EnvFile:           envFile,
-		Addr:              env("ADDR", "127.0.0.1:8788"),
-		DataDir:           env("DATA_DIR", "./data"),
-		WebDir:            env("WEB_DIR", ""),
-		AuthPassword:      loadPassword(),
-		RetentionDays:     envInt("RETENTION_DAYS", 30),
-		MaxConcurrentRuns: envInt("MAX_CONCURRENT_RUNS", 4),
-		MaxBodyBytes:      int64(envInt("MAX_REQUEST_BODY_MB", 32)) << 20,
-		TokenizerDir:      env("TOKENIZER_DIR", ""),
-		Offline:           envBool("OFFLINE", false),
-		Version:           env("API_UNIT_VERSION", "1.0.0"),
+		EnvFile:             envFile,
+		Addr:                env("ADDR", "127.0.0.1:8788"),
+		DataDir:             env("DATA_DIR", "./data"),
+		WebDir:              env("WEB_DIR", ""),
+		AuthPassword:        password,
+		AuthPasswordFileErr: passwordErr,
+		RetentionDays:       envInt("RETENTION_DAYS", 30),
+		MaxConcurrentRuns:   envInt("MAX_CONCURRENT_RUNS", 4),
+		MaxBodyBytes:        int64(envInt("MAX_REQUEST_BODY_MB", 32)) << 20,
+		TokenizerDir:        env("TOKENIZER_DIR", ""),
+		Offline:             envBool("OFFLINE", false),
+		Version:             env("API_UNIT_VERSION", "1.0.0"),
 
 		CookieSecure:          envBool("COOKIE_SECURE", false),
+		TrustProxyHeaders:     envBool("TRUST_PROXY_HEADERS", false),
 		AllowInsecureUpstream: envBool("ALLOW_INSECURE_UPSTREAM", false),
 		MasterKey:             strings.TrimSpace(os.Getenv("APIUNIT_MASTER_KEY")),
 		MasterKeyFile:         strings.TrimSpace(os.Getenv("APIUNIT_MASTER_KEY_FILE")),
@@ -117,19 +126,24 @@ func Load() *Config {
 
 // loadPassword 优先读取 AUTH_PASSWORD；为空时尝试从 AUTH_PASSWORD_FILE 读取，
 // 便于 Docker/K8s 用文件挂载密码，避免密码出现在 docker inspect 的环境变量里。
-func loadPassword() string {
+// 文件已配置但读取失败或内容为空时返回错误，由调用方拒绝无鉴权启动。
+func loadPassword() (string, error) {
 	if v := strings.TrimSpace(os.Getenv("AUTH_PASSWORD")); v != "" {
-		return v
+		return v, nil
 	}
 	path := strings.TrimSpace(os.Getenv("AUTH_PASSWORD_FILE"))
 	if path == "" {
-		return ""
+		return "", nil
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("读取 AUTH_PASSWORD_FILE 失败: %w", err)
 	}
-	return strings.TrimSpace(string(raw))
+	password := strings.TrimSpace(string(raw))
+	if password == "" {
+		return "", fmt.Errorf("AUTH_PASSWORD_FILE 内容为空: %s", path)
+	}
+	return password, nil
 }
 
 func env(key, def string) string {

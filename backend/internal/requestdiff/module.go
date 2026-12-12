@@ -25,17 +25,17 @@ type Case struct {
 }
 
 type Config struct {
-	Targets            []tokenaudit.TargetSpec `json:"targets"`
-	Cases              []Case                  `json:"cases"`
-	Repetitions        int                     `json:"repetitions"`
-	Concurrency        int                     `json:"concurrency"`
-	TimeoutMs          int                     `json:"timeoutMs"`
-	MaxOutputTokens    int                     `json:"maxOutputTokens"`
-	Stream             bool                    `json:"stream"`
-	AnomalyThreshold   float64                 `json:"anomalyThresholdPct"`
-	Baseline           string                  `json:"baseline"`
-	CheckLocal         bool                    `json:"checkLocal"`
-	Retry              engine.RetryPolicy      `json:"retry"`
+	Targets          []tokenaudit.TargetSpec `json:"targets"`
+	Cases            []Case                  `json:"cases"`
+	Repetitions      int                     `json:"repetitions"`
+	Concurrency      int                     `json:"concurrency"`
+	TimeoutMs        int                     `json:"timeoutMs"`
+	MaxOutputTokens  int                     `json:"maxOutputTokens"`
+	Stream           bool                    `json:"stream"`
+	AnomalyThreshold float64                 `json:"anomalyThresholdPct"`
+	Baseline         string                  `json:"baseline"`
+	CheckLocal       bool                    `json:"checkLocal"`
+	Retry            engine.RetryPolicy      `json:"retry"`
 }
 
 type Module struct {
@@ -65,9 +65,11 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 			return nil, fmt.Errorf("第 %d 个目标缺少上游或模型", i+1)
 		}
 		c.Targets[i].Protocol = string(modcommon.NormProtocol(c.Targets[i].Protocol))
-		if c.Targets[i].Tokenizer == "" {
-			c.Targets[i].Tokenizer = string(tokens.StrategyAuto)
+		strategy, ok := tokens.ParseStrategy(c.Targets[i].Tokenizer)
+		if !ok {
+			return nil, fmt.Errorf("第 %d 个目标的分词器策略无效: %s", i+1, c.Targets[i].Tokenizer)
 		}
+		c.Targets[i].Tokenizer = string(strategy)
 		if c.Targets[i].Label == "" {
 			c.Targets[i].Label = fmt.Sprintf("目标 %d", i+1)
 		}
@@ -211,20 +213,20 @@ func (m *Module) Run(ctx context.Context, sess *engine.Session, cfgAny any) erro
 					acc.Add(j.ti, cs.ID, *it)
 				}
 				sess.Exec(ctx, engine.ExecRequest{
-					Target:       target,
-					Model:        spec.Model,
-					Protocol:     modcommon.NormProtocol(spec.Protocol),
-					Messages:     req.Messages,
-					MaxTokens:    req.MaxTokens,
-					Stream:       cfg.Stream,
-					Timeout:      time.Duration(cfg.TimeoutMs) * time.Millisecond,
-					Retry:        cfg.Retry,
-					Capture:      true,
+					Target:            target,
+					Model:             spec.Model,
+					Protocol:          modcommon.NormProtocol(spec.Protocol),
+					Messages:          req.Messages,
+					MaxTokens:         req.MaxTokens,
+					Stream:            cfg.Stream,
+					Timeout:           time.Duration(cfg.TimeoutMs) * time.Millisecond,
+					Retry:             cfg.Retry,
+					Capture:           true,
 					TokenizerStrategy: tokens.Strategy(spec.Tokenizer),
-					LocalPrompt:  true,
-					CaseID:       cs.ID,
-					CaseName:     cs.Name,
-					Repetition:   j.rep,
+					LocalPrompt:       cfg.CheckLocal,
+					CaseID:            cs.ID,
+					CaseName:          cs.Name,
+					Repetition:        j.rep,
 					Meta: map[string]any{
 						"targetIndex": j.ti,
 						"targetLabel": spec.Label,
@@ -261,7 +263,7 @@ feed:
 	for i, t := range cfg.Targets {
 		refs[i] = tokenaudit.TargetRef{TargetID: t.TargetID, Label: t.Label, Model: t.Model, Protocol: t.Protocol}
 	}
-	audit := tokenaudit.BuildReport(cfg.AnomalyThreshold, cfg.Baseline, refs, prompts, acc)
+	audit := tokenaudit.BuildReport(cfg.AnomalyThreshold, cfg.Baseline, refs, prompts, acc, cfg.CheckLocal)
 	report := buildReport(cfg, audit, snaps, warnings)
 	sess.SetExtra("requestDiffReport", report)
 	return ctx.Err()
@@ -294,15 +296,15 @@ type CaseInfo struct {
 }
 
 type Report struct {
-	Audit              *tokenaudit.Report  `json:"audit"`
+	Audit              *tokenaudit.Report     `json:"audit"`
 	Targets            []tokenaudit.TargetRef `json:"targets"`
-	Cases              []CaseInfo          `json:"cases"`
-	SnapshotCount      int                 `json:"snapshotCount"`
-	FindingCount       int                 `json:"findingCount"`
-	FindingsByCategory map[string]int      `json:"findingsByCategory"`
-	FindingsBySeverity map[string]int      `json:"findingsBySeverity"`
-	Warnings           []string            `json:"warnings,omitempty"`
-	Notes              []string            `json:"notes"`
+	Cases              []CaseInfo             `json:"cases"`
+	SnapshotCount      int                    `json:"snapshotCount"`
+	FindingCount       int                    `json:"findingCount"`
+	FindingsByCategory map[string]int         `json:"findingsByCategory"`
+	FindingsBySeverity map[string]int         `json:"findingsBySeverity"`
+	Warnings           []string               `json:"warnings,omitempty"`
+	Notes              []string               `json:"notes"`
 }
 
 func buildReport(cfg *Config, audit *tokenaudit.Report, snaps []model.Snapshot, warnings []string) *Report {

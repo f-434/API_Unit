@@ -413,7 +413,8 @@ func familyRoots(modelName string, tax Taxonomy) []string {
 		}
 	}
 	for _, node := range tax {
-		if FamilyForRoot(node.Key) == fam || FamilyForRoot(node.Label) == fam || FamilyForModel(node.Label) == fam {
+		if FamilyForRoot(node.Key) == fam || FamilyForRoot(node.Label) == fam ||
+			FamilyForModel(node.Label) == fam || familyOfLabel(node.Label) == fam {
 			add(node.Key)
 		}
 	}
@@ -440,6 +441,25 @@ func defaultFamilyRoots(fam string) []string {
 // FamilyForModel 按模型名推断家族，无法识别时返回空。
 func FamilyForModel(name string) string {
 	return modelfamily.Of(name)
+}
+
+// familyOfLabel 按名称中的关键词识别家族，兼容 "Google AI" 这类自定义根节点名称。
+func familyOfLabel(label string) string {
+	l := strings.ToLower(label)
+	// 先匹配明确的模型家族关键词，最后才用 "google" 兜底，避免
+	// “OpenAI via Google Vertex” 这类混合名称被误判为 Gemini。
+	switch {
+	case strings.Contains(l, "claude") || strings.Contains(l, "anthropic"):
+		return "claude"
+	case strings.Contains(l, "gemini") || strings.Contains(l, "learnlm"):
+		return "gemini"
+	case strings.Contains(l, "gpt") || strings.Contains(l, "openai") || strings.Contains(l, "azure"):
+		return "openai"
+	case strings.Contains(l, "google"):
+		return "gemini"
+	default:
+		return ""
+	}
 }
 
 // FamilyForRoot 把口径树的家族根节点归一到标准家族。

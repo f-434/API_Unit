@@ -93,6 +93,14 @@ export default function RunDetail() {
   const [tabKey, setTabKey] = useState('overview')
   const prevStatus = useRef<string>()
 
+  // 同一路由切换到另一个 run 时重置上一轮的状态，避免沿用旧 live/筛选。
+  useEffect(() => {
+    setLive(undefined)
+    setStopping(false)
+    setTabKey('overview')
+    prevStatus.current = undefined
+  }, [id])
+
   const { data, isLoading, refetch, isFetching } = useQuery({
     queryKey: ['run', id],
     queryFn: () => api.run(id),
@@ -398,7 +406,7 @@ export default function RunDetail() {
       {data.run.status === 'interrupted' && <Alert type="warning" showIcon style={{ marginBottom: 14 }} message="服务重启导致测试中断，已保留此前结果。" />}
       {headerKpis}
       <div className="panel">
-        <Tabs activeKey={tabKey} onChange={setTabKey} items={tabs as any} destroyInactiveTabPane={false} />
+        <Tabs key={id} activeKey={tabKey} onChange={setTabKey} items={tabs as any} destroyInactiveTabPane={false} />
       </div>
     </>
   )

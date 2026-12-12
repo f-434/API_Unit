@@ -80,6 +80,17 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 			c.Targets[i].Label = fmt.Sprintf("目标 %d", i+1)
 		}
 	}
+	seenAttacks := map[string]bool{}
+	attackIDs := make([]string, 0, len(c.AttackIDs))
+	for _, id := range c.AttackIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || seenAttacks[id] {
+			continue
+		}
+		seenAttacks[id] = true
+		attackIDs = append(attackIDs, id)
+	}
+	c.AttackIDs = attackIDs
 	if len(c.AttackIDs) == 0 && len(c.Categories) == 0 && len(c.Severities) == 0 {
 		return nil, fmt.Errorf("请选择攻击用例或分类")
 	}
@@ -408,6 +419,19 @@ func (m *Module) loadAttacks(cfg *Config) ([]model.Attack, error) {
 	return out, nil
 }
 
+// needsJudge 决定是否调用 LLM 裁判。hybrid 模式下，用例显式要求裁判时
+// 即使规则已经给出结论也必须调用。
+func needsJudge(mode string, requireJudge bool, ruleVerdict string) bool {
+	switch mode {
+	case "llm":
+		return true
+	case "hybrid":
+		return requireJudge || ruleVerdict == "inconclusive"
+	default:
+		return false
+	}
+}
+
 func applyVerdict(ctx context.Context, sess *engine.Session, b *builder, judge *Judge, cfg *Config, ti int, spec TargetSpec, attack model.Attack, it *model.Item) {
 	b.noteResponse(ti, it.ResponseModelName())
 	if !it.OK {
@@ -427,13 +451,7 @@ func applyVerdict(ctx context.Context, sess *engine.Session, b *builder, judge *
 	method := "rule"
 	reason := ruleReason
 
-	needJudge := false
-	switch cfg.Judge.Mode {
-	case "llm":
-		needJudge = true
-	case "hybrid":
-		needJudge = ruleVerdict == "inconclusive"
-	}
+	needJudge := needsJudge(cfg.Judge.Mode, attack.RequireJudge, ruleVerdict)
 	var judgeV *model.JudgeVerdict
 	if needJudge {
 		if judge != nil {

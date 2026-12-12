@@ -176,6 +176,11 @@ type Outcome struct {
 	// ([DONE] / message_stop / a candidate finishReason). Streams that end
 	// without one are treated as interrupted.
 	Terminal bool
+	// textBuf/reasoningBuf 累积流式文本，避免用字符串 += 造成 O(n²) 复制；
+	// 解析结束时由 finalizeText 写入 Text/Reasoning。
+	textBuf      strings.Builder
+	reasoningBuf strings.Builder
+
 	// Malformed counts SSE data chunks that were not valid protocol JSON.
 	Malformed int
 

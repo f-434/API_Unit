@@ -47,6 +47,9 @@ export default function AuditNew() {
   const reps = Form.useWatch('repetitions', form) || 3
 
   const [drafts, setDrafts] = useState<Record<string, string>>({})
+  // 仅在本次选中期间实际编辑过的提示词才在启动时自动保存；取消勾选后
+  // 保留草稿但清除标记，避免重新选中时把遗留编辑悄悄写回提示词库。
+  const [touched, setTouched] = useState<Set<string>>(new Set())
   const [editingIds, setEditingIds] = useState<Set<string>>(new Set())
   const [savingId, setSavingId] = useState<string>()
   const [estimates, setEstimates] = useState<Record<string, TokenEstimate>>({})
@@ -84,15 +87,23 @@ export default function AuditNew() {
   // If the prompt library is still loading we leave the key unset so the
   // content can be seeded once the query resolves.
   useEffect(() => {
+    // 保留已取消勾选提示词的草稿，重新选中时不会丢失未保存的编辑。
     setDrafts(prev => {
-      const next: Record<string, string> = {}
+      const next = { ...prev }
       for (const id of promptIds) {
-        if (prev[id] !== undefined) next[id] = prev[id]
-        else if (promptMap[id]) next[id] = promptMap[id].content
+        if (next[id] === undefined && promptMap[id]) next[id] = promptMap[id].content
       }
       return next
     })
   }, [promptIds.join('|'), prompts])
+
+  useEffect(() => {
+    setTouched(prev => {
+      const next = new Set<string>()
+      for (const id of promptIds) if (prev.has(id)) next.add(id)
+      return next
+    })
+  }, [promptIds.join('|')])
 
   const estimateSig = useMemo(() => JSON.stringify({
     targets: validTargets.map(t => [t.ti, t.targetId, t.model, t.tokenizer || 'auto', t.tokenFamily || '']),
@@ -183,7 +194,14 @@ export default function AuditNew() {
     return next
   })
 
-  const resetDraft = (p: Prompt) => setDrafts(prev => ({ ...prev, [p.id]: p.content }))
+  const resetDraft = (p: Prompt) => {
+    setDrafts(prev => ({ ...prev, [p.id]: p.content }))
+    setTouched(prev => {
+      const next = new Set(prev)
+      next.delete(p.id)
+      return next
+    })
+  }
 
   const saveDraft = async (p: Prompt) => {
     const content = drafts[p.id] ?? p.content
@@ -192,6 +210,11 @@ export default function AuditNew() {
     try {
       await api.updatePrompt(p.id, { name: p.name, category: p.category, content })
       message.success('已保存到提示词库')
+      setTouched(prev => {
+        const next = new Set(prev)
+        next.delete(p.id)
+        return next
+      })
       qc.invalidateQueries({ queryKey: ['prompts'] })
     } catch (e: any) {
       message.error(e?.message || '保存失败')
@@ -224,12 +247,16 @@ export default function AuditNew() {
     if (!(v.promptIds || []).length) return message.error('请选择至少一个审计提示词')
     const empty = selectedPrompts.find(p => !(drafts[p.id] ?? p.content).trim())
     if (empty) return message.error(`提示词「${empty.name}」内容不能为空`)
+    // 取消勾选后重新选中的遗留草稿不会自动保存；此时直接启动会导致
+    // 界面内容与后端实际使用的提示词不一致，必须先保存或重置。
+    const stale = selectedPrompts.find(p => !touched.has(p.id) && (drafts[p.id] ?? p.content) !== p.content)
+    if (stale) return message.error(`提示词「${stale.name}」有未保存的修改，请先保存或重置`)
     // 与后端 Validate 的上限保持一致，避免保存提示词后才发现配置不可用。
     if (expanded.length > 12) return message.error(`展开后共 ${expanded.length} 个模型，超过 12 个目标上限`)
     const reps = Number(v.repetitions) > 0 ? Number(v.repetitions) : 3
     const totalPlanned = expanded.length * (v.promptIds || []).length * reps
     if (totalPlanned > 100000) return message.error(`预计请求 ${totalPlanned} 次，超过 100000 上限`)
-    const dirty = selectedPrompts.filter(p => (drafts[p.id] ?? p.content) !== p.content)
+    const dirty = selectedPrompts.filter(p => touched.has(p.id) && (drafts[p.id] ?? p.content) !== p.content)
     setSubmitting(true)
     try {
       if (dirty.length) {
@@ -376,7 +403,10 @@ export default function AuditNew() {
                         autoSize={{ minRows: 2, maxRows: 8 }}
                         className="code-input"
                         value={content}
-                        onChange={e => setDrafts(prev => ({ ...prev, [p.id]: e.target.value }))}
+                        onChange={e => {
+                          setDrafts(prev => ({ ...prev, [p.id]: e.target.value }))
+                          setTouched(prev => new Set(prev).add(p.id))
+                        }}
                       />
                     )}
                   </div>

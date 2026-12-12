@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -188,6 +189,16 @@ func (s *Server) handleTargetUpdate(w http.ResponseWriter, r *http.Request) {
 		modelsPath := existing.ModelsPath
 		req.ModelsPath = &modelsPath
 	}
+	// 更换地址时必须重新输入 Key（或显式清除），避免把已存密钥发往新地址。
+	oldBase, oldErr := protocol.NormalizeBaseURL(existing.BaseURL)
+	newBase, newErr := protocol.NormalizeBaseURL(req.BaseURL)
+	addressChanged := oldErr != nil || newErr != nil || oldBase != newBase ||
+		normalizeModelsPath(req.ModelsPath) != existing.ModelsPath
+	if addressChanged && existing.HasKey && !req.ClearKey &&
+		(req.APIKey == nil || strings.TrimSpace(*req.APIKey) == "") {
+		apiError(w, http.StatusBadRequest, "更换 Base URL 或模型列表接口时请重新输入 API Key")
+		return
+	}
 	t, key, err := validateTarget(req)
 	if err != nil {
 		apiError(w, http.StatusBadRequest, err.Error())
@@ -245,9 +256,22 @@ func (s *Server) handleTargetTest(w http.ResponseWriter, r *http.Request) {
 		key = strings.TrimSpace(*req.APIKey)
 	}
 	// 编辑已有上游时前端不会回填 Key，这里沿用已保存的 Key 进行测试，避免误报 401。
+	// 只有测试地址与该渠道保存的地址一致时才复用 Key，防止把已存密钥发往任意地址。
 	if key == "" && strings.TrimSpace(req.TargetID) != "" {
-		if saved, err := s.store.GetTarget(strings.TrimSpace(req.TargetID), true); err == nil {
+		saved, err := s.store.GetTarget(strings.TrimSpace(req.TargetID), true)
+		if err != nil {
+			apiError(w, http.StatusBadRequest, "目标不存在或读取失败")
+			return
+		}
+		savedBase, err := protocol.NormalizeBaseURL(saved.BaseURL)
+		addressSame := err == nil && savedBase == base && normalizeModelsPath(req.ModelsPath) == saved.ModelsPath
+		switch {
+		case addressSame:
 			key = saved.APIKey
+		case saved.HasKey:
+			// 有已存密钥且地址变化时才要求重新输入；无密钥渠道可直接测试新地址。
+			apiError(w, http.StatusBadRequest, "测试地址或模型列表接口与已保存渠道不一致，请重新输入 API Key")
+			return
 		}
 	}
 	start := time.Now()
@@ -740,6 +764,25 @@ type priceReq struct {
 	Note           string  `json:"note"`
 }
 
+// maxPricePerM 是价格录入的合理上限，避免极端值让成本溢出为 +Inf。
+const maxPricePerM = 1e7
+
+func validatePrices(p *model.Price) error {
+	if strings.TrimSpace(p.Pattern) == "" {
+		return fmt.Errorf("模型匹配模式不能为空")
+	}
+	values := map[string]float64{
+		"输入价格": p.InputPerM, "输出价格": p.OutputPerM,
+		"缓存读取价格": p.CacheReadPerM, "缓存写入价格": p.CacheWritePerM,
+	}
+	for name, v := range values {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > maxPricePerM {
+			return fmt.Errorf("%s必须是 0 到 %.0f 之间的有限数值", name, maxPricePerM)
+		}
+	}
+	return nil
+}
+
 func (s *Server) handlePricesList(w http.ResponseWriter, r *http.Request) {
 	list, err := s.store.ListPrices()
 	if err != nil {
@@ -755,14 +798,14 @@ func (s *Server) handlePriceCreate(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if strings.TrimSpace(req.Pattern) == "" {
-		apiError(w, http.StatusBadRequest, "模型匹配模式不能为空")
-		return
-	}
 	p := &model.Price{
 		Pattern: req.Pattern, InputPerM: req.InputPerM, OutputPerM: req.OutputPerM,
 		CacheReadPerM: req.CacheReadPerM, CacheWritePerM: req.CacheWritePerM,
 		Currency: req.Currency, Note: req.Note,
+	}
+	if err := validatePrices(p); err != nil {
+		apiError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	if err := s.store.SavePrice(p); err != nil {
 		apiError(w, http.StatusInternalServerError, err.Error())
@@ -781,6 +824,10 @@ func (s *Server) handlePriceUpdate(w http.ResponseWriter, r *http.Request) {
 		ID: chi.URLParam(r, "id"), Pattern: req.Pattern, InputPerM: req.InputPerM,
 		OutputPerM: req.OutputPerM, CacheReadPerM: req.CacheReadPerM,
 		CacheWritePerM: req.CacheWritePerM, Currency: req.Currency, Note: req.Note,
+	}
+	if err := validatePrices(p); err != nil {
+		apiError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	if err := s.store.SavePrice(p); err != nil {
 		apiError(w, http.StatusInternalServerError, err.Error())
@@ -860,10 +907,7 @@ func (s *Server) handleTokenizerCount(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	strategy := tokens.Strategy(strings.ToLower(strings.TrimSpace(req.Strategy)))
-	if strategy == "" {
-		strategy = tokens.StrategyAuto
-	}
+	strategy := tokens.NormalizeStrategy(req.Strategy)
 	if res, ok := s.manualTokenCount(req.PromptID, req.TargetID, req.Model, req.Messages, strategy); ok {
 		writeJSON(w, http.StatusOK, res)
 		return

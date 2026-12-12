@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"apiunit/internal/netguard"
 )
 
 type httpClient struct {
@@ -14,7 +16,10 @@ type httpClient struct {
 }
 
 func newHTTPClient() *httpClient {
-	return &httpClient{client: &http.Client{Timeout: 60 * time.Second}}
+	return &httpClient{client: &http.Client{
+		Timeout:       60 * time.Second,
+		CheckRedirect: netguard.GuardRedirect(netguard.CheckURL, false),
+	}}
 }
 
 func (h *httpClient) postJSON(ctx context.Context, url string, body []byte, headers map[string]string) ([]byte, error) {

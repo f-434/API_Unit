@@ -112,7 +112,7 @@ export default function AuditReportView({ report, showCharts = true, hideSummary
         {!hideSummary && <Kpi label="错误" value={fmtInt(report.errors)} color={report.errors ? '#dc2626' : undefined} />}
         <Kpi label="缺少 usage" value={fmtInt(report.missingUsage)} color={report.missingUsage ? '#d97706' : undefined} />
         <Kpi label="异常单元格" value={report.anomalies.length} color={report.anomalies.length ? '#dc2626' : '#16a34a'} />
-        <Kpi label="本地可比样本" value={fmtInt(report.localComparable)} />
+        <Kpi label="本地可比样本" value={report.localCheck === false ? '-' : fmtInt(report.localComparable)} />
         <Kpi label="判定阈值" value={fmtPct(report.threshold, 0)} />
         <Kpi label="基线" value={report.baselineMethod === 'median' ? '中位数' : '最小中位数'} />
       </div>
@@ -145,8 +145,10 @@ export default function AuditReportView({ report, showCharts = true, hideSummary
               },
             },
             { title: '中位输入', dataIndex: 'medianInput', width: 110, render: (v: number) => fmtNum(v, 0) },
-            { title: '本地 Token', dataIndex: 'localTokens', width: 110, render: (v: number) => fmtNum(v, 1) },
-            { title: '本地偏差', dataIndex: 'overheadPct', width: 110, render: (v: number) => <span style={{ color: v > report.threshold ? '#dc2626' : undefined }}>{fmtPct(v)}</span> },
+            ...(report.localCheck === false ? [] : [
+              { title: '本地 Token', dataIndex: 'localTokens', width: 110, render: (v: number) => fmtNum(v, 1) },
+              { title: '本地偏差', dataIndex: 'overheadPct', width: 110, render: (v: number) => <span style={{ color: v > report.threshold ? '#dc2626' : undefined }}>{fmtPct(v)}</span> },
+            ] as any),
             { title: '异常', dataIndex: 'anomalies', width: 80, render: (v: number) => v ? <Tag color="red">{v}</Tag> : <Tag color="green">0</Tag> },
             { title: '成本', dataIndex: 'cost', width: 100, render: (v: number) => fmtCost(v) },
           ]}
@@ -196,7 +198,7 @@ export default function AuditReportView({ report, showCharts = true, hideSummary
               { title: '状态', dataIndex: 'status', width: 110, render: (v: string) => <VerdictTag verdict={v} /> },
               { title: 'Δ 基线', dataIndex: 'deltaPct', width: 100, render: (v: number) => fmtPct(v) },
               { title: '重复波动', dataIndex: 'spreadPct', width: 110, render: (v: number) => fmtPct(v) },
-              { title: '本地偏差', dataIndex: 'overheadPct', width: 110, render: (v: number) => fmtPct(v) },
+              { title: '本地偏差', dataIndex: 'overheadPct', width: 110, render: (v: number) => report.localCheck === false ? '-' : fmtPct(v) },
               {
                 title: '原因', dataIndex: 'reasons',
                 render: (v: string[]) => <Typography.Text style={{ fontSize: 12 }}>{(v || []).join('；')}</Typography.Text>,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -31,6 +32,21 @@ import (
 	"apiunit/internal/tokens"
 )
 
+// loopbackAddr 判断监听地址是否只绑定本机。
+func loopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	if host == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
 func main() {
 	config.HardenProcess()
 	cfg := config.Load()
@@ -38,8 +54,14 @@ func main() {
 	if cfg.EnvFile != "" {
 		log.Printf("已加载配置 %s（ALLOW_INSECURE_UPSTREAM=%v）", cfg.EnvFile, cfg.AllowInsecureUpstream)
 	}
+	if cfg.AuthPasswordFileErr != nil {
+		log.Fatalf("%v；拒绝在无鉴权状态启动", cfg.AuthPasswordFileErr)
+	}
 	if !cfg.AuthEnabled() {
 		log.Printf("警告：未设置 AUTH_PASSWORD，登录校验已关闭；仅应在本机调试时使用")
+	}
+	if !cfg.TrustProxyHeaders && !loopbackAddr(cfg.Addr) {
+		log.Printf("提示：未开启 TRUST_PROXY_HEADERS；若位于反向代理后，请开启以避免所有客户端共用同一登录限流桶")
 	}
 	if err := cfg.EnsureDirs(); err != nil {
 		log.Fatalf("create data dir: %v", err)

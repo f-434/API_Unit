@@ -159,10 +159,12 @@ func TestTimestampPlausibility(t *testing.T) {
 // TestNormalizeModelVariants 验证厂商前缀、命名空间与渠道变体后缀不会丢失模型名。
 func TestNormalizeModelVariants(t *testing.T) {
 	cases := map[string]string{
-		"anthropic/claude-opus-5-5":                 "claude-opus-5-5",
-		"claude-opus-5-5:free":                      "claude-opus-5-5",
-		"anthropic.claude-3-5-sonnet-20240620-v1:0": "claude-3-5-sonnet-20240620-v1",
-		"claude_opus_5_5":                           "claude-opus-5-5",
+		"anthropic/claude-opus-5-5":                    "claude-opus-5-5",
+		"claude-opus-5-5:free":                         "claude-opus-5-5",
+		"anthropic.claude-3-5-sonnet-20240620-v1:0":    "claude-3-5-sonnet-20240620-v1",
+		"us.anthropic.claude-3-5-sonnet-20240620-v1:0": "claude-3-5-sonnet-20240620-v1",
+		"global.anthropic.claude-opus-5-5:0":           "claude-opus-5-5",
+		"claude_opus_5_5":                              "claude-opus-5-5",
 	}
 	for in, want := range cases {
 		if got := normalizeModel(in); got != want {

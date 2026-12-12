@@ -239,12 +239,12 @@ func parseClaudeJSON(data []byte, out *Outcome) (bool, error) {
 		switch c.Type {
 		case "text":
 			if c.Text != "" {
-				out.Text += c.Text
+				out.appendText(c.Text)
 				out.HasContent = true
 			}
 		case "thinking":
 			if c.Thinking != "" {
-				out.Reasoning += c.Thinking
+				out.appendReasoning(c.Thinking)
 				out.HasContent = true
 			}
 		case "tool_use", "server_tool_use":
@@ -318,13 +318,13 @@ func parseClaudeStream(r io.Reader, out *Outcome, start time.Time, cap *capture)
 				switch e.ContentBlock.Type {
 				case "text":
 					if e.ContentBlock.Text != "" {
-						out.Text += e.ContentBlock.Text
+						out.appendText(e.ContentBlock.Text)
 						out.HasContent = true
 						noteToken(out, start, len(e.ContentBlock.Text))
 					}
 				case "thinking":
 					if e.ContentBlock.Thinking != "" {
-						out.Reasoning += e.ContentBlock.Thinking
+						out.appendReasoning(e.ContentBlock.Thinking)
 						out.HasContent = true
 						noteToken(out, start, len(e.ContentBlock.Thinking))
 					}
@@ -336,12 +336,12 @@ func parseClaudeStream(r io.Reader, out *Outcome, start time.Time, cap *capture)
 			hasPayload = true
 			if e.Delta != nil {
 				if e.Delta.Text != "" {
-					out.Text += e.Delta.Text
+					out.appendText(e.Delta.Text)
 					out.HasContent = true
 					noteToken(out, start, len(e.Delta.Text))
 				}
 				if e.Delta.Thinking != "" {
-					out.Reasoning += e.Delta.Thinking
+					out.appendReasoning(e.Delta.Thinking)
 					out.HasContent = true
 					noteToken(out, start, len(e.Delta.Thinking))
 				}
@@ -353,7 +353,7 @@ func parseClaudeStream(r io.Reader, out *Outcome, start time.Time, cap *capture)
 					out.FinishReason = e.Delta.StopReason
 				}
 				if e.Delta.Thinking != "" {
-					out.Reasoning += e.Delta.Thinking
+					out.appendReasoning(e.Delta.Thinking)
 					noteToken(out, start, len(e.Delta.Thinking))
 				}
 			}

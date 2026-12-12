@@ -31,6 +31,7 @@ var rawClient = &http.Client{
 		ResponseHeaderTimeout: 4 * time.Minute,
 		ExpectContinueTimeout: time.Second,
 	},
+	CheckRedirect: netguard.GuardRedirect(netguard.CheckURL, false),
 }
 
 type httpResult struct {

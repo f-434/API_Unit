@@ -31,6 +31,27 @@ const (
 	StrategyNone      Strategy = "none"
 )
 
+// ParseStrategy 校验并规范化分词器策略；空值视为 auto，未知值返回 false。
+func ParseStrategy(raw string) (Strategy, bool) {
+	s := Strategy(strings.ToLower(strings.TrimSpace(raw)))
+	switch s {
+	case "", StrategyAuto:
+		return StrategyAuto, true
+	case StrategyTiktoken, StrategyGemini, StrategyOnline, StrategyHeuristic, StrategyNone:
+		return s, true
+	default:
+		return StrategyAuto, false
+	}
+}
+
+// NormalizeStrategy 规范化分词器策略；未知值回退 auto。
+func NormalizeStrategy(raw string) Strategy {
+	if s, ok := ParseStrategy(raw); ok {
+		return s
+	}
+	return StrategyAuto
+}
+
 type Result struct {
 	Tokens    int    `json:"tokens"`
 	Source    string `json:"source"`

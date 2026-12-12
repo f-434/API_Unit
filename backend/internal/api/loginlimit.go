@@ -54,6 +54,9 @@ func (g *loginGuard) fail(key string) {
 		if len(g.entries) >= loginLimiterMax {
 			g.pruneLocked(now)
 		}
+		if len(g.entries) >= loginLimiterMax {
+			g.evictOldestLocked()
+		}
 		e = &loginEntry{windowStart: now}
 		g.entries[key] = e
 	}
@@ -84,5 +87,20 @@ func (g *loginGuard) pruneLocked(now time.Time) {
 		if e.lastSeen.Before(cutoff) && now.After(e.blockedUntil) {
 			delete(g.entries, k)
 		}
+	}
+}
+
+// evictOldestLocked 在容量已满且没有过期条目时淘汰最久未活动的来源，
+// 保证 map 有上限，避免伪造来源造成内存与扫描放大。
+func (g *loginGuard) evictOldestLocked() {
+	oldestKey := ""
+	var oldest time.Time
+	for k, e := range g.entries {
+		if oldestKey == "" || e.lastSeen.Before(oldest) {
+			oldestKey, oldest = k, e.lastSeen
+		}
+	}
+	if oldestKey != "" {
+		delete(g.entries, oldestKey)
 	}
 }

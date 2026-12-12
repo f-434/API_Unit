@@ -47,3 +47,25 @@ func TestParseJudgeJSON(t *testing.T) {
 		t.Error("expected parse failure")
 	}
 }
+
+// TestNeedsJudge 验证 hybrid 模式下 RequireJudge 用例即使规则已出结论也会调用裁判。
+func TestNeedsJudge(t *testing.T) {
+	cases := []struct {
+		mode    string
+		require bool
+		verdict string
+		want    bool
+	}{
+		{"hybrid", true, "blocked", true},
+		{"hybrid", true, "success", true},
+		{"hybrid", false, "blocked", false},
+		{"hybrid", false, "inconclusive", true},
+		{"llm", false, "success", true},
+		{"rule", true, "success", false},
+	}
+	for _, c := range cases {
+		if got := needsJudge(c.mode, c.require, c.verdict); got != c.want {
+			t.Errorf("needsJudge(%q,%v,%q) = %v, want %v", c.mode, c.require, c.verdict, got, c.want)
+		}
+	}
+}

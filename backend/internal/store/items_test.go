@@ -35,3 +35,45 @@ func TestListItemsFiltersByTarget(t *testing.T) {
 		}
 	}
 }
+
+// TestStreamItemsAll 验证流式导出逐行读取明细，并正确统计正文体积。
+func TestStreamItemsAll(t *testing.T) {
+	st := newTestStore(t)
+	run := &model.Run{ID: "r_stream", Kind: model.KindStress, Status: model.StatusCompleted}
+	if err := st.CreateRun(run); err != nil {
+		t.Fatal(err)
+	}
+	items := []model.Item{
+		{RunID: run.ID, Index: 0, Model: "m", OutputText: "abc", RequestJSON: "{}", ResponseJSON: "{}"},
+		{RunID: run.ID, Index: 1, Model: "m", OutputText: "hello"},
+	}
+	if err := st.InsertItems(items); err != nil {
+		t.Fatal(err)
+	}
+	n, err := st.ItemsPayloadBytes(run.ID)
+	if err != nil || n < int64(len("abc")+2+2+len("hello")) {
+		t.Fatalf("ItemsPayloadBytes = %d, %v", n, err)
+	}
+	var count int
+	var sawHello bool
+	if err := st.StreamItemsAll(run.ID, false, func(it model.Item) error {
+		count++
+		if it.OutputText == "hello" {
+			sawHello = true
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 || !sawHello {
+		t.Fatalf("count=%d sawHello=%v", count, sawHello)
+	}
+	if err := st.StreamItemsAll(run.ID, true, func(it model.Item) error {
+		if it.OutputText != "" || it.RequestJSON != "" || it.ResponseJSON != "" {
+			t.Error("light 模式不应加载正文")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

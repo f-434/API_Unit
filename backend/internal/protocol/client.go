@@ -75,7 +75,10 @@ func NewClientWithOptions(o ClientOptions) *Client {
 		ExpectContinueTimeout: time.Second,
 	}
 	return &Client{
-		http:                 &http.Client{Transport: tr},
+		http: &http.Client{
+			Transport:     tr,
+			CheckRedirect: netguard.GuardRedirect(netguard.CheckURL, false),
+		},
 		maxBody:              defaultMaxBody,
 		discoverTimeout:      o.DiscoverTimeout,
 		discoverTotalTimeout: o.DiscoverTotalTimeout,

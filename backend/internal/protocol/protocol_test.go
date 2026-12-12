@@ -28,6 +28,50 @@ func TestIsOpenAIReasoningVariants(t *testing.T) {
 	}
 }
 
+// TestAppendLimited 验证流式正文/推理文本按上限截断，且不切断 UTF-8 字符。
+func TestAppendLimited(t *testing.T) {
+	var s strings.Builder
+	if appendLimited(&s, "hello", 10) || s.String() != "hello" {
+		t.Fatalf("appendLimited 未按预期追加: %q", s.String())
+	}
+	if !appendLimited(&s, "world", 8) || s.String() != "hellowor" {
+		t.Fatalf("appendLimited 截断结果异常: %q", s.String())
+	}
+	var cn strings.Builder
+	if !appendLimited(&cn, "你好", 4) || cn.String() != "你" {
+		t.Fatalf("appendLimited 应回退到完整 UTF-8 字符: %q", cn.String())
+	}
+}
+
+// TestClientDoesNotFollowCrossHostRedirect 验证带凭据的请求不会跟随跨主机重定向，
+// 避免 x-api-key / x-goog-api-key 被转发到其他地址。
+func TestClientDoesNotFollowCrossHostRedirect(t *testing.T) {
+	var leaked int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&leaked, 1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/v1/chat/completions", http.StatusFound)
+	}))
+	defer redirect.Close()
+
+	c := NewClient()
+	out, err := c.Do(context.Background(), TargetInfo{
+		BaseURL: redirect.URL, APIKey: "secret", Protocol: model.ProtocolOpenAI,
+	}, ChatRequest{Model: "gpt-4o", Messages: []ChatMessage{{Role: "user", Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("do: %v", err)
+	}
+	if out.Status != http.StatusFound {
+		t.Fatalf("status = %d, want 302（不跟随跨主机重定向）", out.Status)
+	}
+	if got := atomic.LoadInt32(&leaked); got != 0 {
+		t.Fatalf("跨主机目标收到了 %d 次请求，凭据可能已泄漏", got)
+	}
+}
+
 func TestNormalizeBaseURL(t *testing.T) {
 	cases := []struct {
 		in   string
