@@ -75,6 +75,17 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 			c.Targets[i].Label = fmt.Sprintf("目标 %d", i+1)
 		}
 	}
+	seenPrompts := map[string]bool{}
+	promptIDs := make([]string, 0, len(c.PromptIDs))
+	for _, id := range c.PromptIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || seenPrompts[id] {
+			continue
+		}
+		seenPrompts[id] = true
+		promptIDs = append(promptIDs, id)
+	}
+	c.PromptIDs = promptIDs
 	if len(c.PromptIDs) == 0 {
 		return nil, fmt.Errorf("请至少选择一个审计提示词")
 	}

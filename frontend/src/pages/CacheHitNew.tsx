@@ -8,6 +8,7 @@ import { DatabaseOutlined, PlayCircleOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { PageHeader, SummaryLine } from '../components/common'
 import { TargetRowsEditor, useTargets, type TargetRow } from '../components/TargetModel'
+import { modelFamily } from '../tokenmeta'
 import type { Target } from '../types'
 
 type ExpandedTarget = {
@@ -27,11 +28,9 @@ function expandLabel(label: string | undefined, modelCount: number, model: strin
 // 与后端 model.InferProtocol 保持一致，提前提示 auto 渠道实际会走哪种协议。
 function inferProtocol(protocol: string, model: string): string {
   if (protocol && protocol !== 'auto') return protocol
-  let m = model.toLowerCase()
-  const cut = m.search(/[/:]/)
-  if (cut >= 0) m = m.slice(cut + 1)
-  if (m.includes('claude')) return 'claude'
-  if (m.includes('gemini') || m.includes('learnlm')) return 'gemini'
+  const fam = modelFamily(model)
+  if (fam === 'claude') return 'claude'
+  if (fam === 'gemini') return 'gemini'
   return 'openai'
 }
 

@@ -58,7 +58,7 @@ func (s *Server) handleTargetCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	t, key, err := validateTarget(targetReq{
 		Name: req.Name, BaseURL: req.BaseURL, Protocol: req.Protocol,
-		APIKey: req.APIKey,
+		APIKey: req.APIKey, ModelsPath: req.ModelsPath,
 	})
 	if err != nil {
 		apiError(w, http.StatusBadRequest, err.Error())

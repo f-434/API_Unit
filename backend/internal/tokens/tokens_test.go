@@ -67,7 +67,7 @@ func TestFamily(t *testing.T) {
 }
 
 func TestUsesCl100kVariants(t *testing.T) {
-	for _, model := range []string{"gpt-4", "gpt-4:free", "ft:gpt-4", "openai/gpt-4-0613"} {
+	for _, model := range []string{"gpt-4", "gpt-4:free", "ft:gpt-4", "openai/gpt-4-0613", "openai:gpt-4", "openai:gpt-4:free"} {
 		if !usesCl100k(model) {
 			t.Errorf("usesCl100k(%s) = false, want true", model)
 		}

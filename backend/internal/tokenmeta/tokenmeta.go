@@ -250,21 +250,30 @@ func ResolveForModel(p model.Prompt, familyPath, modelName string) (tokens int, 
 // 取值一致才采用），再回退家族级。
 func ResolveForModelWithTaxonomy(p model.Prompt, familyPath, modelName string, tax Taxonomy) (tokens int, matched string, ok bool) {
 	caliber := strings.Trim(strings.TrimSpace(familyPath), "/")
-	// 平台级及以上口径已包含逐级父路径，沿用完整路径匹配。
-	if PathDepth(caliber) >= PlatformDepth {
-		return ResolveOverride(p, JoinModel(caliber, modelName))
-	}
-	if !OverridesActive(p) {
+	keys := modelKeys(modelName)
+	if len(keys) == 0 || !OverridesActive(p) {
 		return 0, "", false
 	}
-	if key := ModelKey(modelName); key != "" {
-		var roots []string
-		if caliber != "" {
-			roots = familyCaliberRoots(caliber, modelName, tax)
+	// 平台级及以上口径：先按完整模型名/基础模型名精确匹配，再逐级回退。
+	if PathDepth(caliber) >= PlatformDepth {
+		full := JoinModel(caliber, modelName)
+		for _, key := range keys {
+			candidate := replaceModelLeaf(full, key)
+			if candidate == "" {
+				continue
+			}
+			if v := p.TokenOverrides[candidate]; v > 0 {
+				return v, candidate, true
+			}
 		}
-		if n, path, ok := modelLevelOverride(p, key, roots); ok {
-			return n, path, true
-		}
+		return ResolveOverride(p, full)
+	}
+	var roots []string
+	if caliber != "" {
+		roots = familyCaliberRoots(caliber, modelName, tax)
+	}
+	if n, path, ok := modelLevelOverride(p, keys, roots); ok {
+		return n, path, true
 	}
 	if n, path, ok := familyLevelOverride(p, caliber, modelName, tax); ok {
 		return n, path, true
@@ -272,20 +281,40 @@ func ResolveForModelWithTaxonomy(p model.Prompt, familyPath, modelName string, t
 	return 0, "", false
 }
 
+// modelKeys 返回请求模型可用于匹配基准的末级标识：完整规范名与基础模型名。
+// 基础模型名会去掉命名空间/provider 前缀和渠道变体后缀（:free、Bedrock 的 :0）。
+func modelKeys(modelName string) []string {
+	key := ModelKey(modelName)
+	if key == "" {
+		return nil
+	}
+	base := ModelKey(modelfamily.VariantBase(modelName))
+	if base == "" || base == key {
+		return []string{key}
+	}
+	return []string{key, base}
+}
+
+// replaceModelLeaf 把路径末级替换为 key；路径不足以替换时返回空。
+func replaceModelLeaf(path, key string) string {
+	parts := strings.Split(path, "/")
+	if len(parts) < 2 || key == "" {
+		return ""
+	}
+	parts[len(parts)-1] = key
+	return strings.Join(parts, "/")
+}
+
 // modelLevelOverride 查找模型级基准。roots 为空时允许跨平台匹配，但只有
 // 同一模型在所有平台的取值一致才采用，避免在口径缺失时误选其他平台数值。
-// 请求模型带渠道变体后缀（如 :free、Bedrock 的 :0）时，也匹配按基础模型名
-// 维护的基准。
-func modelLevelOverride(p model.Prompt, modelKey string, roots []string) (int, string, bool) {
+func modelLevelOverride(p model.Prompt, keys, roots []string) (int, string, bool) {
 	value, path := 0, ""
-	base := modelKeyBase(modelKey)
 	for candidate, v := range p.TokenOverrides {
 		parts := strings.Split(candidate, "/")
 		if len(parts) != MaxDepth {
 			continue
 		}
-		leaf := parts[MaxDepth-1]
-		if leaf != modelKey && (base == modelKey || leaf != base) {
+		if !containsKey(keys, parts[MaxDepth-1]) {
 			continue
 		}
 		if !rootAllowed(parts[0], roots) {
@@ -305,13 +334,13 @@ func modelLevelOverride(p model.Prompt, modelKey string, roots []string) (int, s
 	return value, path, value > 0
 }
 
-// modelKeyBase 去掉渠道变体后缀（:free、Bedrock 的 :0），用于匹配按基础
-// 模型名维护的基准。
-func modelKeyBase(key string) string {
-	if i := strings.LastIndex(key, ":"); i > 0 {
-		return key[:i]
+func containsKey(keys []string, leaf string) bool {
+	for _, key := range keys {
+		if key == leaf {
+			return true
+		}
 	}
-	return key
+	return false
 }
 
 func rootAllowed(root string, roots []string) bool {
