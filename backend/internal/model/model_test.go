@@ -10,6 +10,8 @@ func TestInferProtocolVariants(t *testing.T) {
 		"models/gemini-2.5-flash":                   ProtocolGemini,
 		"anthropic.claude-3-5-sonnet-20240620-v1:0": ProtocolClaude,
 		"openai/gpt-5.5:free":                       ProtocolOpenAI,
+		"openai:claude-3-5-sonnet":                  ProtocolClaude,
+		"google:gemini-2.5-pro":                     ProtocolGemini,
 		"ft:gpt-4o":                                 ProtocolOpenAI,
 	}
 	for name, want := range cases {

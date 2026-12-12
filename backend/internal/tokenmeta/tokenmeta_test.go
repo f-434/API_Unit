@@ -193,6 +193,65 @@ func TestResolveForModelFamilyCaliberUsesAliasRoots(t *testing.T) {
 	}
 }
 
+// TestResolveForModelPlatformVariantSuffix 验证平台级口径下，带渠道变体后缀
+// 的模型也能命中精确路径或基础模型名基准，而不是直接回退平台值。
+func TestResolveForModelPlatformVariantSuffix(t *testing.T) {
+	content := "审计提示词"
+	p := model.Prompt{
+		Content: content,
+		TokenOverrides: map[string]int{
+			"gpt/az":                   900,
+			"gpt/az/gpt-4o":            1000,
+			"gpt/az/gpt-4o:free":       1100,
+			"gemini/vt":                700,
+			"gemini/vt/gemini-2.5-pro": 750,
+		},
+		TokenOverridesHash: model.HashText(content),
+	}
+	if got, key, ok := ResolveForModel(p, "gpt/az", "gpt-4o:free"); !ok || got != 1100 || key != "gpt/az/gpt-4o:free" {
+		t.Fatalf("平台口径应优先命中精确变体路径 1100，实际 (%d,%q,%v)", got, key, ok)
+	}
+	if got, key, ok := ResolveForModel(p, "gemini/vt", "gemini-2.5-pro:free"); !ok || got != 750 || key != "gemini/vt/gemini-2.5-pro" {
+		t.Fatalf("平台口径应按基础模型名命中 750，实际 (%d,%q,%v)", got, key, ok)
+	}
+}
+
+// TestResolveForModelNamespacedModel 验证带命名空间的模型名（如 openai/gpt-4o）
+// 仍能匹配按基础模型名维护的基准。
+func TestResolveForModelNamespacedModel(t *testing.T) {
+	content := "审计提示词"
+	p := model.Prompt{
+		Content:            content,
+		TokenOverrides:     map[string]int{"gpt/az/gpt-4o": 100},
+		TokenOverridesHash: model.HashText(content),
+	}
+	for _, caliber := range []string{"", "gpt/az"} {
+		if got, _, ok := ResolveForModel(p, caliber, "openai/gpt-4o"); !ok || got != 100 {
+			t.Fatalf("命名空间模型（口径 %q）应命中 100，实际 (%d,%v)", caliber, got, ok)
+		}
+	}
+}
+
+// TestResolveForModelProviderAndFTSuffixes 验证 provider:model 前缀与多段
+// ft: 后缀都能归一到基础模型名。
+func TestResolveForModelProviderAndFTSuffixes(t *testing.T) {
+	content := "审计提示词"
+	p := model.Prompt{
+		Content: content,
+		TokenOverrides: map[string]int{
+			"gpt/az/gpt-4":  120,
+			"gpt/az/gpt-4o": 100,
+		},
+		TokenOverridesHash: model.HashText(content),
+	}
+	if got, _, ok := ResolveForModel(p, "gpt/az", "openai:gpt-4"); !ok || got != 120 {
+		t.Fatalf("provider:model 应命中 gpt-4 的 120，实际 (%d,%v)", got, ok)
+	}
+	if got, _, ok := ResolveForModel(p, "", "ft:gpt-4o:org:id"); !ok || got != 100 {
+		t.Fatalf("多段 ft: 后缀应命中 gpt-4o 的 100，实际 (%d,%v)", got, ok)
+	}
+}
+
 // TestResolveForModelPlatformStaysInCaliber 验证平台级口径只在该平台内回退，
 // 不会混用其他平台的模型基准。
 func TestResolveForModelPlatformStaysInCaliber(t *testing.T) {

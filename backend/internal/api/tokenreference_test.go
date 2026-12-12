@@ -74,12 +74,12 @@ func TestPromptTokenReferenceFlow(t *testing.T) {
 	}
 	if code := doJSON(t, http.MethodPost, ts.URL+"/api/targets", map[string]any{
 		"name": "gemini-vt", "baseUrl": "https://example.com", "protocol": "openai",
-		"apiKey": "sk-test", "tokenFamily": "gemini/vt",
+		"apiKey": "sk-test", "tokenFamily": "gemini/vt", "modelsPath": "/custom/models",
 	}, &targetResp); code != http.StatusCreated {
 		t.Fatalf("create target HTTP %d", code)
 	}
-	if targetResp.Item.TokenFamily != "gemini/vt" {
-		t.Fatalf("tokenFamily = %q", targetResp.Item.TokenFamily)
+	if targetResp.Item.TokenFamily != "gemini/vt" || targetResp.Item.ModelsPath != "/custom/models" {
+		t.Fatalf("target = %+v", targetResp.Item)
 	}
 	targetID := targetResp.Item.ID
 

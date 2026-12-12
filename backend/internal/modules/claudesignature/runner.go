@@ -21,6 +21,7 @@ import (
 
 	"apiunit/internal/engine"
 	"apiunit/internal/model"
+	"apiunit/internal/modelfamily"
 	"apiunit/internal/netguard"
 	"apiunit/internal/protocol"
 )
@@ -924,12 +925,10 @@ func modelMatch(requested, embedded, source string) (string, string) {
 }
 
 func normalizeModel(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	s = strings.TrimPrefix(s, "models/")
-	// 中转站常带厂商前缀，例如 anthropic/claude-opus-5-5；比较时只看末级模型名。
-	if i := strings.LastIndexAny(s, "/:"); i >= 0 {
-		s = s[i+1:]
-	}
+	// 中转站常带厂商前缀（anthropic/claude-…、anthropic.claude-…）和渠道变体
+	// 后缀（:0、:free）；统一交给 modelfamily 处理，避免把变体后缀当成模型名。
+	s = modelfamily.VariantBase(s)
+	s = strings.TrimPrefix(s, "anthropic.")
 	s = strings.ReplaceAll(s, "_", "-")
 	return s
 }

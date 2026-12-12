@@ -77,11 +77,7 @@ func (c *Counter) codecFor(model string) tokenizer.Codec {
 }
 
 func usesCl100k(model string) bool {
-	m := modelfamily.Base(model)
-	// 渠道变体后缀不属于模型名，判断编码版本时去掉。
-	if i := strings.Index(m, ":"); i > 0 {
-		m = m[:i]
-	}
+	m := modelfamily.VariantBase(model)
 	return m == "gpt-4" || strings.HasPrefix(m, "gpt-4-") ||
 		strings.HasPrefix(m, "gpt-3.5") || strings.HasPrefix(m, "gpt-35")
 }

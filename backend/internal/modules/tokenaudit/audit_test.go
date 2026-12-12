@@ -119,6 +119,25 @@ func TestRunUsesModelBaselineWithoutCaliber(t *testing.T) {
 	}
 }
 
+// TestValidateDedupesPromptIDs 验证重复提示词 ID 会被去重，避免重复请求与报告翻倍。
+func TestValidateDedupesPromptIDs(t *testing.T) {
+	raw, err := json.Marshal(&Config{
+		Targets:   []TargetSpec{{TargetID: "t1", Model: "gpt-4o"}},
+		PromptIDs: []string{"p1", " p1 ", "", "p2"},
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	v, err := New(nil).Validate(raw)
+	if err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	cfg := v.(*Config)
+	if len(cfg.PromptIDs) != 2 || cfg.PromptIDs[0] != "p1" || cfg.PromptIDs[1] != "p2" {
+		t.Fatalf("PromptIDs 去重结果异常: %+v", cfg.PromptIDs)
+	}
+}
+
 func TestLocalComparableManual(t *testing.T) {
 	if !localComparable("gpt-4o", "manual", "") || !localComparable("gemini-2.5-flash", "manual", "") {
 		t.Fatal("手工基准应与任意模型家族可比")

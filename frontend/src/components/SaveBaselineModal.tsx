@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api'
 import type { TokenFamilyNode } from '../types'
 import { fmtNum } from '../format'
-import { familyOfRoot, familyRootsForModel, modelFamily, sanitizeModelKey as modelKey } from '../tokenmeta'
+import { familyOfRoot, familyRootsForModel, modelFamily, modelKeyBase, sanitizeModelKey as modelKey } from '../tokenmeta'
 
 // 目标未绑定口径时，按协议预选常见家族根节点；仍需用户确认路径。
 const PROTOCOL_FAMILY: Record<string, string> = {
@@ -68,15 +68,21 @@ function pathMatchesCaliber(path: string, caliber: string, modelName: string, fa
   const pp = path.split('/').filter(Boolean)
   if (!pp.length) return true
   const roots = configuredFamilyRoots(modelName, families)
-  const leafOk = pp.length === 3 && pp[2] === modelKey(modelName)
+  const leafKeys = new Set([modelKey(modelName), modelKeyBase(modelName)].filter(Boolean))
+  const leafOk = pp.length === 3 && leafKeys.has(pp[2])
   if (!caliber) {
     if (pp.length === 1) return roots.includes(pp[0])
     return leafOk
   }
   const cp = caliber.split('/').filter(Boolean)
   if (path === caliber || caliber.startsWith(path + '/')) return true
-  if (cp.length === 1) return leafOk && roots.includes(pp[0])
-  if (cp.length === 2) return path === `${caliber}/${modelKey(modelName)}`
+  if (cp.length === 1) {
+    if (pp.length === 1) return roots.includes(pp[0]) || familyOfRoot(pp[0]) === familyOfRoot(cp[0])
+    return leafOk && roots.includes(pp[0])
+  }
+  if (cp.length === 2) {
+    return pp.length === 3 && pp[0] === cp[0] && pp[1] === cp[1] && leafKeys.has(pp[2])
+  }
   return false
 }
 
@@ -112,13 +118,24 @@ export default function SaveBaselineModal({ open, promptId, promptName, tokens, 
   useEffect(() => {
     if (!open) return
     const parts = (targetBaseline || targetCaliber || '').split('/').filter(Boolean)
-    setFamily(parts[0] || undefined)
-    setPlatform(parts[1] || undefined)
+    const rawFamily = parts[0]
+    // 旧根节点改名或使用别名时，映射到当前口径树里的同家族根，保证可保存。
+    const known = (families || []).some(n => n.key === rawFamily)
+    const fam = rawFamily ? familyOfRoot(rawFamily) : ''
+    const aliasFamily = !known && fam
+      ? (families || []).find(n => familyOfRoot(n.key) === fam)?.key
+      : undefined
+    const mappedFamily = known ? rawFamily : aliasFamily
+    const familyNode = (families || []).find(n => n.key === (mappedFamily || rawFamily))
+    const mappedPlatform = parts[1] && (familyNode?.children || []).some(c => c.key === parts[1])
+      ? parts[1] : undefined
+    setFamily(mappedFamily || rawFamily || undefined)
+    setPlatform(mappedPlatform)
     // 已命中平台/家族级基准时保持原路径，避免自动补成模型级后与现有基准错位；
     // 未命中基准时仍用目标模型预填，方便直接保存模型级基准。
-    setModel(parts[2] || (!targetBaseline && parts[1] ? modelKey(targetModel || '') : ''))
+    setModel(parts[2] || (!targetBaseline && mappedPlatform ? modelKey(targetModel || '') : ''))
     setValue(tokens)
-  }, [open, promptId, targetCaliber, targetBaseline, targetModel, tokens])
+  }, [open, promptId, targetCaliber, targetBaseline, targetModel, tokens, families])
 
   // 优先按模型家族选择口径树里真实存在的根节点，再回退协议推断。
   const inferredFamily = configuredFamilyRoots(targetModel || '', families)
@@ -241,6 +258,10 @@ export default function SaveBaselineModal({ open, promptId, promptName, tokens, 
               </>
             : '选择路径后可保存'}
         </div>
+
+        {family && !familyOk && (
+          <div style={{ color: '#d97706', fontSize: 12 }}>当前基准的家族不在口径树中，请先选择有效的家族/平台。</div>
+        )}
 
         {overrides.length > 0 && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
