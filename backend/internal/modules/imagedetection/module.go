@@ -102,8 +102,12 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 		if t.TargetID == "" {
 			return nil, fmt.Errorf("第 %d 个目标缺少上游", i+1)
 		}
+		// 生图检测的请求构造目前只实现 OpenAI 兼容接口。历史配置里的
+		// claude/gemini 从未真正生效，归一为 openai 以兼容旧任务重测。
 		switch t.Protocol {
-		case "", "auto", "openai", "claude", "gemini":
+		case "", "auto", "openai":
+		case "claude", "gemini":
+			t.Protocol = "openai"
 		default:
 			return nil, fmt.Errorf("第 %d 个目标的协议无效: %s", i+1, t.Protocol)
 		}

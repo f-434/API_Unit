@@ -68,9 +68,11 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 			return nil, fmt.Errorf("第 %d 个目标缺少上游或模型", i+1)
 		}
 		c.Targets[i].Protocol = string(modcommon.NormProtocol(c.Targets[i].Protocol))
-		if c.Targets[i].Tokenizer == "" {
-			c.Targets[i].Tokenizer = string(tokens.StrategyAuto)
+		strategy, ok := tokens.ParseStrategy(c.Targets[i].Tokenizer)
+		if !ok {
+			return nil, fmt.Errorf("第 %d 个目标的分词器策略无效: %s", i+1, c.Targets[i].Tokenizer)
 		}
+		c.Targets[i].Tokenizer = string(strategy)
 		if c.Targets[i].Label == "" {
 			c.Targets[i].Label = fmt.Sprintf("目标 %d", i+1)
 		}
@@ -252,6 +254,8 @@ func (m *Module) Run(ctx context.Context, sess *engine.Session, cfgAny any) erro
 		calibers[i] = tokenmeta.JoinModel(info.TokenFamily, t.Model)
 	}
 	// 基准只与“目标 × 提示词”有关，提前解析一次，避免每个重复请求都扫描。
+	// 即使关闭“对比本地分词器”，基准仍用于响应缺少 usage 时的兜底，
+	// 只是报告不再展示本地偏差。
 	tax := tokenmeta.Load(m.store)
 	baselines := make(map[cellKey]resolvedBaseline, len(cfg.Targets)*len(prompts))
 	for ti, t := range cfg.Targets {
@@ -301,7 +305,7 @@ func (m *Module) Run(ctx context.Context, sess *engine.Session, cfgAny any) erro
 					Retry:               cfg.Retry,
 					Capture:             true,
 					TokenizerStrategy:   tokens.Strategy(spec.Tokenizer),
-					LocalPrompt:         true,
+					LocalPrompt:         cfg.CheckLocal,
 					LocalTokensOverride: base.tokens,
 					LocalTokensBaseline: base.path,
 					CaseID:              j.p.ID,
@@ -345,7 +349,7 @@ feed:
 			TokenFamily: calibers[i],
 		}
 	}
-	report := BuildReport(cfg.AnomalyThreshold, cfg.Baseline, refs, prompts, b)
+	report := BuildReport(cfg.AnomalyThreshold, cfg.Baseline, refs, prompts, b, cfg.CheckLocal)
 	sess.SetExtra("auditReport", report)
 	return ctx.Err()
 }
@@ -420,6 +424,7 @@ type Anomaly struct {
 
 type Report struct {
 	Threshold       float64     `json:"threshold"`
+	LocalCheck      bool        `json:"localCheck"`
 	BaselineMethod  string      `json:"baselineMethod"`
 	TotalRequests   int         `json:"totalRequests"`
 	Success         int         `json:"success"`
@@ -444,9 +449,10 @@ type TargetRef struct {
 // BuildReport converts raw per-request accumulators into the audit report.
 // It is shared with the request-difference module so token statistics are
 // implemented only once.
-func BuildReport(threshold float64, baseline string, targets []TargetRef, prompts []model.Prompt, b *Accumulator) *Report {
+func BuildReport(threshold float64, baseline string, targets []TargetRef, prompts []model.Prompt, b *Accumulator, checkLocal bool) *Report {
 	rep := &Report{
 		Threshold:      threshold,
+		LocalCheck:     checkLocal,
 		BaselineMethod: baseline,
 		Targets:        make([]TargetAgg, len(targets)),
 		Prompts:        make([]PromptRow, 0, len(prompts)),
@@ -478,7 +484,7 @@ func BuildReport(threshold float64, baseline string, targets []TargetRef, prompt
 				Cost: acc.cost,
 			}
 			// Only successful requests provide a local-vs-upstream comparison.
-			if acc.success > 0 {
+			if acc.success > 0 && checkLocal {
 				cell.LocalTokens = acc.local
 				cell.LocalSource = acc.localSource
 				cell.LocalBaseline = acc.localBaseline
@@ -502,7 +508,7 @@ func BuildReport(threshold float64, baseline string, targets []TargetRef, prompt
 				if cell.MinInput > 0 {
 					cell.SpreadPct = (cell.MaxInput - cell.MinInput) / cell.MinInput * 100
 				}
-				comparable := localComparable(t.Model, acc.localSource, t.TokenFamily)
+				comparable := checkLocal && localComparable(t.Model, acc.localSource, t.TokenFamily)
 				if comparable && cell.LocalTokens > 0 {
 					cell.Overhead = cell.AvgInput - float64(cell.LocalTokens)
 					cell.OverheadPct = cell.Overhead / float64(cell.LocalTokens) * 100

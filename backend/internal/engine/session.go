@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -390,11 +391,8 @@ func (s *Session) Exec(ctx context.Context, req ExecRequest) (model.Item, bool) 
 	if timeout <= 0 {
 		timeout = 120 * time.Second
 	}
-	strategy := req.TokenizerStrategy
-	if strategy == "" {
-		strategy = tokens.StrategyAuto
-	}
-	maxAttempts := req.Retry.MaxRetries + 1
+	strategy := tokens.NormalizeStrategy(string(req.TokenizerStrategy))
+	maxAttempts := retryAttempts(req.Retry)
 	backoff := req.Retry.BackoffMs
 	if backoff <= 0 {
 		backoff = 500
@@ -750,6 +748,10 @@ func (s *Session) costFor(modelName string, it model.Item) float64 {
 	}
 	cost := prompt/1e6*price.InputPerM + cached/1e6*price.CacheReadPerM +
 		write/1e6*price.CacheWritePerM + float64(it.CompletionTokens)/1e6*price.OutputPerM
+	// 防御异常价格/Token 数导致 +Inf，避免摘要无法序列化。
+	if math.IsNaN(cost) || math.IsInf(cost, 0) {
+		return 0
+	}
 	return cost
 }
 
@@ -851,6 +853,21 @@ func dedupeStrings(in []string) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+// maxRetryAttempts 是单次请求允许的最大重试次数，避免超限配置造成长期空转，
+// 也防止 MaxRetries+1 在极端值下溢出。
+const maxRetryAttempts = 10
+
+func retryAttempts(p RetryPolicy) int {
+	n := p.MaxRetries
+	if n < 0 {
+		n = 0
+	}
+	if n > maxRetryAttempts {
+		n = maxRetryAttempts
+	}
+	return n + 1
 }
 
 func shouldRetry(out *protocol.Outcome, err error, p RetryPolicy, ctx context.Context) bool {

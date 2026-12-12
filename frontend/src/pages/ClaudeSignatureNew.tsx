@@ -10,7 +10,7 @@ import {
 import { api } from '../api'
 import { PageHeader, SummaryLine } from '../components/common'
 import { SignatureDetails } from '../components/SignatureDetails'
-import { ModelMultiSelect, TargetSelect, useTargets } from '../components/TargetModel'
+import { ModelMultiSelect, TargetSelect, autoTargetLabel, useTargets } from '../components/TargetModel'
 import type { ClaudeSignatureParseResponse } from '../types'
 
 interface Row {
@@ -205,7 +205,7 @@ export default function ClaudeSignatureNew() {
                       placeholder={`目标 ${i + 1}`}
                       onChange={v => {
                         const t = targets.find(x => x.id === v)
-                        setRow(i, { targetId: v, models: [], label: row.label || t?.name || '' })
+                        setRow(i, { targetId: v, models: [], label: autoTargetLabel(row, t, targets) })
                       }}
                     />
                   </Col>

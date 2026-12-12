@@ -1,6 +1,6 @@
 import ScrollTable from '../components/ScrollTable'
 import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS } from '../pagination'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button, Popconfirm, Select, Space, Tag, message } from 'antd'
@@ -32,6 +32,13 @@ export default function History() {
     onSuccess: () => { message.success('已删除'); qc.invalidateQueries({ queryKey: ['runs'] }) },
     onError: (e: any) => message.error(e?.message || '删除失败'),
   })
+
+  // 删除或筛选导致当前页超出总页数时自动回退，避免停在空页。
+  useEffect(() => {
+    if (!data) return
+    const maxPage = Math.max(1, Math.ceil((data.total || 0) / pageSize))
+    if (page > maxPage) setPage(maxPage)
+  }, [data, page, pageSize])
 
   const columns = [
     { title: 'ID', dataIndex: 'id', width: 190, render: (v: string) => <span className="small-mono">{v}</span> },

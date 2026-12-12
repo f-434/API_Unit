@@ -325,7 +325,7 @@ func parseOpenAIJSON(data []byte, out *Outcome) (bool, error) {
 				}
 			}
 			if text != "" {
-				out.Text += text
+				out.appendText(text)
 				out.HasContent = true
 			}
 			if rawPresent(ch.Message.ToolCalls) {
@@ -333,7 +333,7 @@ func parseOpenAIJSON(data []byte, out *Outcome) (bool, error) {
 			}
 		}
 		if ch.Text != "" {
-			out.Text += ch.Text
+			out.appendText(ch.Text)
 			out.HasContent = true
 		}
 		if ch.FinishReason != nil && *ch.FinishReason != "" {
@@ -398,12 +398,12 @@ func parseOpenAIStream(r io.Reader, out *Outcome, start time.Time, cap *capture)
 				reasoning = ch.Delta.Reasoning
 			}
 			if text != "" {
-				out.Text += text
+				out.appendText(text)
 				out.HasContent = true
 				noteToken(out, start, len(text))
 			}
 			if reasoning != "" {
-				out.Reasoning += reasoning
+				out.appendReasoning(reasoning)
 				out.HasContent = true
 				noteToken(out, start, len(reasoning))
 			}
@@ -436,6 +436,7 @@ func noteToken(out *Outcome, start time.Time, byteLen int) {
 }
 
 func parseJSONPayload(p model.Protocol, data []byte, out *Outcome) (bool, error) {
+	defer out.finalizeText()
 	switch p {
 	case model.ProtocolClaude:
 		return parseClaudeJSON(data, out)
@@ -449,6 +450,7 @@ func parseJSONPayload(p model.Protocol, data []byte, out *Outcome) (bool, error)
 const maxStreamCapture = 1 << 20
 
 func parseStream(p model.Protocol, r io.Reader, out *Outcome, start time.Time) (bool, error) {
+	defer out.finalizeText()
 	cap := newCapture(maxStreamCapture)
 	var has bool
 	var err error

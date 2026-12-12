@@ -13,8 +13,9 @@ import type {
 } from '../types'
 import { EmptyPanel, JsonBlock, Kpi, NotesCollapse } from './common'
 
+// 同一上游+模型可能以不同 kind/size 出现多行，key 必须包含这些区分字段。
 function modelRowKey(m: ImageDetectionModelReport): string {
-  return `${m.targetId}:${m.model}`
+  return [m.targetId, m.model, m.kind, m.size, m.protocol].join(':')
 }
 
 const statusColor: Record<string, string> = { pass: 'green', fail: 'red', warn: 'gold', na: 'default' }
@@ -284,7 +285,7 @@ export default function ImageDetectionReportView({
         )}
         {models.length === 0 ? <EmptyPanel text="生图检测运行中，等待第一批模型数据…" /> : (
           <ScrollTable
-            rowKey={m => `${m.targetId}:${m.model}`}
+            rowKey={m => `${m.targetId}:${m.model}:${m.kind}:${m.size}`}
             size="small"
             dataSource={models}
             pagination={false}
@@ -327,9 +328,17 @@ export default function ImageDetectionReportView({
 
   const rows = (report.models || []) as ImageDetectionModelReport[]
   const selected = new Set(selectedKeys)
+  const seenModels = new Set<string>()
   const selectedModels = rows
     .filter(m => selected.has(modelRowKey(m)))
     .map(m => ({ targetId: m.targetId, model: m.model }))
+    // 重测接口按 targetId+model 收窄配置，同一模型只提交一次。
+    .filter(m => {
+      const key = `${m.targetId}:${m.model}`
+      if (seenModels.has(key)) return false
+      seenModels.add(key)
+      return true
+    })
 
   const retest = async () => {
     if (!selectedModels.length) return

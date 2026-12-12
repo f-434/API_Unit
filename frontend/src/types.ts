@@ -551,6 +551,8 @@ export interface AuditAnomaly {
 }
 export interface AuditReport {
   threshold: number
+  /** 是否计算了本地偏差；旧报告缺省视为已计算。 */
+  localCheck?: boolean
   baselineMethod: string
   totalRequests: number
   success: number

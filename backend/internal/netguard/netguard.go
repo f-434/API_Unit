@@ -5,6 +5,7 @@ package netguard
 import (
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -51,6 +52,52 @@ func CheckFetchURL(raw string) error {
 		}
 	}
 	return nil
+}
+
+// GuardRedirect 生成 http.Client.CheckRedirect：限制跳转次数，跨主机跳转
+// 默认拒绝（返回原始 3xx），并在每一跳重新执行地址校验。allowCrossHost 为
+// true 时允许跨主机跳转，但仍会逐跳校验。
+func GuardRedirect(check func(string) error, allowCrossHost bool) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return fmt.Errorf("重定向次数过多")
+		}
+		if len(via) > 0 {
+			prev := via[len(via)-1]
+			if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+				return fmt.Errorf("拒绝从 HTTPS 降级重定向")
+			}
+		}
+		if len(via) > 0 && !allowCrossHost && !SameHost(via[0].URL, req.URL) {
+			return http.ErrUseLastResponse
+		}
+		if check != nil {
+			return check(req.URL.String())
+		}
+		return nil
+	}
+}
+
+// SameHost 判断两个 URL 的主机是否一致，补齐协议默认端口后再比较。
+func SameHost(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return hostWithPort(a) == hostWithPort(b)
+}
+
+func hostWithPort(u *url.URL) string {
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
+		}
+	}
+	return net.JoinHostPort(host, port)
 }
 
 func parse(raw string) (*url.URL, error) {

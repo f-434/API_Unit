@@ -53,19 +53,7 @@ var (
 			ExpectContinueTimeout: time.Second,
 		},
 		// API Key 会随请求头发送，禁止跨主机重定向和 HTTPS 降级。
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 3 {
-				return fmt.Errorf("重定向次数过多")
-			}
-			origin := via[0]
-			if req.URL.Host != origin.URL.Host {
-				return fmt.Errorf("拒绝跨主机重定向: %s -> %s", origin.URL.Host, req.URL.Host)
-			}
-			if origin.URL.Scheme == "https" && req.URL.Scheme != "https" {
-				return fmt.Errorf("拒绝 HTTPS 降级重定向")
-			}
-			return nil
-		},
+		CheckRedirect: netguard.GuardRedirect(netguard.CheckURL, false),
 	}
 )
 
@@ -928,7 +916,10 @@ func normalizeModel(s string) string {
 	// 中转站常带厂商前缀（anthropic/claude-…、anthropic.claude-…）和渠道变体
 	// 后缀（:0、:free）；统一交给 modelfamily 处理，避免把变体后缀当成模型名。
 	s = modelfamily.VariantBase(s)
-	s = strings.TrimPrefix(s, "anthropic.")
+	// Bedrock 跨区域 ID 形如 us./eu./global.anthropic.claude-...，去掉区域前缀。
+	if i := strings.Index(s, "anthropic."); i >= 0 && i <= 8 {
+		s = s[i+len("anthropic."):]
+	}
 	s = strings.ReplaceAll(s, "_", "-")
 	return s
 }

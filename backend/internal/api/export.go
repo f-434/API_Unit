@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -71,6 +72,13 @@ type intelSceneExport struct {
 	SVG        string  `json:"svg,omitempty"`
 	FileName   string  `json:"fileName"`
 }
+
+// JSON/HTML 导出会一次性载入明细，分别限制正文与元数据（含智力场景 HTML）
+// 的总量；CSV 走流式导出，不受该限制。
+var (
+	maxExportBodyBytes int64 = 64 << 20
+	maxExportMetaBytes int64 = 128 << 20
+)
 
 var (
 	intelSVGRe        = regexp.MustCompile(`(?is)<svg\b.*?</svg>`)
@@ -271,13 +279,38 @@ func (s *Server) exportJSON(w http.ResponseWriter, r *http.Request, view *model.
 	// 智力测试报告包含每个场景的提示词、时间与可下载的 HTML/SVG，
 	// 不要求用户额外勾选“含明细”。
 	if view.Run.Kind == model.KindAuthenticity {
-		if items, err := s.store.ListItemsAll(view.Run.ID, 50000, false); err == nil {
+		// 智力场景只需要元数据，单独限制 meta 体积；详情正文不参与该导出。
+		n, err := s.store.ItemsMetaBytes(view.Run.ID)
+		if err != nil {
+			apiError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if n > maxExportMetaBytes {
+			apiError(w, http.StatusRequestEntityTooLarge, "智力场景数据过大，无法一次性导出")
+			return
+		}
+		// 使用轻量读取避免把请求/响应正文一并载入。
+		if items, err := s.store.ListItemsAll(view.Run.ID, 50000, true); err == nil {
 			if scenes := buildIntelScenes(items); len(scenes) > 0 {
 				payload["intelligence"] = scenes
 			}
 		}
 	}
 	if r.URL.Query().Get("items") == "1" {
+		bodyBytes, err := s.store.ItemsPayloadBytes(view.Run.ID)
+		if err != nil {
+			apiError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		metaBytes, err := s.store.ItemsMetaBytes(view.Run.ID)
+		if err != nil {
+			apiError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if bodyBytes > maxExportBodyBytes || metaBytes > maxExportMetaBytes {
+			apiError(w, http.StatusRequestEntityTooLarge, "明细正文过大，请使用 CSV 导出")
+			return
+		}
 		items, err := s.store.ListItemsAll(view.Run.ID, 50000, false)
 		if err != nil {
 			apiError(w, http.StatusInternalServerError, err.Error())
@@ -305,8 +338,9 @@ func (s *Server) exportCSV(w http.ResponseWriter, id string) {
 		s.exportCacheHitCSV(w, id, run)
 		return
 	}
-	items, err := s.store.ListItemsAll(id, 0, false)
-	if err != nil {
+	// 先确认可以读取明细再写响应头；流式阶段若数据库失败已无法改状态码，
+	// 只能记录日志并结束，避免一开始就返回 200 + 空 CSV。
+	if _, err := s.store.CountItems(id); err != nil {
 		apiError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -314,7 +348,6 @@ func (s *Server) exportCSV(w http.ResponseWriter, id string) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="apiunit-%s-items.csv"`, id))
 	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF}) // Excel 需要 UTF-8 BOM
 	cw := csv.NewWriter(w)
-	defer cw.Flush()
 	_ = cw.Write([]string{
 		"id", "index", "repetition", "model", "response_model", "target", "case", "category", "verdict", "checks", "ok", "status", "finish_reason",
 		"latency_ms", "ttft_ms", "tpot_ms", "prompt_tokens", "completion_tokens",
@@ -322,13 +355,13 @@ func (s *Server) exportCSV(w http.ResponseWriter, id string) {
 		"output_text", "request_json", "response_json",
 		"intel_subject", "intel_prompt", "intel_index", "intel_total", "intel_bytes", "intel_complete", "intel_error",
 	})
-	for _, it := range items {
+	err := s.store.StreamItemsAll(id, false, func(it model.Item) error {
 		checksJSON, _ := json.Marshal(it.Checks)
 		intelError := metaString(it.Meta, "intelError")
 		if intelError == "" && it.Category == "intelligence" && !it.OK {
 			intelError = it.ErrorMessage
 		}
-		_ = cw.Write([]string{
+		return cw.Write([]string{
 			strconv.FormatInt(it.ID, 10), strconv.Itoa(it.Index), strconv.Itoa(it.Repetition), it.Model, it.ResponseModelName(), it.TargetName, it.CaseName, it.Category, it.Verdict, string(checksJSON),
 			strconv.FormatBool(it.OK), strconv.Itoa(it.Status), it.FinishReason,
 			fmt.Sprintf("%.2f", it.LatencyMs), fmt.Sprintf("%.2f", it.TTFTMs), fmt.Sprintf("%.2f", it.TPOTMs),
@@ -340,6 +373,13 @@ func (s *Server) exportCSV(w http.ResponseWriter, id string) {
 			metaNumberString(it.Meta, "intelIndex"), metaNumberString(it.Meta, "intelTotal"),
 			metaNumberString(it.Meta, "intelBytes"), metaBoolString(it.Meta, "intelComplete"), intelError,
 		})
+	})
+	cw.Flush()
+	if err == nil {
+		err = cw.Error()
+	}
+	if err != nil {
+		log.Printf("export csv %s: %v", id, err)
 	}
 }
 
@@ -458,6 +498,20 @@ func (s *Server) exportHTML(w http.ResponseWriter, view *model.RunView) {
 		Started:  formatMs(view.Run.StartedAt),
 		Finished: formatMs(view.Run.FinishedAt),
 		Duration: durationText(view.Run.DurationMs),
+	}
+	bodyBytes, err := s.store.ItemsPayloadBytes(view.Run.ID)
+	if err != nil {
+		apiError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	metaBytes, err := s.store.ItemsMetaBytes(view.Run.ID)
+	if err != nil {
+		apiError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if bodyBytes > maxExportBodyBytes || metaBytes > maxExportMetaBytes {
+		apiError(w, http.StatusRequestEntityTooLarge, "明细正文或场景数据过大，无法一次性导出")
+		return
 	}
 	if items, err := s.store.ListItemsAll(view.Run.ID, 50000, false); err == nil {
 		data.Items = items

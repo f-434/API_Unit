@@ -11,7 +11,7 @@ import {
 } from '@ant-design/icons'
 import { api } from '../api'
 import { PageHeader, SummaryLine } from '../components/common'
-import { ModelMultiSelect, TargetSelect, useTargets } from '../components/TargetModel'
+import { ModelMultiSelect, TargetSelect, autoTargetLabel, useTargets } from '../components/TargetModel'
 
 interface Row {
   targetId: string
@@ -210,7 +210,7 @@ export default function ImageDetectionNew() {
                     placeholder={`目标 ${i + 1}`}
                     onChange={v => {
                       const t = targets.find(x => x.id === v)
-                      setRow(i, { targetId: v, models: [], label: row.label || t?.name || '' })
+                      setRow(i, { targetId: v, models: [], label: autoTargetLabel(row, t, targets) })
                     }}
                   />
                 </Col>
@@ -245,7 +245,7 @@ export default function ImageDetectionNew() {
                   <Select
                     value={row.protocol}
                     onChange={v => setRow(i, { protocol: v })}
-                    options={['auto', 'openai', 'claude', 'gemini'].map(p => ({ value: p, label: p === 'auto' ? '自动' : p }))}
+                    options={['auto', 'openai'].map(p => ({ value: p, label: p === 'auto' ? '自动' : p }))}
                     style={{ width: '100%' }}
                   />
                 </Col>

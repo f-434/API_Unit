@@ -173,9 +173,11 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 	if c.Load.Mode == "fixed" && int64(len(c.Models))*int64(c.Load.TotalRequests) > 200000 {
 		return nil, fmt.Errorf("总请求数（模型数×请求数）不能超过 200000")
 	}
-	if c.TokenizerStrategy == "" {
-		c.TokenizerStrategy = string(tokens.StrategyAuto)
+	strategy, ok := tokens.ParseStrategy(c.TokenizerStrategy)
+	if !ok {
+		return nil, fmt.Errorf("分词器策略无效: %s", c.TokenizerStrategy)
 	}
+	c.TokenizerStrategy = string(strategy)
 	return &c, nil
 }
 

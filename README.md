@@ -156,6 +156,7 @@ Base URL 支持带或不带 `/v1`、`/v1beta`、`/v1/chat/completions` 等后缀
 | `AUTH_PASSWORD` | 空 | 设置后启用登录密码；接口使用 HMAC 签名 Cookie |
 | `AUTH_PASSWORD_FILE` | 空 | 从文件读取登录密码（优先级低于 `AUTH_PASSWORD`），适合 Docker secret |
 | `COOKIE_SECURE` | `false` | 强制会话 Cookie 带 `Secure`；反代场景会自动识别 `X-Forwarded-Proto: https` |
+| `TRUST_PROXY_HEADERS` | `false` | 可信反向代理后开启；开启后按 `X-Real-IP` / `X-Forwarded-For` 识别来源 IP，直接暴露时不要开启 |
 | `ALLOW_INSECURE_UPSTREAM` | `false` | 允许向公网地址用明文 HTTP 发送 API Key；默认仅放行本机/内网 |
 | `APIUNIT_MASTER_KEY` | 空 | 32 字节主密钥（原始/hex/base64），用于把主密钥与数据目录分离 |
 | `APIUNIT_MASTER_KEY_FILE` | 空 | 主密钥文件路径，优先级低于 `APIUNIT_MASTER_KEY` |

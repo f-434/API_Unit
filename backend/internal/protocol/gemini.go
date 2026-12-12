@@ -273,9 +273,9 @@ func (r *geminiResponse) consume(out *Outcome, start time.Time, streaming bool) 
 		for _, p := range c.Content.Parts {
 			if p.Text != "" {
 				if p.Thought {
-					out.Reasoning += p.Text
+					out.appendReasoning(p.Text)
 				} else {
-					out.Text += p.Text
+					out.appendText(p.Text)
 				}
 				out.HasContent = true
 				if streaming {

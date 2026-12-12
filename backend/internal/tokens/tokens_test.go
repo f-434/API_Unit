@@ -135,3 +135,23 @@ func TestEnsureGeminiOffline(t *testing.T) {
 		t.Fatal("expected offline error")
 	}
 }
+
+// TestParseStrategy 验证分词器策略大小写归一化与未知值拒绝。
+func TestParseStrategy(t *testing.T) {
+	cases := map[string]Strategy{
+		"": StrategyAuto, "AUTO": StrategyAuto, "TikToken": StrategyTiktoken,
+		"None": StrategyNone, "Gemini": StrategyGemini,
+	}
+	for raw, want := range cases {
+		got, ok := ParseStrategy(raw)
+		if !ok || got != want {
+			t.Errorf("ParseStrategy(%q) = %q,%v, want %q,true", raw, got, ok, want)
+		}
+	}
+	if _, ok := ParseStrategy("bogus"); ok {
+		t.Error("未知策略应返回 false")
+	}
+	if got := NormalizeStrategy("bogus"); got != StrategyAuto {
+		t.Errorf("NormalizeStrategy(bogus) = %q", got)
+	}
+}

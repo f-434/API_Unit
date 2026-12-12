@@ -45,7 +45,6 @@ func New(cfg *config.Config, st *store.Store, manager *engine.Manager, counter *
 func (s *Server) Router() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
-	r.Use(middleware.RealIP)
 	r.Use(s.logging)
 	r.Use(s.securityHeaders)
 
@@ -221,7 +220,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	if blocked, wait := s.login.blocked(ip); blocked {
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "尝试过于频繁，请稍后再试"})
@@ -260,12 +259,41 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// clientIP 取 RealIP 中间件写入的来源地址（已剥离端口）。
-func clientIP(r *http.Request) string {
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+// clientIP 返回真实来源 IP。只有显式开启 TRUST_PROXY_HEADERS 且直连方是
+// 可信代理（本机/内网）时才读取代理头，且只取代理追加的最后一跳，
+// 避免客户端伪造来源绕过登录限流。
+func (s *Server) clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	if s.cfg == nil || !s.cfg.TrustProxyHeaders || !trustedProxy(host) {
 		return host
 	}
-	return strings.TrimSpace(r.RemoteAddr)
+	// 优先使用 X-Forwarded-For 的最后一跳：它是直连的可信代理追加的地址，
+	// 客户端预置的伪造值会被挤到前面。仅在没有 XFF 时才看 X-Real-IP，
+	// 避免反代只处理 XFF、原样透传 X-Real-IP 时被伪造绕过。
+	if v := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); v != "" {
+		parts := strings.Split(v, ",")
+		// 只信任最后一跳；前面可能是客户端预置的伪造值，末项非法时不要回退信任它们。
+		if ip := net.ParseIP(strings.TrimSpace(parts[len(parts)-1])); ip != nil {
+			return ip.String()
+		}
+	}
+	if v := strings.TrimSpace(r.Header.Get("X-Real-IP")); v != "" {
+		if ip := net.ParseIP(v); ip != nil {
+			return ip.String()
+		}
+	}
+	return host
+}
+
+// trustedProxy 判断直连方是否为本机或内网地址。
+func trustedProxy(host string) bool {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback() || ip.IsPrivate()
+	}
+	return strings.EqualFold(host, "localhost")
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

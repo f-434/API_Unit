@@ -34,22 +34,8 @@ var responsesHTTP = &http.Client{
 		ResponseHeaderTimeout: 5 * time.Minute,
 		ExpectContinueTimeout: time.Second,
 	},
-	CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) == 0 {
-			return nil
-		}
-		if len(via) >= 3 {
-			return fmt.Errorf("重定向次数过多")
-		}
-		origin := via[0]
-		if req.URL.Host != origin.URL.Host {
-			return fmt.Errorf("拒绝跨主机重定向")
-		}
-		if origin.URL.Scheme == "https" && req.URL.Scheme != "https" {
-			return fmt.Errorf("拒绝 HTTPS 降级重定向")
-		}
-		return nil
-	},
+	// 跨主机重定向返回原始 3xx，HTTPS 降级直接拒绝。
+	CheckRedirect: netguard.GuardRedirect(netguard.CheckURL, false),
 }
 
 type responsesAttempt struct {

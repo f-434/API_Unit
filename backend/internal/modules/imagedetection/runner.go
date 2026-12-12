@@ -71,6 +71,20 @@ func newRunner(cfg *Config, settings Settings, runID, imageRoot string, sess *en
 		http: &http.Client{
 			Timeout:   timeout,
 			Transport: newImageTransport(settings),
+			// 同一个客户端既发生图请求（带凭据）又下载图片（无凭据）：
+			// 有凭据时禁止跨主机跳转，无凭据时允许跳转但逐跳复查链路本地地址。
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return fmt.Errorf("重定向次数过多")
+				}
+				if len(via) > 0 && (via[0].Header.Get("Authorization") != "" || via[0].Header.Get("api-key") != "") {
+					if !netguard.SameHost(via[0].URL, req.URL) {
+						return http.ErrUseLastResponse
+					}
+					return netguard.CheckURL(req.URL.String())
+				}
+				return netguard.CheckFetchURL(req.URL.String())
+			},
 		},
 		sess: sess,
 		pub:  pub,
@@ -277,7 +291,7 @@ func (r *runner) doGeneration(ctx context.Context, j job, phase, background stri
 	pr.RequestJSON = clip(string(reqBody), maxStoredRequest)
 	r.saveAux(token, phase, "request", reqBody)
 
-	endpoint := strings.TrimRight(j.target.BaseURL, "/") + "/v1/images/generations"
+	endpoint := imageRequestURL(j, "/v1/images/generations")
 	res, err := r.postJSON(ctx, endpoint, reqBody, j)
 	pr.StatusCode = res.Status
 	pr.RequestID = res.RequestID
@@ -348,7 +362,7 @@ func (r *runner) doEdit(ctx context.Context, j job, phase string, state *modelSt
 	pr.RequestJSON = clip(string(reqInfo), maxStoredRequest)
 	r.saveAux(token, phase, "request", reqInfo)
 
-	endpoint := strings.TrimRight(j.target.BaseURL, "/") + path
+	endpoint := imageRequestURL(j, path)
 	res, err := r.postMultipart(ctx, endpoint, j, state.sourceBytes, state.sourceFormat, state.sourceBackground)
 	pr.StatusCode = res.Status
 	pr.RequestID = res.RequestID
@@ -412,7 +426,7 @@ func (r *runner) doChat(ctx context.Context, j job, phase string) (pr PhaseRepor
 	pr.RequestJSON = clip(string(reqBody), maxStoredRequest)
 	r.saveAux(token, phase, "request", reqBody)
 
-	endpoint := strings.TrimRight(j.target.BaseURL, "/") + "/v1/chat/completions"
+	endpoint := imageRequestURL(j, "/v1/chat/completions")
 	res, err := r.postJSON(ctx, endpoint, reqBody, j)
 	pr.StatusCode = res.Status
 	pr.RequestID = res.RequestID
@@ -564,7 +578,12 @@ func (r *runner) postMultipart(ctx context.Context, endpoint string, j job, imag
 func (r *runner) setAuthHeaders(req *http.Request, j job) {
 	key := strings.TrimSpace(j.target.APIKey)
 	if key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
+		switch strings.ToLower(strings.TrimSpace(j.spec.AuthMode)) {
+		case "api-key":
+			req.Header.Set("api-key", key)
+		default:
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
 	}
 	req.Header.Set("User-Agent", "apiunit-image-detection/1.0")
 }
@@ -949,11 +968,51 @@ func (r *runner) recordItem(j job, pr PhaseReport) {
 }
 
 func modelEndpoint(j job) string {
-	base := strings.TrimRight(j.target.BaseURL, "/")
 	if j.model.Kind == ModelKindChat {
-		return base + "/v1/chat/completions"
+		return imageRequestURL(j, "/v1/chat/completions")
 	}
-	return base + "/v1/images/generations"
+	return imageRequestURL(j, "/v1/images/generations")
+}
+
+// imageRequestURL 按目标形态构造生图请求地址：经典 Azure 部署使用
+// /openai/deployments/{deployment}/...，其余 OpenAI 兼容网关保留 /v1 路径。
+func imageRequestURL(j job, leaf string) string {
+	base := strings.TrimRight(j.target.BaseURL, "/")
+	azureLeaf := strings.TrimPrefix(leaf, "/v1")
+	if strings.Contains(base, "/openai/deployments/") {
+		return withAPIVersion(base+azureLeaf, j.spec.APIVersion)
+	}
+	if isAzureHost(base) && strings.EqualFold(strings.TrimSpace(j.spec.AuthMode), "api-key") {
+		base = strings.TrimSuffix(base, "/openai")
+		deployment := url.PathEscape(j.model.Name)
+		return withAPIVersion(base+"/openai/deployments/"+deployment+azureLeaf, j.spec.APIVersion)
+	}
+	return withAPIVersion(base+leaf, j.spec.APIVersion)
+}
+
+func isAzureHost(base string) bool {
+	u, err := url.Parse(base)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return strings.HasSuffix(host, ".openai.azure.com") ||
+		strings.HasSuffix(host, ".services.ai.azure.com") ||
+		strings.HasSuffix(host, ".cognitiveservices.azure.com") ||
+		strings.HasSuffix(host, ".azure-api.net")
+}
+
+// withAPIVersion 为 Azure/兼容网关追加 api-version 查询参数。
+func withAPIVersion(endpoint, apiVersion string) string {
+	apiVersion = strings.TrimSpace(apiVersion)
+	if apiVersion == "" {
+		return endpoint
+	}
+	sep := "?"
+	if strings.Contains(endpoint, "?") {
+		sep = "&"
+	}
+	return endpoint + sep + "api-version=" + url.QueryEscape(apiVersion)
 }
 
 func backgroundOfPhase(phase string) string {
@@ -1060,7 +1119,10 @@ type livePublisher struct {
 	entries map[string]*LiveModel
 }
 
-func liveKey(j job) string { return j.target.ID + "\x00" + j.model.Name }
+func liveKey(j job) string {
+	// 同一上游+模型可能以不同 kind/size 运行多行，必须一起参与去重。
+	return j.target.ID + "\x00" + j.model.Name + "\x00" + j.model.Kind + "\x00" + j.model.Size
+}
 
 func newLivePublisher(sess *engine.Session, jobs []job) *livePublisher {
 	p := &livePublisher{

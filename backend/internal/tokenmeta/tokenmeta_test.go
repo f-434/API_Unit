@@ -352,6 +352,28 @@ func TestResolveForModelUsesCustomTaxonomyRoot(t *testing.T) {
 	if got, key, ok := ResolveForModelWithTaxonomy(p, "", "gpt-5.5", tax); !ok || got != 23 || key != "my-gpt" {
 		t.Fatalf("自定义 GPT 根节点应命中 23，实际 (%d,%q,%v)", got, key, ok)
 	}
+
+	// 根节点标识不含家族关键词，只能靠名称识别。
+	alias := model.Prompt{
+		Content:            content,
+		TokenOverrides:     map[string]int{"gai": 30},
+		TokenOverridesHash: model.HashText(content),
+	}
+	if got, key, ok := ResolveForModelWithTaxonomy(alias, "", "gemini-2.5-flash",
+		Taxonomy{{Key: "gai", Label: "Google AI"}}); !ok || got != 30 || key != "gai" {
+		t.Fatalf("名称含 Google 的自定义根节点应命中 30，实际 (%d,%q,%v)", got, key, ok)
+	}
+
+	// 同时包含 OpenAI 与 Google 的名称应优先识别为 OpenAI。
+	mixed := model.Prompt{
+		Content:            content,
+		TokenOverrides:     map[string]int{"relay": 22},
+		TokenOverridesHash: model.HashText(content),
+	}
+	if got, key, ok := ResolveForModelWithTaxonomy(mixed, "", "gpt-4o",
+		Taxonomy{{Key: "relay", Label: "OpenAI via Google Vertex"}}); !ok || got != 22 || key != "relay" {
+		t.Fatalf("混合名称应识别为 OpenAI 并命中 22，实际 (%d,%q,%v)", got, key, ok)
+	}
 }
 
 // TestResolveForModelPrefersCanonicalFamilyRoot 验证别名根节点并存时优先使用

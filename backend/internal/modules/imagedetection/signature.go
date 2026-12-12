@@ -233,7 +233,10 @@ func checkOnlineProvenance(ctx context.Context, settings Settings, raw []byte, f
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "apiunit-image-detection/1.0")
 
-	client := &http.Client{Timeout: 90 * time.Second}
+	client := &http.Client{
+		Timeout:       90 * time.Second,
+		CheckRedirect: netguard.GuardRedirect(netguard.CheckURL, false),
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return OnlineSignature{Status: OnlineError, Error: "在线验签请求失败: " + err.Error()}

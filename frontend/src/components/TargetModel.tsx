@@ -121,6 +121,13 @@ export function tokenizerForCaliber(tokenFamily?: string): string {
   return 'auto'
 }
 
+// 标签为空或仍是旧上游名称时视为自动填充，切换上游后跟随更新。
+export function autoTargetLabel(row: { targetId?: string; label?: string }, next: Target | undefined, targets: Target[]): string {
+  const prev = targets.find(x => x.id === row.targetId)
+  const auto = !row.label || (!!prev && row.label === prev.name)
+  return auto ? (next?.name || '') : (row.label || '')
+}
+
 function TargetRowItem({ row, index, targets, tokenizers, showTokenizer, autoFromTarget, multiModel, onChange, onRemove }: {
   row: TargetRow
   index: number
@@ -138,7 +145,7 @@ function TargetRowItem({ row, index, targets, tokenizers, showTokenizer, autoFro
     onChange({
       ...row,
       targetId,
-      label: row.label || (t ? `${t.name}` : ''),
+      label: autoTargetLabel(row, t, targets),
       model: changed ? '' : row.model,
       models: changed ? [] : (row.models || []),
       // 审计场景下协议与分词器由渠道配置自动映射，同时保留在表单值里供提交使用。

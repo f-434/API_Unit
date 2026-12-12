@@ -431,3 +431,57 @@ func TestPhaseDurationRecorded(t *testing.T) {
 		t.Fatalf("耗时未记录: %dms", pr.DurationMs)
 	}
 }
+
+// TestValidateProtocolCompatibility 验证历史 claude/gemini 配置可重测并归一为
+// openai，真正未知的协议仍被拒绝。
+func TestValidateProtocolCompatibility(t *testing.T) {
+	raw := json.RawMessage(`{"targets":[{"targetId":"t1","protocol":"gemini","models":[{"name":"img"}]}],"phases":["generation_transparent"]}`)
+	v, err := New(nil, t.TempDir()).Validate(raw)
+	if err != nil {
+		t.Fatalf("历史协议应兼容: %v", err)
+	}
+	if got := v.(*Config).Targets[0].Protocol; got != "openai" {
+		t.Fatalf("protocol = %q, want openai", got)
+	}
+	bad := json.RawMessage(`{"targets":[{"targetId":"t1","protocol":"foobar","models":[{"name":"img"}]}],"phases":["generation_transparent"]}`)
+	if _, err := New(nil, t.TempDir()).Validate(bad); err == nil {
+		t.Fatal("未知协议应被拒绝")
+	}
+}
+
+// TestEndpointAndAuthMode 验证 api-version 与 api-key 认证方式真正生效。
+func TestEndpointAndAuthMode(t *testing.T) {
+	j := job{
+		target: model.TargetSecret{Target: model.Target{BaseURL: "https://example.com"}},
+		spec:   TargetSpec{APIVersion: "2024-10-21"},
+		model:  ModelSpec{Kind: ModelKindImages},
+	}
+	if got, want := modelEndpoint(j), "https://example.com/v1/images/generations?api-version=2024-10-21"; got != want {
+		t.Fatalf("modelEndpoint = %q, want %q", got, want)
+	}
+	azure := job{
+		target: model.TargetSecret{Target: model.Target{BaseURL: "https://res.openai.azure.com/openai/deployments/dalle3"}},
+		spec:   TargetSpec{AuthMode: "api-key", APIVersion: "2024-02-01"},
+		model:  ModelSpec{Name: "dalle3", Kind: ModelKindImages},
+	}
+	if got, want := modelEndpoint(azure), "https://res.openai.azure.com/openai/deployments/dalle3/images/generations?api-version=2024-02-01"; got != want {
+		t.Fatalf("Azure 部署路径 = %q, want %q", got, want)
+	}
+	azureRoot := azure
+	azureRoot.target.BaseURL = "https://res.openai.azure.com"
+	if got, want := modelEndpoint(azureRoot), "https://res.openai.azure.com/openai/deployments/dalle3/images/generations?api-version=2024-02-01"; got != want {
+		t.Fatalf("Azure 资源根路径 = %q, want %q", got, want)
+	}
+	r := &runner{}
+	req := httptest.NewRequest(http.MethodPost, "https://example.com", nil)
+	r.setAuthHeaders(req, job{
+		target: model.TargetSecret{Target: model.Target{}, APIKey: "secret"},
+		spec:   TargetSpec{AuthMode: "api-key"},
+	})
+	if got := req.Header.Get("api-key"); got != "secret" {
+		t.Fatalf("api-key = %q", got)
+	}
+	if got := req.Header.Get("Authorization"); got != "" {
+		t.Fatalf("不应发送 Authorization: %q", got)
+	}
+}

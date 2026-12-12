@@ -19,6 +19,8 @@ services:
       ALLOW_INSECURE_UPSTREAM: ${ALLOW_INSECURE_UPSTREAM:-false}
       # 反代终止 TLS 后会话 Cookie 强制带 Secure。
       COOKIE_SECURE: "true"
+      # Caddy 在本服务前终止 TLS，允许读取其写入的真实来源 IP。
+      TRUST_PROXY_HEADERS: "true"
       TZ: ${TZ:-Asia/Shanghai}
       # 可选：把主密钥与数据目录分离（推荐）。
       # APIUNIT_MASTER_KEY_FILE: /run/secrets/apiunit_master_key

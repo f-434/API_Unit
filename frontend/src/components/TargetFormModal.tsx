@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Cascader, Checkbox, Form, Input, Modal, Select, Space, Tag, message } from 'antd'
 import { ThunderboltOutlined } from '@ant-design/icons'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -30,11 +30,15 @@ export default function TargetFormModal({
   const [form] = Form.useForm()
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<any>(null)
+  // 测试连接可能被后续输入或新请求超越；用序号丢弃过期响应。
+  const testSeq = useRef(0)
   const editing = !!target
 
   useEffect(() => {
     if (!open) return
+    testSeq.current++
     setTestResult(null)
+    setTesting(false)
     form.resetFields()
     if (target) {
       form.setFieldsValue({
@@ -76,6 +80,7 @@ export default function TargetFormModal({
 
   const testConnection = async () => {
     const v = form.getFieldsValue()
+    const seq = ++testSeq.current
     setTesting(true)
     setTestResult(null)
     try {
@@ -87,13 +92,15 @@ export default function TargetFormModal({
         // 编辑时未重新输入 Key，由后端沿用已保存的 Key。
         targetId: target?.id,
       })
+      if (seq !== testSeq.current) return
       setTestResult(res)
       if (res.ok) message.success(`连接成功，发现 ${res.models?.length || 0} 个模型`)
       else message.error(res.error || '连接失败')
     } catch (e: any) {
+      if (seq !== testSeq.current) return
       setTestResult({ ok: false, error: e?.message })
     } finally {
-      setTesting(false)
+      if (seq === testSeq.current) setTesting(false)
     }
   }
 
@@ -108,7 +115,11 @@ export default function TargetFormModal({
       centered
       destroyOnClose
     >
-      <Form form={form} layout="vertical" onFinish={v => save.mutate(v)} onValuesChange={() => setTestResult(null)}>
+      <Form form={form} layout="vertical" onFinish={v => save.mutate(v)} onValuesChange={() => {
+        testSeq.current++
+        setTestResult(null)
+        setTesting(false)
+      }}>
         <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入名称' }]}>
           <Input placeholder="例如：生产 New API" />
         </Form.Item>

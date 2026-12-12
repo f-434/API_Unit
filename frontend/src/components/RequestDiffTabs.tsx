@@ -1,6 +1,6 @@
 import ScrollTable from './ScrollTable'
 import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS } from '../pagination'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   Alert, Button, Col, Input, Row, Select, Segmented, Space, Tag, Tooltip, Typography, message,
@@ -158,6 +158,15 @@ export function DiffPanel({ runId, polling = false }: { runId: string; polling?:
   const [mode, setMode] = useState<'wire' | 'canonical'>('wire')
   const [result, setResult] = useState<DiffResponse>()
   const [activePath, setActivePath] = useState<string>()
+  // 丢弃在参数变化后返回的旧对比响应，避免覆盖刚清空的结果。
+  const compareSeq = useRef(0)
+
+  // 左右快照或模式变化后旧结果立即失效，避免屏幕结果与导出参数不一致。
+  useEffect(() => {
+    compareSeq.current++
+    setResult(undefined)
+    setActivePath(undefined)
+  }, [leftId, rightId, mode])
 
   const { data: local } = useQuery({
     queryKey: ['diffSnapshots', runId],
@@ -199,12 +208,17 @@ export function DiffPanel({ runId, polling = false }: { runId: string; polling?:
   }
 
   const compare = useMutation({
-    mutationFn: () => api.diff(leftId!, rightId!, mode),
-    onSuccess: (r) => {
+    mutationFn: (v: { leftId: number; rightId: number; mode: 'wire' | 'canonical'; seq: number }) =>
+      api.diff(v.leftId, v.rightId, v.mode),
+    onSuccess: (r, v) => {
+      if (v.seq !== compareSeq.current) return
       setResult(r)
       if (r.warnings?.length) r.warnings.forEach(w => message.warning(w))
     },
-    onError: (e: any) => message.error(e?.message || '对比失败'),
+    onError: (e: any, v) => {
+      if (v.seq !== compareSeq.current) return
+      message.error(e?.message || '对比失败')
+    },
   })
 
   const left = result?.left
@@ -254,7 +268,7 @@ export function DiffPanel({ runId, polling = false }: { runId: string; polling?:
             <Segmented block value={mode} onChange={v => setMode(v as any)} options={[{ label: 'Wire', value: 'wire' }, { label: 'Canonical', value: 'canonical' }]} />
           </Col>
           <Col xs={12} lg={4}>
-            <Button type="primary" block icon={<DiffOutlined />} loading={compare.isPending} disabled={!leftId || !rightId || leftId === rightId} onClick={() => compare.mutate()}>
+            <Button type="primary" block icon={<DiffOutlined />} loading={compare.isPending} disabled={!leftId || !rightId || leftId === rightId} onClick={() => compare.mutate({ leftId: leftId!, rightId: rightId!, mode, seq: ++compareSeq.current })}>
               开始对比
             </Button>
           </Col>
@@ -323,8 +337,8 @@ export function DiffPanel({ runId, polling = false }: { runId: string; polling?:
             <div className="panel-title">
               差异明细（JSONPath）
               <Space style={{ marginLeft: 8 }}>
-                <Button size="small" icon={<DownloadOutlined />} onClick={() => download(api.exportDiffUrl(leftId!, rightId!, mode, 'html'))}>导出 HTML</Button>
-                <Button size="small" icon={<DownloadOutlined />} onClick={() => download(api.exportDiffUrl(leftId!, rightId!, mode, 'json'))}>导出 JSON</Button>
+                <Button size="small" icon={<DownloadOutlined />} disabled={!result} onClick={() => download(api.exportDiffUrl(leftId!, rightId!, mode, 'html'))}>导出 HTML</Button>
+                <Button size="small" icon={<DownloadOutlined />} disabled={!result} onClick={() => download(api.exportDiffUrl(leftId!, rightId!, mode, 'json'))}>导出 JSON</Button>
               </Space>
             </div>
             <ScrollTable
