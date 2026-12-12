@@ -852,8 +852,8 @@ func (s *Server) handleTokenizerCount(w http.ResponseWriter, r *http.Request) {
 		Messages []protocol.ChatMessage `json:"messages"`
 		Strategy string                 `json:"strategy"`
 		TargetID string                 `json:"targetId"`
-		// PromptID 可选：提示词库中的提示词。内容未改动且渠道标注了口径时，
-		// 直接返回手工维护的本地 Token 基准。
+		// PromptID 可选：提示词库中的提示词。内容未改动时优先返回手工维护的
+		// 本地 Token 基准；渠道未标注口径也会按模型名匹配。
 		PromptID string `json:"promptId"`
 	}
 	if err := decodeLenient(r, &req, 8<<20); err != nil {
@@ -895,8 +895,8 @@ func (s *Server) handleTokenizerCount(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-// manualTokenCount 在提示词内容未改动、且渠道标注了口径时返回手工基准。
-// 模型级基准优先，未维护时逐级回退到平台/家族。
+// manualTokenCount 在提示词内容未改动时返回手工基准。
+// 模型级基准优先，未维护时逐级回退到平台/家族；渠道未标注口径时按模型名匹配。
 func (s *Server) manualTokenCount(promptID, targetID, modelName string, msgs []protocol.ChatMessage, strategy tokens.Strategy) (tokens.Result, bool) {
 	if promptID == "" || targetID == "" || strategy == tokens.StrategyNone {
 		return tokens.Result{}, false
@@ -912,7 +912,12 @@ func (s *Server) manualTokenCount(promptID, targetID, modelName string, msgs []p
 	if err != nil {
 		return tokens.Result{}, false
 	}
-	n, key, ok := tokenmeta.ResolveForModel(*p, target.TokenFamily, modelName)
+	// 平台级口径不依赖口径树，只有家族级/未标注时才需要读取当前树。
+	var tax tokenmeta.Taxonomy
+	if tokenmeta.PathDepth(target.TokenFamily) < tokenmeta.PlatformDepth {
+		tax = tokenmeta.Load(s.store)
+	}
+	n, key, ok := tokenmeta.ResolveForModelWithTaxonomy(*p, target.TokenFamily, modelName, tax)
 	if !ok {
 		return tokens.Result{}, false
 	}

@@ -53,11 +53,27 @@ func TestFamily(t *testing.T) {
 	cases := map[string]string{
 		"gpt-4o": "openai", "openai/o3-mini": "openai", "gemini-2.5-pro": "gemini",
 		"claude-sonnet": "claude", "deepseek-chat": "other",
+		// 渠道变体后缀和命名空间前缀不应影响家族判断。
+		"gemini-2.5-pro:free": "gemini",
+		"openai/gpt-5.5:free": "openai",
+		"ft:gpt-4o":           "openai",
+		"anthropic.claude-3-5-sonnet-20240620-v1:0": "claude",
 	}
 	for model, want := range cases {
 		if got := family(model); got != want {
 			t.Errorf("family(%s)=%s, want %s", model, got, want)
 		}
+	}
+}
+
+func TestUsesCl100kVariants(t *testing.T) {
+	for _, model := range []string{"gpt-4", "gpt-4:free", "ft:gpt-4", "openai/gpt-4-0613"} {
+		if !usesCl100k(model) {
+			t.Errorf("usesCl100k(%s) = false, want true", model)
+		}
+	}
+	if usesCl100k("gpt-4o") {
+		t.Error("gpt-4o 应使用 o200k")
 	}
 }
 

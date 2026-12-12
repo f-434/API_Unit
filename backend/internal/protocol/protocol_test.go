@@ -14,6 +14,20 @@ import (
 	"apiunit/internal/model"
 )
 
+// TestIsOpenAIReasoningVariants 验证命名空间和渠道变体后缀不影响推理模型判断。
+func TestIsOpenAIReasoningVariants(t *testing.T) {
+	for _, name := range []string{"o3-mini", "openai/o3-mini", "gpt-5.5:free", "ft:gpt-5"} {
+		if !isOpenAIReasoning(name) {
+			t.Errorf("isOpenAIReasoning(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"gpt-4o", "gemini-2.5-pro:free", "claude-sonnet"} {
+		if isOpenAIReasoning(name) {
+			t.Errorf("isOpenAIReasoning(%q) = true, want false", name)
+		}
+	}
+}
+
 func TestNormalizeBaseURL(t *testing.T) {
 	cases := []struct {
 		in   string

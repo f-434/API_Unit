@@ -109,7 +109,7 @@ export default function AuditNew() {
         const content = drafts[p.id] ?? p.content
         if (!content.trim()) continue
         const strategy = t.tokenizer === 'online' ? 'auto' : (t.tokenizer || 'auto')
-        // 传入 promptId 后，内容未改动且渠道标注了口径时后端直接返回手工基准。
+        // 传入 promptId 后，内容未改动时后端优先返回手工基准（含模型级匹配）。
         jobs.push({ key: `${t.ti}:${t.model}:${p.id}`, targetId: t.targetId, model: t.model, strategy, content, promptId: p.id })
       }
     }

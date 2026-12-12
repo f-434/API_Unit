@@ -1,10 +1,20 @@
 package tokenaudit
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"apiunit/internal/engine"
 	"apiunit/internal/model"
+	"apiunit/internal/protocol"
+	"apiunit/internal/secret"
+	"apiunit/internal/store"
+	"apiunit/internal/tokens"
 )
 
 // TestManualBaselineDrivesOverhead 验证手工基准被当作可信本地值参与注入判定。
@@ -37,6 +47,75 @@ func TestManualBaselineDrivesOverhead(t *testing.T) {
 	}
 	if rep.Targets[0].TokenFamily != "gemini/vt" {
 		t.Fatalf("目标家族 = %q", rep.Targets[0].TokenFamily)
+	}
+}
+
+// TestRunUsesModelBaselineWithoutCaliber 验证渠道未标注口径时，审计仍然优先
+// 采用提示词库中按模型维护的本地基准，而不是直接回退本地分词器。
+func TestRunUsesModelBaselineWithoutCaliber(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":    "chatcmpl-1",
+			"model": "gpt-5.5",
+			"choices": []map[string]any{{
+				"index": 0, "message": map[string]any{"role": "assistant", "content": "ok"},
+				"finish_reason": "stop",
+			}},
+			"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11},
+		})
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	box, err := secret.LoadOrCreate(filepath.Join(dir, "secret.key"))
+	if err != nil {
+		t.Fatalf("secret: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "apiunit.db"), box)
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer st.Close()
+
+	target := &model.Target{ID: "t1", Name: "mock", BaseURL: server.URL, Protocol: model.ProtocolOpenAI}
+	if err := st.SaveTarget(target, "sk-test"); err != nil {
+		t.Fatalf("save target: %v", err)
+	}
+	content := "hi"
+	prompt := &model.Prompt{
+		ID: "p1", Name: "hi", Content: content,
+		TokenOverrides:     map[string]int{"gpt": 5, "gpt/az/gpt-5.5": 7},
+		TokenOverridesHash: model.HashText(content),
+	}
+	if err := st.SavePrompt(prompt); err != nil {
+		t.Fatalf("save prompt: %v", err)
+	}
+
+	cfg := &Config{
+		Targets:          []TargetSpec{{TargetID: "t1", Model: "gpt-5.5", Protocol: "openai", Tokenizer: "tiktoken"}},
+		PromptIDs:        []string{"p1"},
+		Repetitions:      1,
+		MaxOutputTokens:  16,
+		Concurrency:      1,
+		TimeoutMs:        5000,
+		AnomalyThreshold: 10,
+		Baseline:         "min",
+	}
+	sess := engine.NewSession("r_test", model.KindTokenAudit, st, protocol.NewClient(), tokens.New(dir, true), nil)
+	if err := New(st).Run(context.Background(), sess, cfg); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	rep, ok := sess.GetExtra("auditReport").(*Report)
+	if !ok || len(rep.Prompts) != 1 || len(rep.Prompts[0].Cells) != 1 {
+		t.Fatalf("报告结构异常: %+v", rep)
+	}
+	cell := rep.Prompts[0].Cells[0]
+	if cell.LocalTokens != 7 || cell.LocalSource != "manual" || cell.LocalBaseline != "gpt/az/gpt-5.5" {
+		t.Fatalf("未标注口径时应采用模型级基准 7（gpt/az/gpt-5.5），实际 %+v", cell)
+	}
+	if cell.Overhead != 3 || cell.OverheadPct != float64(10-7)/7*100 {
+		t.Fatalf("偏差计算异常: %+v", cell)
 	}
 }
 

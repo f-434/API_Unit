@@ -134,6 +134,187 @@ func TestResolveForModelFallsBackUp(t *testing.T) {
 	}
 }
 
+// TestResolveForModelWithoutPlatform 验证渠道只标注家族或未标注口径时，
+// 仍先按模型名匹配模型级基准，再回退家族级。
+func TestResolveForModelWithoutPlatform(t *testing.T) {
+	content := "审计提示词"
+	p := model.Prompt{
+		Content: content,
+		TokenOverrides: map[string]int{
+			"gemini":                   30,
+			"gemini/as/gemini-2.5-pro": 40,
+			"gemini/vt/gemini-2.5-pro": 40,
+			"gpt/az/gpt-5.5":           100,
+		},
+		TokenOverridesHash: model.HashText(content),
+	}
+	cases := []struct {
+		caliber string
+		model   string
+		want    int
+		key     string
+		ok      bool
+	}{
+		{"gemini", "gemini-2.5-pro", 40, "gemini/as/gemini-2.5-pro", true},
+		{"", "gemini-2.5-pro", 40, "gemini/as/gemini-2.5-pro", true},
+		// 渠道变体后缀按基础模型名匹配已有基准。
+		{"", "gpt-5.5:free", 100, "gpt/az/gpt-5.5", true},
+		{"gemini", "gemini-2.5-pro:free", 40, "gemini/as/gemini-2.5-pro", true},
+		{"gemini", "gemini-2.5-flash", 30, "gemini", true},
+		{"", "gemini-2.5-flash", 30, "gemini", true},
+		{"", "relay-alias", 0, "", false},
+	}
+	for _, c := range cases {
+		got, key, ok := ResolveForModel(p, c.caliber, c.model)
+		if got != c.want || key != c.key || ok != c.ok {
+			t.Fatalf("ResolveForModel(%q,%q) = (%d,%q,%v), want (%d,%q,%v)",
+				c.caliber, c.model, got, key, ok, c.want, c.key, c.ok)
+		}
+	}
+}
+
+// TestResolveForModelFamilyCaliberUsesAliasRoots 验证口径树根节点改名后，
+// 仍保留旧家族口径的渠道可以使用同一家族的别名根节点基准。
+func TestResolveForModelFamilyCaliberUsesAliasRoots(t *testing.T) {
+	content := "审计提示词"
+	p := model.Prompt{
+		Content: content,
+		TokenOverrides: map[string]int{
+			"google":                   30,
+			"google/as/gemini-2.5-pro": 40,
+		},
+		TokenOverridesHash: model.HashText(content),
+	}
+	if got, key, ok := ResolveForModel(p, "gemini", "gemini-2.5-pro"); !ok || got != 40 || key != "google/as/gemini-2.5-pro" {
+		t.Fatalf("旧 gemini 口径应命中别名根下的模型基准 40，实际 (%d,%q,%v)", got, key, ok)
+	}
+	if got, key, ok := ResolveForModel(p, "gemini", "gemini-2.5-flash"); !ok || got != 30 || key != "google" {
+		t.Fatalf("旧 gemini 口径应回退到别名家族基准 30，实际 (%d,%q,%v)", got, key, ok)
+	}
+}
+
+// TestResolveForModelPlatformStaysInCaliber 验证平台级口径只在该平台内回退，
+// 不会混用其他平台的模型基准。
+func TestResolveForModelPlatformStaysInCaliber(t *testing.T) {
+	content := "审计提示词"
+	p := model.Prompt{
+		Content: content,
+		TokenOverrides: map[string]int{
+			"gemini":                   30,
+			"gemini/vt":                34,
+			"gemini/as/gemini-2.5-pro": 40,
+			"gemini/vt/gemini-2.5-pro": 41,
+		},
+		TokenOverridesHash: model.HashText(content),
+	}
+	cases := []struct {
+		caliber string
+		model   string
+		want    int
+		key     string
+	}{
+		{"gemini/vt", "gemini-2.5-pro", 41, "gemini/vt/gemini-2.5-pro"},
+		{"gemini/as", "gemini-2.5-pro", 40, "gemini/as/gemini-2.5-pro"},
+		{"gemini/vt", "gemini-2.5-flash", 34, "gemini/vt"},
+		{"gemini/as", "gemini-2.5-flash", 30, "gemini"},
+	}
+	for _, c := range cases {
+		got, key, ok := ResolveForModel(p, c.caliber, c.model)
+		if !ok || got != c.want || key != c.key {
+			t.Fatalf("ResolveForModel(%q,%q) = (%d,%q,%v), want (%d,%q)",
+				c.caliber, c.model, got, key, ok, c.want, c.key)
+		}
+	}
+}
+
+// TestResolveForModelAmbiguousModelValue 验证同一模型跨平台取值不一致时不猜测，
+// 回退到家族级基准。
+func TestResolveForModelAmbiguousModelValue(t *testing.T) {
+	content := "审计提示词"
+	p := model.Prompt{
+		Content: content,
+		TokenOverrides: map[string]int{
+			"gemini":                   30,
+			"gemini/as/gemini-2.5-pro": 40,
+			"gemini/vt/gemini-2.5-pro": 41,
+		},
+		TokenOverridesHash: model.HashText(content),
+	}
+	for _, caliber := range []string{"", "gemini"} {
+		got, key, ok := ResolveForModel(p, caliber, "gemini-2.5-pro")
+		if !ok || got != 30 || key != "gemini" {
+			t.Fatalf("ResolveForModel(%q) = (%d,%q,%v), want (30,gemini,true)", caliber, got, key, ok)
+		}
+	}
+}
+
+// TestResolveForModelFamilyAlias 验证未标注口径时能识别常见家族别名根节点。
+func TestResolveForModelFamilyAlias(t *testing.T) {
+	content := "审计提示词"
+	p := model.Prompt{
+		Content:            content,
+		TokenOverrides:     map[string]int{"google": 31, "openai": 22, "anthropic": 13},
+		TokenOverridesHash: model.HashText(content),
+	}
+	cases := map[string]struct {
+		want int
+		key  string
+	}{
+		"gemini-2.5-pro":      {31, "google"},
+		"gemini-2.5-pro:free": {31, "google"},
+		"gpt-5.5":             {22, "openai"},
+		"claude-sonnet-5-5":   {13, "anthropic"},
+		"anthropic.claude-3-5-sonnet-20240620-v1:0": {13, "anthropic"},
+	}
+	for modelName, c := range cases {
+		got, key, ok := ResolveForModel(p, "", modelName)
+		if !ok || got != c.want || key != c.key {
+			t.Fatalf("ResolveForModel(%q) = (%d,%q,%v), want (%d,%q,true)", modelName, got, key, ok, c.want, c.key)
+		}
+	}
+}
+
+// TestResolveForModelUsesCustomTaxonomyRoot 验证口径树根节点改名后，
+// 未标注口径的目标仍能按模型名找到对应的家族级基准。
+func TestResolveForModelUsesCustomTaxonomyRoot(t *testing.T) {
+	content := "审计提示词"
+	p := model.Prompt{
+		Content:            content,
+		TokenOverrides:     map[string]int{"my-gemini": 44, "my-gpt": 23},
+		TokenOverridesHash: model.HashText(content),
+	}
+	tax := Taxonomy{
+		{Key: "my-gemini", Label: "Gemini"},
+		{Key: "my-gpt", Label: "GPT"},
+	}
+	if got, key, ok := ResolveForModelWithTaxonomy(p, "", "gemini-2.5-pro", tax); !ok || got != 44 || key != "my-gemini" {
+		t.Fatalf("自定义 Gemini 根节点应命中 44，实际 (%d,%q,%v)", got, key, ok)
+	}
+	if got, key, ok := ResolveForModelWithTaxonomy(p, "", "gpt-5.5", tax); !ok || got != 23 || key != "my-gpt" {
+		t.Fatalf("自定义 GPT 根节点应命中 23，实际 (%d,%q,%v)", got, key, ok)
+	}
+}
+
+// TestResolveForModelPrefersCanonicalFamilyRoot 验证别名根节点并存时优先使用
+// 内置口径树的常见根节点，而不是按字母序随机选中。
+func TestResolveForModelPrefersCanonicalFamilyRoot(t *testing.T) {
+	content := "审计提示词"
+	p := model.Prompt{
+		Content: content,
+		TokenOverrides: map[string]int{
+			"gemini": 30, "google": 32,
+			"gpt": 22, "az": 26,
+		},
+		TokenOverridesHash: model.HashText(content),
+	}
+	if got, key, ok := ResolveForModel(p, "", "gemini-2.5-flash"); !ok || got != 30 || key != "gemini" {
+		t.Fatalf("Gemini 别名冲突应优先 gemini，实际 (%d,%q,%v)", got, key, ok)
+	}
+	if got, key, ok := ResolveForModel(p, "", "gpt-5.5"); !ok || got != 22 || key != "gpt" {
+		t.Fatalf("OpenAI 别名冲突应优先 gpt，实际 (%d,%q,%v)", got, key, ok)
+	}
+}
+
 func TestAcceptsPathModelLevel(t *testing.T) {
 	tax := DefaultTaxonomy()
 	if !tax.AcceptsPath("gemini/vt") {

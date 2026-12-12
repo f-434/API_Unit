@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"apiunit/internal/modelfamily"
 )
 
 type Protocol string
@@ -73,7 +75,8 @@ type Target struct {
 	ModelsPath string   `json:"modelsPath,omitempty"`
 	Protocol   Protocol `json:"protocol"`
 	// TokenFamily 是渠道所属的 Token 口径路径，例如 gemini/vt。
-	// 审计时用它匹配提示词库中维护的本地 Token 基准；为空则回退本地分词器。
+	// 审计时用它匹配提示词库中维护的本地 Token 基准；为空时仍按模型名匹配
+	// 模型级/家族级基准，都没有维护才回退本地分词器。
 	TokenFamily  string `json:"tokenFamily,omitempty"`
 	HasKey       bool   `json:"hasKey"`
 	KeyMasked    string `json:"keyMasked"`
@@ -563,11 +566,8 @@ func ValidProtocol(p Protocol) bool {
 	return false
 }
 
-func InferProtocol(model string) Protocol {
-	m := strings.ToLower(model)
-	if i := strings.IndexAny(m, "/:"); i >= 0 {
-		m = m[i+1:]
-	}
+func InferProtocol(modelName string) Protocol {
+	m := modelfamily.Base(modelName)
 	switch {
 	case strings.Contains(m, "claude"):
 		return ProtocolClaude
