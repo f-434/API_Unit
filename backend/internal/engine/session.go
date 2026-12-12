@@ -58,6 +58,8 @@ type ExecRequest struct {
 	// LocalTokensOverride 是提示词库中按口径手工维护的本地 Token 基准。
 	// 大于 0 时优先于分词器估算；来源标记为 manual。
 	LocalTokensOverride int
+	// LocalTokensBaseline 是命中的基准路径，用于报告回显与回填预填。
+	LocalTokensBaseline string
 
 	CaseID     string
 	CaseName   string
@@ -666,6 +668,9 @@ func (s *Session) Exec(ctx context.Context, req ExecRequest) (model.Item, bool) 
 	it.Meta["localPromptTokens"] = localTokens
 	if localSource != "" {
 		it.Meta["localSource"] = localSource
+	}
+	if localSource == "manual" && req.LocalTokensBaseline != "" {
+		it.Meta["localBaseline"] = req.LocalTokensBaseline
 	}
 	if out != nil {
 		it.Meta["endpoint"] = out.Endpoint

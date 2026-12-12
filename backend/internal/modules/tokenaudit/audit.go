@@ -132,17 +132,24 @@ type cellKey struct {
 	Prompt string
 }
 
+// resolvedBaseline 是一个“目标 × 提示词”命中的本地 Token 基准。
+type resolvedBaseline struct {
+	tokens int
+	path   string
+}
+
 type cellAcc struct {
-	inputs      []float64
-	local       int
-	localSource string
-	count       int
-	success     int
-	errors      int
-	missing     int
-	cost        float64
-	latSum      float64
-	latN        int
+	inputs        []float64
+	local         int
+	localSource   string
+	localBaseline string
+	count         int
+	success       int
+	errors        int
+	missing       int
+	cost          float64
+	latSum        float64
+	latN          int
 }
 
 type Accumulator struct {
@@ -198,6 +205,9 @@ func (b *Accumulator) Add(ti int, promptID string, it model.Item) {
 		} else {
 			c.localSource = it.TokenSource
 		}
+		if path, ok := it.Meta["localBaseline"].(string); ok {
+			c.localBaseline = path
+		}
 	}
 	c.cost += it.Cost
 	if it.LatencyMs > 0 {
@@ -217,15 +227,31 @@ func (m *Module) Run(ctx context.Context, sess *engine.Session, cfgAny any) erro
 	}
 	resolved := make([]protocol.TargetInfo, len(cfg.Targets))
 	// 末级口径 = 渠道的家族/平台 + 本次请求模型，例如 gemini/vt/gemini-2.5-pro。
-	// 基准匹配从末级开始逐级回退，未维护时交给本地分词器。
+	// 基准匹配从模型级开始逐级回退；渠道未标注口径时也会按模型名匹配，
+	// 都没有维护时交给本地分词器。
 	calibers := make([]string, len(cfg.Targets))
+	families := make([]string, len(cfg.Targets))
 	for i, t := range cfg.Targets {
 		info, err := modcommon.ResolveTarget(m.store, t.TargetID)
 		if err != nil {
 			return fmt.Errorf("%s: %w", t.Label, err)
 		}
 		resolved[i] = info
+		families[i] = info.TokenFamily
 		calibers[i] = tokenmeta.JoinModel(info.TokenFamily, t.Model)
+	}
+	// 基准只与“目标 × 提示词”有关，提前解析一次，避免每个重复请求都扫描。
+	tax := tokenmeta.Load(m.store)
+	baselines := make(map[cellKey]resolvedBaseline, len(cfg.Targets)*len(prompts))
+	for ti, t := range cfg.Targets {
+		if tokens.Strategy(t.Tokenizer) == tokens.StrategyNone {
+			continue
+		}
+		for _, p := range prompts {
+			if n, path, ok := tokenmeta.ResolveForModelWithTaxonomy(p, families[ti], t.Model, tax); ok {
+				baselines[cellKey{Target: ti, Prompt: p.ID}] = resolvedBaseline{tokens: n, path: path}
+			}
+		}
 	}
 	sess.SetPlanned(int64(len(cfg.Targets)) * int64(len(prompts)) * int64(cfg.Repetitions))
 	b := NewAccumulator()
@@ -247,14 +273,9 @@ func (m *Module) Run(ctx context.Context, sess *engine.Session, cfgAny any) erro
 				}
 				spec := cfg.Targets[j.ti]
 				msgs := []protocol.ChatMessage{{Role: "user", Content: j.p.Content}}
-				// 提示词库中按渠道口径维护了本地 Token 基准时优先使用，
-				// 未维护（或内容已变更导致基准失效）时回退分词器。
-				override := 0
-				if tokens.Strategy(spec.Tokenizer) != tokens.StrategyNone {
-					if n, _, ok := tokenmeta.ResolveOverride(j.p, calibers[j.ti]); ok {
-						override = n
-					}
-				}
+				// 预先解析的基准；未维护（或内容已变更导致基准失效）时为零值，
+				// Exec 会回退本地分词器。
+				base := baselines[cellKey{Target: j.ti, Prompt: j.p.ID}]
 				sess.SetCurrentModel(spec.Model)
 				sess.SetPhase(fmt.Sprintf("审计 %s · %s", spec.Label, j.p.Name))
 				it, ok := sess.Exec(ctx, engine.ExecRequest{
@@ -270,7 +291,8 @@ func (m *Module) Run(ctx context.Context, sess *engine.Session, cfgAny any) erro
 					Capture:             true,
 					TokenizerStrategy:   tokens.Strategy(spec.Tokenizer),
 					LocalPrompt:         true,
-					LocalTokensOverride: override,
+					LocalTokensOverride: base.tokens,
+					LocalTokensBaseline: base.path,
 					CaseID:              j.p.ID,
 					CaseName:            j.p.Name,
 					Repetition:          j.rep,
@@ -318,32 +340,33 @@ feed:
 }
 
 type Cell struct {
-	TargetIndex  int      `json:"targetIndex"`
-	TargetID     string   `json:"targetId"`
-	TargetLabel  string   `json:"targetLabel"`
-	Model        string   `json:"model"`
-	Protocol     string   `json:"protocol"`
-	TokenFamily  string   `json:"tokenFamily,omitempty"`
-	PromptID     string   `json:"promptId"`
-	PromptName   string   `json:"promptName"`
-	Count        int      `json:"count"`
-	Success      int      `json:"success"`
-	Errors       int      `json:"errors"`
-	MissingUsage int      `json:"missingUsage"`
-	MinInput     float64  `json:"minInput"`
-	MedianInput  float64  `json:"medianInput"`
-	MaxInput     float64  `json:"maxInput"`
-	AvgInput     float64  `json:"avgInput"`
-	LocalTokens  int      `json:"localTokens"`
-	LocalSource  string   `json:"localSource,omitempty"`
-	Overhead     float64  `json:"overhead"`
-	OverheadPct  float64  `json:"overheadPct"`
-	SpreadPct    float64  `json:"spreadPct"`
-	DeltaPct     float64  `json:"deltaPct"`
-	Status       string   `json:"status"`
-	Reasons      []string `json:"reasons,omitempty"`
-	Cost         float64  `json:"cost"`
-	AvgLatencyMs float64  `json:"avgLatencyMs"`
+	TargetIndex   int      `json:"targetIndex"`
+	TargetID      string   `json:"targetId"`
+	TargetLabel   string   `json:"targetLabel"`
+	Model         string   `json:"model"`
+	Protocol      string   `json:"protocol"`
+	TokenFamily   string   `json:"tokenFamily,omitempty"`
+	PromptID      string   `json:"promptId"`
+	PromptName    string   `json:"promptName"`
+	Count         int      `json:"count"`
+	Success       int      `json:"success"`
+	Errors        int      `json:"errors"`
+	MissingUsage  int      `json:"missingUsage"`
+	MinInput      float64  `json:"minInput"`
+	MedianInput   float64  `json:"medianInput"`
+	MaxInput      float64  `json:"maxInput"`
+	AvgInput      float64  `json:"avgInput"`
+	LocalTokens   int      `json:"localTokens"`
+	LocalSource   string   `json:"localSource,omitempty"`
+	LocalBaseline string   `json:"localBaseline,omitempty"`
+	Overhead      float64  `json:"overhead"`
+	OverheadPct   float64  `json:"overheadPct"`
+	SpreadPct     float64  `json:"spreadPct"`
+	DeltaPct      float64  `json:"deltaPct"`
+	Status        string   `json:"status"`
+	Reasons       []string `json:"reasons,omitempty"`
+	Cost          float64  `json:"cost"`
+	AvgLatencyMs  float64  `json:"avgLatencyMs"`
 }
 
 type PromptRow struct {
@@ -447,6 +470,7 @@ func BuildReport(threshold float64, baseline string, targets []TargetRef, prompt
 			if acc.success > 0 {
 				cell.LocalTokens = acc.local
 				cell.LocalSource = acc.localSource
+				cell.LocalBaseline = acc.localBaseline
 			}
 			if acc.latN > 0 {
 				cell.AvgLatencyMs = acc.latSum / float64(acc.latN)
@@ -543,7 +567,7 @@ func BuildReport(threshold float64, baseline string, targets []TargetRef, prompt
 
 	rep.Notes = []string{
 		"跨模型家族的 tokenizer 天然存在差异（例如 Gemini 与 GPT），Delta 只能横向参考。",
-		"判断“注入”应优先看本地偏差（OverheadPct）：提示词库按渠道口径维护了手工基准时优先采用，未维护时 OpenAI 使用 tiktoken、Gemini 使用 Gemma SentencePiece。",
+		"判断“注入”应优先看本地偏差（OverheadPct）：提示词库维护了模型级或家族级基准时优先采用，渠道未标注口径也会按模型名匹配；未维护时 OpenAI 使用 tiktoken、Gemini 使用 Gemma SentencePiece。",
 		"手工基准记录的内容摘要与当前提示词不一致时会自动失效，回退本地分词器，避免用旧数值误判。",
 		"若响应未返回 usage，则该行会标记为缺少 usage，Token 数由本地估算，结论仅供参考。",
 	}
@@ -623,35 +647,14 @@ func localComparable(modelName, source, tokenFamily string) bool {
 
 // caliberFamily 把口径根节点归一到标准家族，无法识别时返回空。
 func caliberFamily(path string) string {
-	root := strings.ToLower(strings.TrimSpace(strings.Split(path, "/")[0]))
-	switch root {
-	case "gemini", "google":
-		return "gemini"
-	case "gpt", "openai", "azure", "az":
-		return "openai"
-	case "claude", "anthropic":
-		return "claude"
-	default:
-		return ""
-	}
+	return tokenmeta.FamilyForRoot(strings.Split(path, "/")[0])
 }
 
 func modelFamily(name string) string {
-	m := strings.ToLower(name)
-	if i := strings.LastIndexAny(m, "/:"); i >= 0 {
-		m = m[i+1:]
+	if fam := tokenmeta.FamilyForModel(name); fam != "" {
+		return fam
 	}
-	switch {
-	case strings.Contains(m, "claude"):
-		return "claude"
-	case strings.Contains(m, "gemini") || strings.Contains(m, "learnlm"):
-		return "gemini"
-	case strings.HasPrefix(m, "gpt-") || strings.HasPrefix(m, "o1") || strings.HasPrefix(m, "o3") ||
-		strings.HasPrefix(m, "o4") || strings.HasPrefix(m, "chatgpt"):
-		return "openai"
-	default:
-		return "other"
-	}
+	return "other"
 }
 
 func baselineOf(values []float64, method string) float64 {

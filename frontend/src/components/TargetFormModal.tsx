@@ -135,7 +135,7 @@ export default function TargetFormModal({
             options={familyOptions(meta?.tokenFamilies)}
             allowClear
             changeOnSelect
-            placeholder="未标注（按本地分词器）"
+            placeholder="未标注（按模型名匹配基准）"
             expandTrigger="hover"
           />
         </Form.Item>

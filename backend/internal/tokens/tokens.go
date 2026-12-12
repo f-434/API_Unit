@@ -15,6 +15,7 @@ import (
 	"github.com/tiktoken-go/tokenizer"
 	"github.com/tiktoken-go/tokenizer/codec"
 
+	"apiunit/internal/modelfamily"
 	"apiunit/internal/netguard"
 	"apiunit/internal/protocol"
 )
@@ -76,9 +77,10 @@ func (c *Counter) codecFor(model string) tokenizer.Codec {
 }
 
 func usesCl100k(model string) bool {
-	m := strings.ToLower(strings.TrimPrefix(model, "ft:"))
-	if i := strings.LastIndexAny(m, "/:"); i >= 0 {
-		m = m[i+1:]
+	m := modelfamily.Base(model)
+	// 渠道变体后缀不属于模型名，判断编码版本时去掉。
+	if i := strings.Index(m, ":"); i > 0 {
+		m = m[:i]
 	}
 	return m == "gpt-4" || strings.HasPrefix(m, "gpt-4-") ||
 		strings.HasPrefix(m, "gpt-3.5") || strings.HasPrefix(m, "gpt-35")
@@ -313,21 +315,8 @@ func (c *Counter) heuristicChat(msgs []protocol.ChatMessage, detail string) Resu
 }
 
 func family(modelName string) string {
-	m := strings.ToLower(modelName)
-	if i := strings.LastIndexAny(m, "/:"); i >= 0 {
-		m = m[i+1:]
+	if fam := modelfamily.Of(modelName); fam != "" {
+		return fam
 	}
-	switch {
-	case strings.Contains(m, "claude"):
-		return "claude"
-	case strings.Contains(m, "gemini") || strings.Contains(m, "learnlm"):
-		return "gemini"
-	case strings.HasPrefix(m, "gpt-") || strings.HasPrefix(m, "chatgpt") ||
-		strings.HasPrefix(m, "o1") || strings.HasPrefix(m, "o3") || strings.HasPrefix(m, "o4") ||
-		strings.HasPrefix(m, "gpt-5") || strings.HasPrefix(m, "gpt-6") ||
-		strings.HasPrefix(m, "davinci") || strings.HasPrefix(m, "babbage"):
-		return "openai"
-	default:
-		return "other"
-	}
+	return "other"
 }

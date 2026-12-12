@@ -504,6 +504,7 @@ export interface AuditCell {
   avgInput: number
   localTokens: number
   localSource?: string
+  localBaseline?: string
   overhead: number
   overheadPct: number
   spreadPct: number

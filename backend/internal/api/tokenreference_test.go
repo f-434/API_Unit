@@ -131,6 +131,32 @@ func TestPromptTokenReferenceFlow(t *testing.T) {
 		t.Fatalf("应回退平台级基准 30，实际 %+v", res)
 	}
 
+	// 渠道未标注口径时仍按模型名匹配模型级基准，再回退家族级。
+	var unlabeled struct {
+		Item model.Target `json:"item"`
+	}
+	if code := doJSON(t, http.MethodPost, ts.URL+"/api/targets", map[string]any{
+		"name": "unlabeled", "baseUrl": "https://example.com", "protocol": "openai", "apiKey": "sk-test",
+	}, &unlabeled); code != http.StatusCreated {
+		t.Fatalf("create unlabeled target HTTP %d", code)
+	}
+	countUnlabeled := func(modelName string) tokens.Result {
+		var res tokens.Result
+		if code := doJSON(t, http.MethodPost, ts.URL+"/api/tokenizers/count", map[string]any{
+			"model": modelName, "strategy": "auto", "targetId": unlabeled.Item.ID,
+			"promptId": promptID, "messages": []map[string]string{{"role": "user", "content": "审计提示词"}},
+		}, &res); code != http.StatusOK {
+			t.Fatalf("count unlabeled HTTP %d", code)
+		}
+		return res
+	}
+	if res := countUnlabeled("gemini-2.5-pro"); res.Source != "manual" || res.Tokens != 40 {
+		t.Fatalf("未标注口径应命中模型级基准 40，实际 %+v", res)
+	}
+	if res := countUnlabeled("gemini-2.5-flash"); res.Source != "manual" || res.Tokens != 20 {
+		t.Fatalf("未标注口径应回退家族级基准 20，实际 %+v", res)
+	}
+
 	// 内容变更但基准数值不变：基准自动失效，回退分词器。
 	if code := doJSON(t, http.MethodPut, ts.URL+"/api/prompts/"+promptID, map[string]any{
 		"name": "审计提示词", "category": "custom", "content": "审计提示词 v2",

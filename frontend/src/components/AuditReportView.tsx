@@ -15,6 +15,8 @@ type BaselineTarget = {
   promptName: string
   tokens: number
   targetCaliber?: string
+  /** 本次实际命中的基准路径，优先用于回填预填。 */
+  targetBaseline?: string
   targetModel?: string
   protocol?: string
 }
@@ -80,7 +82,7 @@ export default function AuditReportView({ report, showCharts = true, hideSummary
               ? () => setBaseline({
                 promptId: row.promptId, promptName: row.promptName,
                 tokens: Math.round(cell.medianInput), targetCaliber: cell.tokenFamily,
-                targetModel: t.model, protocol: t.protocol,
+                targetBaseline: cell.localBaseline, targetModel: t.model, protocol: t.protocol,
               })
               : undefined}
           />
@@ -212,6 +214,7 @@ export default function AuditReportView({ report, showCharts = true, hideSummary
         promptName={baseline?.promptName || ''}
         tokens={baseline?.tokens || 0}
         targetCaliber={baseline?.targetCaliber}
+        targetBaseline={baseline?.targetBaseline}
         targetModel={baseline?.targetModel}
         protocol={baseline?.protocol}
         reportTargets={report.targets}

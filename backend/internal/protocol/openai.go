@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"apiunit/internal/model"
+	"apiunit/internal/modelfamily"
 )
 
 func buildOpenAIBody(req ChatRequest) ([]byte, error) {
@@ -218,10 +219,7 @@ func extForMime(mime string) string {
 }
 
 func isOpenAIReasoning(modelName string) bool {
-	m := strings.ToLower(modelName)
-	if i := strings.LastIndexAny(m, "/:"); i >= 0 {
-		m = m[i+1:]
-	}
+	m := modelfamily.Base(modelName)
 	for _, p := range []string{"o1", "o3", "o4", "gpt-5", "gpt-6"} {
 		if strings.HasPrefix(m, p) {
 			return true

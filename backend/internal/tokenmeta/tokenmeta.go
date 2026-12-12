@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"apiunit/internal/model"
+	"apiunit/internal/modelfamily"
 	"apiunit/internal/store"
 )
 
@@ -238,9 +239,192 @@ func JoinModel(familyPath, modelName string) string {
 	return family + "/" + key
 }
 
-// ResolveForModel 从模型级开始逐级向上匹配手工基准。
+// ResolveForModel 从模型级开始逐级向上匹配手工基准，使用内置家族根节点。
 func ResolveForModel(p model.Prompt, familyPath, modelName string) (tokens int, matched string, ok bool) {
-	return ResolveOverride(p, JoinModel(familyPath, modelName))
+	return ResolveForModelWithTaxonomy(p, familyPath, modelName, nil)
+}
+
+// ResolveForModelWithTaxonomy 在 ResolveForModel 的基础上接收当前口径树，
+// 兼容用户自定义的家族根节点。渠道口径具体到平台时按“模型 → 平台 → 家族”
+// 回退；口径只到家族或未标注时，先按模型名匹配模型级基准（同一模型跨平台
+// 取值一致才采用），再回退家族级。
+func ResolveForModelWithTaxonomy(p model.Prompt, familyPath, modelName string, tax Taxonomy) (tokens int, matched string, ok bool) {
+	caliber := strings.Trim(strings.TrimSpace(familyPath), "/")
+	// 平台级及以上口径已包含逐级父路径，沿用完整路径匹配。
+	if PathDepth(caliber) >= PlatformDepth {
+		return ResolveOverride(p, JoinModel(caliber, modelName))
+	}
+	if !OverridesActive(p) {
+		return 0, "", false
+	}
+	if key := ModelKey(modelName); key != "" {
+		var roots []string
+		if caliber != "" {
+			roots = familyCaliberRoots(caliber, modelName, tax)
+		}
+		if n, path, ok := modelLevelOverride(p, key, roots); ok {
+			return n, path, true
+		}
+	}
+	if n, path, ok := familyLevelOverride(p, caliber, modelName, tax); ok {
+		return n, path, true
+	}
+	return 0, "", false
+}
+
+// modelLevelOverride 查找模型级基准。roots 为空时允许跨平台匹配，但只有
+// 同一模型在所有平台的取值一致才采用，避免在口径缺失时误选其他平台数值。
+// 请求模型带渠道变体后缀（如 :free、Bedrock 的 :0）时，也匹配按基础模型名
+// 维护的基准。
+func modelLevelOverride(p model.Prompt, modelKey string, roots []string) (int, string, bool) {
+	value, path := 0, ""
+	base := modelKeyBase(modelKey)
+	for candidate, v := range p.TokenOverrides {
+		parts := strings.Split(candidate, "/")
+		if len(parts) != MaxDepth {
+			continue
+		}
+		leaf := parts[MaxDepth-1]
+		if leaf != modelKey && (base == modelKey || leaf != base) {
+			continue
+		}
+		if !rootAllowed(parts[0], roots) {
+			continue
+		}
+		if value == 0 {
+			value, path = v, candidate
+			continue
+		}
+		if v != value {
+			return 0, "", false
+		}
+		if candidate < path {
+			path = candidate
+		}
+	}
+	return value, path, value > 0
+}
+
+// modelKeyBase 去掉渠道变体后缀（:free、Bedrock 的 :0），用于匹配按基础
+// 模型名维护的基准。
+func modelKeyBase(key string) string {
+	if i := strings.LastIndex(key, ":"); i > 0 {
+		return key[:i]
+	}
+	return key
+}
+
+func rootAllowed(root string, roots []string) bool {
+	if len(roots) == 0 {
+		return true
+	}
+	for _, r := range roots {
+		if r == root {
+			return true
+		}
+	}
+	return false
+}
+
+// familyLevelOverride 在家族级回退：口径已到家族时取该家族可用根节点；
+// 口径缺失时按模型名推断家族，优先使用当前口径树里的根节点。
+func familyLevelOverride(p model.Prompt, root, modelName string, tax Taxonomy) (int, string, bool) {
+	var candidates []string
+	if root != "" {
+		candidates = familyCaliberRoots(root, modelName, tax)
+	} else {
+		candidates = familyRoots(modelName, tax)
+	}
+	for _, family := range candidates {
+		if v := p.TokenOverrides[family]; v > 0 {
+			return v, family, true
+		}
+	}
+	return 0, "", false
+}
+
+// familyCaliberRoots 返回家族级口径可用的根节点：口径本身、同一家族在
+// 口径树中的别名，以及按模型名推断的家族根节点。模型家族与口径明显不一致
+// 时只信任口径本身，避免误用其他家族的基准。
+func familyCaliberRoots(caliber, modelName string, tax Taxonomy) []string {
+	out := []string{caliber}
+	if fam := FamilyForRoot(caliber); fam != "" {
+		if modelFam := FamilyForModel(modelName); modelFam != "" && modelFam != fam {
+			return out
+		}
+	}
+	return uniqueStrings(append(out, familyRoots(modelName, tax)...))
+}
+
+func uniqueStrings(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := map[string]bool{}
+	for _, s := range in {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// familyRoots 返回模型可能对应的家族根节点。当前口径树里的根节点优先，
+// 再用内置别名兜底，避免别名并存或根节点改名后漏掉基准。
+func familyRoots(modelName string, tax Taxonomy) []string {
+	fam := FamilyForModel(modelName)
+	if fam == "" {
+		return nil
+	}
+	out := make([]string, 0, 4)
+	seen := map[string]bool{}
+	add := func(key string) {
+		if key != "" && !seen[key] {
+			seen[key] = true
+			out = append(out, key)
+		}
+	}
+	for _, node := range tax {
+		if FamilyForRoot(node.Key) == fam || FamilyForRoot(node.Label) == fam || FamilyForModel(node.Label) == fam {
+			add(node.Key)
+		}
+	}
+	for _, key := range defaultFamilyRoots(fam) {
+		add(key)
+	}
+	return out
+}
+
+// defaultFamilyRoots 是内置口径树常见的家族根节点写法。
+func defaultFamilyRoots(fam string) []string {
+	switch fam {
+	case "gemini":
+		return []string{"gemini", "google"}
+	case "openai":
+		return []string{"gpt", "openai", "azure", "az"}
+	case "claude":
+		return []string{"claude", "anthropic"}
+	default:
+		return nil
+	}
+}
+
+// FamilyForModel 按模型名推断家族，无法识别时返回空。
+func FamilyForModel(name string) string {
+	return modelfamily.Of(name)
+}
+
+// FamilyForRoot 把口径树的家族根节点归一到标准家族。
+func FamilyForRoot(key string) string {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "gemini", "google":
+		return "gemini"
+	case "gpt", "openai", "azure", "az":
+		return "openai"
+	case "claude", "anthropic":
+		return "claude"
+	default:
+		return ""
+	}
 }
 
 // AcceptsPath 判断路径能否作为提示词基准的键：

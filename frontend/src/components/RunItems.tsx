@@ -10,7 +10,7 @@ import { EyeOutlined, SearchOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import type { Item, ItemDetail } from '../types'
 import {
-  errorTypeLabel, fmtCost, fmtInt, fmtMs, fmtTime, tokenSourceLabel, truncate, verdictColor, verdictLabel,
+  errorTypeLabel, fmtCost, fmtInt, fmtMs, fmtTime, localTokenSourceLabel, tokenSourceLabel, truncate, verdictColor, verdictLabel,
 } from '../format'
 import { CopyButton, EmptyPanel, IntelDownloadButtons, JsonBlock, ResponseModelCell, VerdictTag } from './common'
 
@@ -60,7 +60,10 @@ export function ItemDrawer({ runId, itemId, open, onClose }: { runId: string; it
             <Descriptions.Item label="生成耗时">{fmtMs(it.generationMs)}</Descriptions.Item>
             <Descriptions.Item label="TPOT">{fmtMs(it.tpotMs)}</Descriptions.Item>
             <Descriptions.Item label="输入 Token">{fmtInt(it.promptTokens)} <Tag>{tokenSourceLabel(it.tokenSource)}</Tag></Descriptions.Item>
-            <Descriptions.Item label="本地分词器">{fmtInt(it.localPromptTokens)}</Descriptions.Item>
+            <Descriptions.Item label="本地 Token">
+              {fmtInt(it.localPromptTokens)}
+              {!!it.localPromptTokens && <Tag style={{ marginLeft: 6 }}>{localTokenSourceLabel(it.meta?.localSource)}</Tag>}
+            </Descriptions.Item>
             <Descriptions.Item label="输出 Token">{fmtInt(it.completionTokens)}</Descriptions.Item>
             <Descriptions.Item label="缓存 Token">{fmtInt(it.cachedTokens)} / 写 {fmtInt(it.cacheWriteTokens)}</Descriptions.Item>
             <Descriptions.Item label="推理 Token">{fmtInt(it.reasoningTokens)}</Descriptions.Item>

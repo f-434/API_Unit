@@ -223,6 +223,16 @@ export const tokenSourceLabel = (s?: string) => {
   }
 }
 
+// 本地 Token 的来源类型：手工基准线、本地分词器、在线计数或启发式估算。
+export const localTokenSourceLabel = (s?: string) => {
+  switch (s) {
+    case 'manual': return '基准线'
+    case 'openai-online': return '在线计数'
+    case 'heuristic': return '估算'
+    default: return '分词器'
+  }
+}
+
 export const protocolLabel = (p?: string) => {
   switch (p) {
     case 'openai': return 'OpenAI'

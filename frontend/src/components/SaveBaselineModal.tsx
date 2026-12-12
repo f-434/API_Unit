@@ -4,16 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api'
 import type { TokenFamilyNode } from '../types'
 import { fmtNum } from '../format'
-
-// 与后端 tokenmeta.ModelKey 保持一致：小写、去掉 models/ 前缀、非法字符折叠为短横线。
-function modelKey(raw: string): string {
-  return raw
-    .toLowerCase()
-    .replace(/^models\//, '')
-    .replace(/[^a-z0-9._:@-]+/g, '-')
-    .replace(/^[^a-z0-9]+/, '')
-    .replace(/-+$/, '')
-}
+import { familyOfRoot, familyRootsForModel, modelFamily, sanitizeModelKey as modelKey } from '../tokenmeta'
 
 // 目标未绑定口径时，按协议预选常见家族根节点；仍需用户确认路径。
 const PROTOCOL_FAMILY: Record<string, string> = {
@@ -56,13 +47,48 @@ function modelCandidates(
   return [...out].sort()
 }
 
-export default function SaveBaselineModal({ open, promptId, promptName, tokens, targetCaliber, targetModel, protocol, reportTargets, onClose }: {
+// 当前口径树里与模型家族一致的根节点；加上内置别名后与后端 familyRoots 对齐。
+function configuredFamilyRoots(modelName: string, families?: TokenFamilyNode[]): string[] {
+  const fam = modelFamily(modelName)
+  const roots = new Set<string>(familyRootsForModel(modelName))
+  if (fam) {
+    for (const node of families || []) {
+      if (familyOfRoot(node.key) === fam || familyOfRoot(node.label) === fam || modelFamily(node.label) === fam) {
+        roots.add(node.key)
+      }
+    }
+  }
+  return [...roots]
+}
+
+// 判断所选路径能否被后端 ResolveForModelWithTaxonomy 采用：
+// 口径本身或祖先（回退），平台口径下当前模型的模型级路径，家族口径下
+// 同家族的当前模型路径；未标注口径时只认当前模型的模型级/家族级路径。
+function pathMatchesCaliber(path: string, caliber: string, modelName: string, families?: TokenFamilyNode[]): boolean {
+  const pp = path.split('/').filter(Boolean)
+  if (!pp.length) return true
+  const roots = configuredFamilyRoots(modelName, families)
+  const leafOk = pp.length === 3 && pp[2] === modelKey(modelName)
+  if (!caliber) {
+    if (pp.length === 1) return roots.includes(pp[0])
+    return leafOk
+  }
+  const cp = caliber.split('/').filter(Boolean)
+  if (path === caliber || caliber.startsWith(path + '/')) return true
+  if (cp.length === 1) return leafOk && roots.includes(pp[0])
+  if (cp.length === 2) return path === `${caliber}/${modelKey(modelName)}`
+  return false
+}
+
+export default function SaveBaselineModal({ open, promptId, promptName, tokens, targetCaliber, targetBaseline, targetModel, protocol, reportTargets, onClose }: {
   open: boolean
   promptId: string
   promptName: string
   tokens: number
   /** 本目标审计时实际匹配的口径，用于提示所选路径是否会生效。 */
   targetCaliber?: string
+  /** 本次实际命中的基准路径，优先用于预填。 */
+  targetBaseline?: string
   /** 该列对应的模型；口径未到模型级时用它兜底填充。 */
   targetModel?: string
   protocol?: string
@@ -85,14 +111,19 @@ export default function SaveBaselineModal({ open, promptId, promptName, tokens, 
   // 打开时用当前单元格的末级口径填充；口径未到模型级时用该列目标的模型兜底。
   useEffect(() => {
     if (!open) return
-    const parts = (targetCaliber || '').split('/').filter(Boolean)
+    const parts = (targetBaseline || targetCaliber || '').split('/').filter(Boolean)
     setFamily(parts[0] || undefined)
     setPlatform(parts[1] || undefined)
-    setModel(parts[2] || modelKey(targetModel || ''))
+    // 已命中平台/家族级基准时保持原路径，避免自动补成模型级后与现有基准错位；
+    // 未命中基准时仍用目标模型预填，方便直接保存模型级基准。
+    setModel(parts[2] || (!targetBaseline && parts[1] ? modelKey(targetModel || '') : ''))
     setValue(tokens)
-  }, [open, promptId, targetCaliber, targetModel, tokens])
+  }, [open, promptId, targetCaliber, targetBaseline, targetModel, tokens])
 
-  const activeFamily = family || PROTOCOL_FAMILY[protocol || '']
+  // 优先按模型家族选择口径树里真实存在的根节点，再回退协议推断。
+  const inferredFamily = configuredFamilyRoots(targetModel || '', families)
+    .find(k => (families || []).some(n => n.key === k))
+  const activeFamily = family || inferredFamily || PROTOCOL_FAMILY[protocol || '']
   const familyOk = !!activeFamily && (families || []).some(n => n.key === activeFamily)
   const platforms = platformOptions(families, activeFamily)
   const platformOk = !!platform && platforms.some(o => o.value === platform)
@@ -174,7 +205,11 @@ export default function SaveBaselineModal({ open, promptId, promptName, tokens, 
             options={platforms}
             allowClear
             disabled={!familyOk}
-            onChange={(v?: string) => setPlatform(v)}
+            onChange={(v?: string) => {
+              setPlatform(v)
+              if (!v) setModel('')
+              else if (!model) setModel(modelKey(targetModel || ''))
+            }}
           />
           <AutoComplete
             value={model}
@@ -224,10 +259,15 @@ export default function SaveBaselineModal({ open, promptId, promptName, tokens, 
         )}
 
         {!caliber ? (
-          <div style={{ color: '#d97706', fontSize: 12 }}>本目标未绑定 Token 口径，审计不会采用手工基准。</div>
-        ) : path && path !== caliber ? (
+          <>
+            <div className="muted" style={{ fontSize: 12 }}>本目标未绑定 Token 口径，审计只采用当前模型的模型级或家族级基准，平台级路径不参与匹配。</div>
+            {path && !pathMatchesCaliber(path, caliber, targetModel || '', families) && (
+              <div style={{ color: '#d97706', fontSize: 12 }}>所选路径 <span className="small-mono">{path}</span> 不会被该目标采用。</div>
+            )}
+          </>
+        ) : path && !pathMatchesCaliber(path, caliber, targetModel || '', families) ? (
           <div className="muted" style={{ fontSize: 12 }}>
-            本目标审计按 <span className="small-mono">{caliber}</span> 匹配，所选路径只对口径一致的目标生效。
+            本目标审计按 <span className="small-mono">{caliber}</span> 匹配，所选路径不在该口径下，不会生效。
           </div>
         ) : path === caliber ? (
           <div className="muted" style={{ fontSize: 12 }}>本目标审计按该口径匹配。</div>
