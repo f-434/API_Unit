@@ -945,11 +945,14 @@ export interface ScheduledTask {
   enabled: boolean
   targets: ScheduleTaskTarget[]
   modules: Kind[]
+  moduleConfigs?: Record<string, any>
   notifyEmail: boolean
   nextRunAt: number
   lastRunAt?: number
   lastStatus?: string
   lastError?: string
+  emailStatus?: string
+  mailError?: string
   lastResults?: ScheduleRunResult[]
   createdAt: number
   updatedAt: number
@@ -963,6 +966,7 @@ export interface EmailConfigView {
   username: string
   from: string
   to: string[]
+  siteUrl: string
   hasPassword: boolean
 }
 

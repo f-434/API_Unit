@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sort"
 	"sync"
 
 	"apiunit/internal/model"
@@ -57,11 +58,34 @@ func (m *Manager) Title(kind model.RunKind) string {
 	return ""
 }
 
+// Module 返回已注册模块，便于可选能力（如定时任务默认配置）按接口探测。
+func (m *Manager) Module(kind model.RunKind) Module {
+	return m.modules[kind]
+}
+
+// ValidateConfig 只校验模块配置，不创建运行；用于保存定时任务前提前发现非法参数。
+func (m *Manager) ValidateConfig(kind model.RunKind, raw json.RawMessage) error {
+	mod, ok := m.modules[kind]
+	if !ok {
+		return fmt.Errorf("未知测试类型: %s", kind)
+	}
+	_, err := mod.Validate(raw)
+	return err
+}
+
+// ScheduleConfigProvider 是模块可选实现的定时任务默认配置生成能力。
+// 新模块实现该接口后即可被定时任务自动调用，无需修改调度器。
+type ScheduleConfigProvider interface {
+	BuildScheduleConfig(st *store.Store, targetID string, models []string) (json.RawMessage, error)
+}
+
 func (m *Manager) Kinds() []map[string]string {
 	out := make([]map[string]string, 0, len(m.modules))
 	for _, mod := range m.modules {
 		out = append(out, map[string]string{"kind": string(mod.Kind()), "title": mod.Title()})
 	}
+	// map 遍历顺序不稳定，按 kind 排序保证前端菜单/复选框顺序固定。
+	sort.Slice(out, func(i, j int) bool { return out[i]["kind"] < out[j]["kind"] })
 	return out
 }
 

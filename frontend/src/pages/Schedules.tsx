@@ -6,12 +6,13 @@ import {
   AutoComplete, Button, Checkbox, Col, Form, Input, Modal, Popconfirm, Row, Space, Switch, Tag, Tooltip, message,
 } from 'antd'
 import {
-  ClockCircleOutlined, DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, StopOutlined,
+  ClockCircleOutlined, DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, StopOutlined, ThunderboltOutlined,
 } from '@ant-design/icons'
 import { api } from '../api'
 import { PageHeader } from '../components/common'
 import { ModelMultiSelect, TargetSelect, useTargets } from '../components/TargetModel'
 import { fmtDuration, fmtTime, kindLabel } from '../format'
+import { ScheduleModuleConfig, type ModuleConfigContext } from '../components/ScheduleModuleConfigs'
 import type { Kind, ScheduledTask } from '../types'
 
 interface TargetRow {
@@ -21,13 +22,6 @@ interface TargetRow {
 
 const emptyRow = (): TargetRow => ({ targetId: '', models: [] })
 
-const MODULE_OPTIONS: { value: Kind; label: string }[] = ([
-  'stress', 'cache_hit', 'token_audit', 'request_diff', 'injection',
-  'authenticity', 'image_detection', 'claude_signature',
-] as Kind[]).map(kind => ({ value: kind, label: kindLabel(kind) }))
-
-const MODULE_TITLE: Record<string, string> = Object.fromEntries(MODULE_OPTIONS.map(m => [m.value, m.label]))
-
 const CRON_PRESETS = [
   { value: '0 9 * * *', label: '每天 09:00' },
   { value: '0 */6 * * *', label: '每 6 小时' },
@@ -36,10 +30,10 @@ const CRON_PRESETS = [
 ]
 
 const LAST_STATUS: Record<string, { color: string; label: string }> = {
-  running: { color: 'processing', label: '运行中' },
-  completed: { color: 'green', label: '完成' },
+  running: { color: 'processing', label: '测试中' },
+  completed: { color: 'green', label: '测试完成' },
   partial: { color: 'orange', label: '部分失败' },
-  failed: { color: 'red', label: '失败' },
+  failed: { color: 'red', label: '测试失败' },
   stopped: { color: 'default', label: '已停止' },
   interrupted: { color: 'default', label: '已中断' },
 }
@@ -50,21 +44,53 @@ function LastStatusTag({ status }: { status?: string }) {
   return <Tag color={info.color}>{info.label}</Tag>
 }
 
+/** 列表展示的整任务状态：测试执行状态与邮件通知状态合并展示。 */
+function taskStatusTag(task: ScheduledTask) {
+  if (!task.lastStatus) return { color: 'default', label: '未运行' }
+  if (task.lastStatus === 'completed') {
+    if (!task.notifyEmail) return { color: 'green', label: '测试完成' }
+    if (task.emailStatus === 'sent') return { color: 'green', label: '已发送' }
+    if (task.emailStatus === 'failed') return { color: 'red', label: '测试完成 · 邮件失败' }
+    if (task.emailStatus === 'skipped') return { color: 'default', label: '测试完成 · 未发送' }
+    return { color: 'green', label: '测试完成' }
+  }
+  return LAST_STATUS[task.lastStatus] || { color: 'default', label: task.lastStatus }
+}
+
 export default function Schedules() {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const { data: targets = [] } = useTargets()
+  const { data: meta } = useQuery({ queryKey: ['meta'], queryFn: api.meta })
+  const { data: promptData } = useQuery({ queryKey: ['prompts'], queryFn: api.prompts })
+  const { data: attackData } = useQuery({ queryKey: ['attacks'], queryFn: api.attacks })
   const [form] = Form.useForm()
   const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState<ScheduledTask>()
   const [rows, setRows] = useState<TargetRow[]>([emptyRow()])
+  const [moduleConfigs, setModuleConfigs] = useState<Record<string, any>>({})
+  const [moduleErrors, setModuleErrors] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
+  const selectedModules = (Form.useWatch('modules', form) || []) as Kind[]
   const { data, isLoading, refetch, isFetching } = useQuery({
     queryKey: ['schedules'],
     queryFn: api.schedules,
     refetchInterval: 10000,
   })
   const tasks = data?.items || []
+
+  // 测试内容列表直接来自后端已注册模块，后续新增模块会自动出现在这里。
+  const moduleOptions = useMemo(
+    () => (meta?.kinds || []).map(k => ({ value: k.kind as Kind, label: k.title || kindLabel(k.kind) })),
+    [meta],
+  )
+  const moduleTitle = (kind: string) =>
+    moduleOptions.find(m => m.value === kind)?.label || kindLabel(kind)
+  const configCtx: ModuleConfigContext = useMemo(() => ({
+    prompts: promptData?.items || [],
+    attacks: attackData?.items || [],
+    tokenizerStrategies: meta?.tokenizerStrategies || [],
+  }), [promptData, attackData, meta])
 
   const targetName = (targetId: string, fallback?: string) =>
     targets.find(t => t.id === targetId)?.name || fallback || targetId
@@ -77,6 +103,8 @@ export default function Schedules() {
   const openCreate = () => {
     setEditing(undefined)
     setRows([emptyRow()])
+    setModuleConfigs({})
+    setModuleErrors({})
     form.resetFields()
     form.setFieldsValue({ name: '', schedule: '0 9 * * *', modules: [], notifyEmail: true })
     setOpen(true)
@@ -87,6 +115,8 @@ export default function Schedules() {
     setRows(task.targets?.length
       ? task.targets.map(t => ({ targetId: t.targetId, models: [...(t.models || [])] }))
       : [emptyRow()])
+    setModuleConfigs(task.moduleConfigs ? JSON.parse(JSON.stringify(task.moduleConfigs)) : {})
+    setModuleErrors({})
     form.resetFields()
     form.setFieldsValue({
       name: task.name,
@@ -112,11 +142,20 @@ export default function Schedules() {
     }
     if (!valid.length) return message.error('请至少选择一个目标渠道和模型')
     if (!(v.modules || []).length) return message.error('请至少勾选一个测试内容')
+    for (const kind of v.modules as string[]) {
+      if (moduleErrors[kind]) return message.error(`${moduleTitle(kind)}：${moduleErrors[kind]}`)
+    }
+    const configsPayload: Record<string, any> = {}
+    for (const kind of v.modules as string[]) {
+      const cfg = moduleConfigs[kind]
+      if (cfg && typeof cfg === 'object' && Object.keys(cfg).length > 0) configsPayload[kind] = cfg
+    }
     const payload = {
       name: v.name,
       schedule: v.schedule,
       targets: valid.map(r => ({ targetId: r.targetId, models: r.models })),
       modules: v.modules,
+      moduleConfigs: configsPayload,
       notifyEmail: !!v.notifyEmail,
     }
     setSaving(true)
@@ -154,6 +193,16 @@ export default function Schedules() {
     }
   }
 
+  const runNow = async (task: ScheduledTask) => {
+    try {
+      await api.runSchedule(task.id)
+      message.success('已触发立即执行')
+      refresh()
+    } catch (e: any) {
+      message.error(e?.message || '立即执行失败')
+    }
+  }
+
   const columns = useMemo(() => [
     {
       title: '任务名称', dataIndex: 'name', width: 180, ellipsis: true,
@@ -164,10 +213,21 @@ export default function Schedules() {
         </Space>
       ),
     },
-    { title: '定时', dataIndex: 'schedule', width: 130, render: (v: string) => <span className="small-mono">{v}</span> },
+    {
+      title: '状态', key: 'taskState', width: 160,
+      render: (_: any, r: ScheduledTask) => {
+        const info = taskStatusTag(r)
+        const detail = [r.lastError, r.mailError].filter(Boolean).join('\n')
+        const tag = <Tag color={info.color}>{info.label}</Tag>
+        return detail
+          ? <Tooltip title={<div style={{ whiteSpace: 'pre-wrap', maxWidth: 520 }}>{detail}</div>}>{tag}</Tooltip>
+          : tag
+      },
+    },
+    { title: '定时', dataIndex: 'schedule', width: 120, render: (v: string) => <span className="small-mono">{v}</span> },
     {
       title: '测试内容', dataIndex: 'modules', width: 260,
-      render: (v: Kind[]) => <Space size={4} wrap>{(v || []).map(k => <Tag key={k}>{MODULE_TITLE[k] || k}</Tag>)}</Space>,
+      render: (v: Kind[]) => <Space size={4} wrap>{(v || []).map(k => <Tag key={k}>{moduleTitle(k)}</Tag>)}</Space>,
     },
     {
       title: '目标渠道与模型', key: 'targets', width: 300,
@@ -183,35 +243,36 @@ export default function Schedules() {
       ),
     },
     {
-      title: '邮件', dataIndex: 'notifyEmail', width: 70,
-      render: (v: boolean) => v ? <Tag color="blue">发送</Tag> : <Tag>不发送</Tag>,
+      title: '邮件', key: 'mail', width: 90,
+      render: (_: any, r: ScheduledTask) => {
+        if (!r.notifyEmail) return <Tag>不发送</Tag>
+        if (r.emailStatus === 'sent') return <Tag color="green">已发送</Tag>
+        if (r.emailStatus === 'failed') return <Tag color="red">发送失败</Tag>
+        return <Tag color="blue">发送</Tag>
+      },
     },
     {
       title: '下次运行', dataIndex: 'nextRunAt', width: 165,
       render: (v: number, r: ScheduledTask) => r.enabled && v ? <span>{fmtTime(v)}</span> : <span className="muted">-</span>,
     },
     {
-      title: '上次运行', key: 'last', width: 230,
-      render: (_: any, r: ScheduledTask) => {
-        const info = LAST_STATUS[r.lastStatus || '']
-        return (
-          <Space size={6} wrap>
-            {r.lastRunAt ? <span className="muted">{fmtTime(r.lastRunAt)}</span> : <span className="muted">-</span>}
-            <LastStatusTag status={r.lastStatus} />
-            {r.lastError && (
-              <Tooltip title={<div style={{ whiteSpace: 'pre-wrap', maxWidth: 520 }}>{r.lastError}</div>}>
-                <Tag color={info?.color === 'red' ? 'red' : 'orange'}>有错误</Tag>
-              </Tooltip>
-            )}
-          </Space>
-        )
-      },
+      title: '上次运行', dataIndex: 'lastRunAt', width: 165,
+      render: (v: number) => v ? <span className="muted">{fmtTime(v)}</span> : <span className="muted">-</span>,
     },
     {
-      title: '操作', key: 'actions', width: 190,
+      title: '操作', key: 'actions', width: 270,
       render: (_: any, r: ScheduledTask) => (
         <Space size={2}>
           <Button size="small" type="link" icon={<EditOutlined />} onClick={() => openEdit(r)}>编辑</Button>
+          <Button
+            size="small"
+            type="link"
+            icon={<ThunderboltOutlined />}
+            disabled={r.lastStatus === 'running'}
+            onClick={() => runNow(r)}
+          >
+            立即执行
+          </Button>
           <Button size="small" type="link" icon={r.enabled ? <StopOutlined /> : <PlayCircleOutlined />} onClick={() => toggle(r)}>
             {r.enabled ? '停止' : '启动'}
           </Button>
@@ -221,7 +282,7 @@ export default function Schedules() {
         </Space>
       ),
     },
-  ], [targets])
+  ], [targets, meta])
 
   return (
     <>
@@ -249,15 +310,31 @@ export default function Schedules() {
                 size="small"
                 pagination={false}
                 dataSource={r.lastResults || []}
+                scroll={{ x: 1180 }}
                 columns={[
-                  { title: '测试项目', dataIndex: 'title', width: 150, render: (v: string, x: any) => v || MODULE_TITLE[x.kind] || x.kind },
-                  { title: '渠道', dataIndex: 'targetName', width: 150 },
-                  { title: '模型', dataIndex: 'models', width: 200, render: (v: string[]) => (v || []).join('、') },
-                  { title: '状态', dataIndex: 'status', width: 100, render: (v: string) => <LastStatusTag status={v} /> },
-                  { title: '关键结果简报', dataIndex: 'brief', render: (v: string, x: any) => v || x.error || '-' },
-                  { title: '耗时', dataIndex: 'elapsedMs', width: 90, render: (v: number) => fmtDuration(v) },
+                  { title: '测试项目', dataIndex: 'title', width: 140, render: (v: string, x: any) => v || moduleTitle(x.kind) },
+                  { title: '渠道', dataIndex: 'targetName', width: 130 },
+                  { title: '模型', dataIndex: 'models', width: 180, render: (v: string[]) => (v || []).join('、') },
+                  { title: '状态', dataIndex: 'status', width: 90, render: (v: string) => <LastStatusTag status={v} /> },
+                  { title: '请求', dataIndex: 'total', width: 65, render: (v: number) => v ?? '-' },
                   {
-                    title: '操作', width: 90,
+                    title: '成功 / 失败', width: 100,
+                    render: (_: any, x: any) => (
+                      <span>
+                        <span style={{ color: '#16a34a' }}>{x.success ?? 0}</span>
+                        <span className="muted"> / </span>
+                        <span style={{ color: x.failed ? '#dc2626' : undefined }}>{x.failed ?? 0}</span>
+                      </span>
+                    ),
+                  },
+                  {
+                    title: '成功率', dataIndex: 'successRate', width: 80,
+                    render: (v: number) => v === undefined ? '-' : `${Number(v).toFixed(1)}%`,
+                  },
+                  { title: '耗时', dataIndex: 'elapsedMs', width: 80, render: (v: number) => fmtDuration(v) },
+                  { title: '关键结果简报', dataIndex: 'brief', render: (v: string, x: any) => v || x.error || '-' },
+                  {
+                    title: '操作', width: 70,
                     render: (_: any, x: any) => x.runId
                       ? <Button size="small" type="link" onClick={() => navigate(`/runs/${x.runId}`)}>查看</Button>
                       : <span className="muted">-</span>,
@@ -276,7 +353,9 @@ export default function Schedules() {
         confirmLoading={saving}
         okText="保存"
         cancelText="取消"
-        width={860}
+        width={1280}
+        style={{ top: 16, maxWidth: 'calc(100vw - 32px)' }}
+        styles={{ body: { maxHeight: 'calc(100vh - 130px)', overflowY: 'auto' } }}
         title={editing ? '编辑定时任务' : '新建定时任务'}
         forceRender
         destroyOnClose
@@ -341,8 +420,29 @@ export default function Schedules() {
             添加目标渠道
           </Button>
           <Form.Item name="modules" label="测试内容" rules={[{ required: true, message: '请至少勾选一个测试内容' }]} style={{ marginTop: 12, marginBottom: 0 }}>
-            <Checkbox.Group options={MODULE_OPTIONS} />
+            <Checkbox.Group options={moduleOptions} />
           </Form.Item>
+          {selectedModules.length > 0 && (
+            <div style={{ marginTop: 12 }}>
+              <div className="field-label" style={{ marginBottom: 6 }}>模块配置</div>
+              {selectedModules.map(kind => (
+                <ScheduleModuleConfig
+                  key={`${editing?.id || 'new'}:${kind}`}
+                  kind={kind}
+                  title={moduleTitle(kind)}
+                  value={moduleConfigs[kind]}
+                  ctx={configCtx}
+                  onChange={next => setModuleConfigs(prev => ({ ...prev, [kind]: next }))}
+                  onError={msg => setModuleErrors(prev => {
+                    const next = { ...prev }
+                    if (msg) next[kind] = msg
+                    else delete next[kind]
+                    return next
+                  })}
+                />
+              ))}
+            </div>
+          )}
         </Form>
       </Modal>
     </>

@@ -95,6 +95,7 @@ export const api = {
   deleteSchedule: (id: string) => del<{ ok: boolean }>(`/api/schedules/${id}`),
   startSchedule: (id: string) => post<{ item: ScheduledTask }>(`/api/schedules/${id}/start`),
   stopSchedule: (id: string) => post<{ item: ScheduledTask }>(`/api/schedules/${id}/stop`),
+  runSchedule: (id: string) => post<{ ok: boolean }>(`/api/schedules/${id}/run`),
   authenticityConfig: () => get<{
     settings: any
     mathTasks?: AuthenticityMathTask[]

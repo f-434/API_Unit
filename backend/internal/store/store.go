@@ -218,11 +218,14 @@ func (s *Store) migrate() error {
 			enabled INTEGER NOT NULL DEFAULT 0,
 			targets_json TEXT NOT NULL DEFAULT '[]',
 			modules_json TEXT NOT NULL DEFAULT '[]',
+			module_configs_json TEXT NOT NULL DEFAULT '{}',
 			notify_email INTEGER NOT NULL DEFAULT 0,
 			next_run_at INTEGER NOT NULL DEFAULT 0,
 			last_run_at INTEGER NOT NULL DEFAULT 0,
 			last_status TEXT NOT NULL DEFAULT '',
 			last_error TEXT NOT NULL DEFAULT '',
+			email_status TEXT NOT NULL DEFAULT '',
+			mail_error TEXT NOT NULL DEFAULT '',
 			last_results_json TEXT NOT NULL DEFAULT '[]',
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL
@@ -259,6 +262,16 @@ func (s *Store) migrate() error {
 		`ALTER TABLE prompts ADD COLUMN token_overrides_hash TEXT NOT NULL DEFAULT ''`); err != nil {
 		_ = tx.Rollback()
 		return fmt.Errorf("migrate: %w", err)
+	}
+	for _, col := range []struct{ name, ddl string }{
+		{"module_configs_json", `ALTER TABLE scheduled_tasks ADD COLUMN module_configs_json TEXT NOT NULL DEFAULT '{}'`},
+		{"email_status", `ALTER TABLE scheduled_tasks ADD COLUMN email_status TEXT NOT NULL DEFAULT ''`},
+		{"mail_error", `ALTER TABLE scheduled_tasks ADD COLUMN mail_error TEXT NOT NULL DEFAULT ''`},
+	} {
+		if err := ensureColumn(tx, "scheduled_tasks", col.name, col.ddl); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("migrate: %w", err)
+		}
 	}
 	return tx.Commit()
 }
