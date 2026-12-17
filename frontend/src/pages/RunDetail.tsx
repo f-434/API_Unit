@@ -23,6 +23,7 @@ import AuthenticityReportView from '../components/AuthenticityReportView'
 import CacheHitReportView from '../components/CacheHitReportView'
 import ImageDetectionReportView from '../components/ImageDetectionReportView'
 import SignatureReportView from '../components/SignatureReportView'
+import { summarizeSignatureTime } from '../signatureTime'
 import RunItems from '../components/RunItems'
 import { DiffPanel, FindingsTable, SnapshotTable } from '../components/RequestDiffTabs'
 import { stressPlan } from '../progress'
@@ -209,6 +210,14 @@ export default function RunDetail() {
     ? (reportData as SignatureReport | undefined)
     : undefined
   const signatureSummary = signatureReport?.summary
+  const signatureTime = signatureSummary
+    ? (typeof signatureSummary.withTimestamp === 'number'
+      ? {
+        present: signatureSummary.withTimestamp,
+        current: signatureSummary.timestampCurrent || 0,
+      }
+      : summarizeSignatureTime(signatureReport?.requests || []))
+    : undefined
   const passRateOf = (passed?: number, failed?: number) => {
     const p = passed || 0
     const f = failed || 0
@@ -221,6 +230,14 @@ export default function RunDetail() {
         <>
           <Kpi label="请求 / 计划" value={`${fmtInt(signatureSummary.requests)} / ${fmtInt(signatureSummary.planned)}`} />
           <Kpi label="签名 / 解析" value={`${fmtInt(signatureSummary.signatures)} / ${fmtInt(signatureSummary.parsed)}`} />
+          <Kpi
+            label="签名时间（当前 / 有）"
+            value={
+              <span style={{ color: signatureTime?.present && signatureTime.current === signatureTime.present ? '#16a34a' : undefined }}>
+                {signatureTime?.current ?? 0} / {signatureTime?.present ?? 0}
+              </span>
+            }
+          />
           <Kpi label="通过 / 可疑" value={<span style={{ color: '#16a34a' }}>{signatureSummary.passed} / {signatureSummary.suspicious}</span>} />
           <Kpi label="证据不足 / 错误" value={`${signatureSummary.inconclusive} / ${signatureSummary.errors}`} />
           <Kpi label="请求 ID 覆盖" value={`${fmtInt(signatureSummary.withRequestId)} / ${fmtInt(signatureSummary.requests)}`} />

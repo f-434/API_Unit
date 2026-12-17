@@ -420,6 +420,7 @@ func (s *Server) exportSignatureCSV(w http.ResponseWriter, id string, run *model
 			_ = json.Unmarshal(raw, &report)
 		}
 	}
+	claudesignature.BackfillTimestamps(&report)
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="apiunit-%s-signatures.csv"`, id))
 	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF}) // Excel 需要 UTF-8 BOM
@@ -429,6 +430,7 @@ func (s *Server) exportSignatureCSV(w http.ResponseWriter, id string, run *model
 		"global_index", "request_id", "response_id", "target", "model", "response_model",
 		"http_status", "latency_ms", "verdict", "attempts", "stop_reason",
 		"signatures", "parsed", "layout", "embedded_model", "embedded_block_type", "uuid",
+		"request_time", "timestamp_present", "timestamp_status", "timestamp_delta_ms",
 		"signed_at_utc8", "signature_chars", "proto_bytes", "total_fields", "duplicate",
 		"input_tokens", "output_tokens", "cost", "error", "parse_error", "warnings",
 	})
@@ -465,6 +467,8 @@ func (s *Server) exportSignatureCSV(w http.ResponseWriter, id string, run *model
 			strconv.Itoa(r.HTTPStatus), fmt.Sprintf("%.2f", r.LatencyMs), r.Verdict, strconv.Itoa(r.Attempts), r.StopReason,
 			strconv.Itoa(len(r.Signatures)), strconv.Itoa(parsed),
 			joinNonEmpty(layouts), joinNonEmpty(models), joinNonEmpty(blocks), joinNonEmpty(uuids),
+			time.UnixMilli(r.RequestTime).Format(time.RFC3339), strconv.FormatBool(r.TimestampPresent), r.TimestampStatus,
+			strconv.FormatInt(r.TimestampDeltaMs, 10),
 			joinNonEmpty(signed), strconv.Itoa(chars), strconv.Itoa(bytes), strconv.Itoa(fields), strconv.FormatBool(r.Duplicate),
 			strconv.Itoa(r.Usage.InputTokens), strconv.Itoa(r.Usage.OutputTokens), fmt.Sprintf("%.6f", r.Cost),
 			r.Error, strings.Join(parseErrs, "；"), strings.Join(warnings, "；"),
@@ -591,6 +595,7 @@ func (s *Server) exportHTML(w http.ResponseWriter, view *model.RunView) {
 		case model.KindClaudeSignature:
 			var rep claudesignature.Report
 			if json.Unmarshal(raw, &rep) == nil {
+				claudesignature.BackfillTimestamps(&rep)
 				data.ClaudeSignature = &rep
 			}
 		}
@@ -1089,7 +1094,7 @@ footer{color:var(--muted);text-align:center;font-size:12px;margin-top:28px}
 </div>
 {{if eq .Mode "math"}}
 <div class="meta" style="margin-top:6px">
-<span class="{{if .Correct}}ok{{else}}bad{{end}}"><b>{{if .Correct}}答对{{else}}答错{{end}}</b></span>
+<span class="{{if .Correct}}ok{{else}}bad{{end}}"><b>{{if .Correct}}答对{{else if .Error}}请求失败{{else if not .Answer}}未解析{{else}}答错{{end}}</b></span>
 <span>期望: {{if .Expected}}{{.Expected}}{{else}}-{{end}}</span>
 <span>回答: {{if .Answer}}{{.Answer}}{{else}}未解析{{end}}</span>
 </div>

@@ -52,8 +52,10 @@ func TestParseIntelMathAnswer(t *testing.T) {
 		{"100.0", 100, true, true},
 		{"```text\n100\n```", 100, true, true},
 		{"The answer is 100.", 100, true, false},
+		{"The answer is 100, since 100 mod 7 leaves 2.", 100, true, false},
 		{"First 50, then double it.\n100", 100, true, false},
 		{"50 + 50 = 100", 100, true, false},
+		{"\\boxed{100}", 100, true, false},
 		{"no integer here", 0, false, false},
 		{"", 0, false, false},
 	}

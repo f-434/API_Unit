@@ -77,6 +77,10 @@ func TestRunModelFallsBackFromAdaptive(t *testing.T) {
 	if r.RequestID != "req-2" {
 		t.Fatalf("request id = %q", r.RequestID)
 	}
+	if !r.TimestampPresent || r.TimestampStatus != TimestampCurrent || r.TimestampSignedAt == "" {
+		t.Fatalf("timestamp fields = present:%v status:%q signedAt:%q delta:%d",
+			r.TimestampPresent, r.TimestampStatus, r.TimestampSignedAt, r.TimestampDeltaMs)
+	}
 	if calls != 2 {
 		t.Fatalf("server calls = %d", calls)
 	}
@@ -153,6 +157,80 @@ func TestTimestampPlausibility(t *testing.T) {
 	status, _ = compareTimestamps(now, []*SignatureInfo{oldSearch})
 	if status != CheckWarn {
 		t.Fatalf("search status = %s", status)
+	}
+}
+
+func TestClassifyRequestTimestamp(t *testing.T) {
+	now := time.Now().UnixMilli()
+	nowSec := time.Now().Unix()
+	cases := []struct {
+		name    string
+		sigs    []SignatureInfo
+		present bool
+		status  string
+	}{
+		{"current", []SignatureInfo{{UnixTimestamp: nowSec, TimestampSource: "field"}}, true, TimestampCurrent},
+		{"drift", []SignatureInfo{{UnixTimestamp: nowSec - 3600, TimestampSource: "field"}}, true, TimestampDrift},
+		{"stale", []SignatureInfo{{UnixTimestamp: nowSec - 2*86400, TimestampSource: "field"}}, true, TimestampStale},
+		{"stale_search_warn", []SignatureInfo{{UnixTimestamp: nowSec - 2*86400, TimestampSource: "search"}}, true, TimestampDrift},
+		{"missing_minimal", []SignatureInfo{{Layout: LayoutMinimal}}, false, TimestampMissing},
+		{"missing_opaque", []SignatureInfo{{Opaque: true, Layout: LayoutOpaque}}, false, TimestampMissing},
+		{"none", nil, false, TimestampNone},
+	}
+	for _, tc := range cases {
+		present, status, _ := classifyRequestTimestamp(now, tc.sigs)
+		if present != tc.present || status != tc.status {
+			t.Fatalf("%s: present=%v status=%s, want present=%v status=%s", tc.name, present, status, tc.present, tc.status)
+		}
+	}
+}
+
+func TestFinalizeReportTimestampSummary(t *testing.T) {
+	now := time.Now().UnixMilli()
+	report := &Report{
+		Models: []ModelReport{{TargetID: "t", TargetName: "mock", Model: "m"}},
+		Requests: []RequestReport{
+			{Index: 1, TargetID: "t", Model: "m", RequestTime: now, Verdict: VerdictPass,
+				TimestampPresent: true, TimestampStatus: TimestampCurrent, TimestampDeltaMs: 5000},
+			{Index: 2, TargetID: "t", Model: "m", RequestTime: now, Verdict: VerdictPass,
+				TimestampPresent: true, TimestampStatus: TimestampDrift, TimestampDeltaMs: -600000},
+			{Index: 3, TargetID: "t", Model: "m", RequestTime: now, Verdict: VerdictPass,
+				TimestampPresent: true, TimestampStatus: TimestampStale, TimestampDeltaMs: 2 * 86400 * 1000},
+			{Index: 4, TargetID: "t", Model: "m", RequestTime: now, Verdict: VerdictInconclusive,
+				TimestampStatus: TimestampMissing},
+			{Index: 5, TargetID: "t", Model: "m", RequestTime: now, Verdict: VerdictError,
+				TimestampStatus: TimestampNone},
+		},
+		Summary: Summary{Planned: 5},
+	}
+	finalizeReport(report)
+	s := report.Summary
+	if s.WithTimestamp != 3 || s.TimestampCurrent != 1 || s.TimestampDrift != 1 ||
+		s.TimestampStale != 1 || s.TimestampMissing != 1 || s.TimestampNone != 1 {
+		t.Fatalf("timestamp summary = %+v", s)
+	}
+	if s.MaxTimestampDeltaMs != 2*86400*1000 {
+		t.Fatalf("max delta = %d", s.MaxTimestampDeltaMs)
+	}
+}
+
+func TestBackfillTimestampsHistorical(t *testing.T) {
+	now := time.Now().UnixMilli()
+	report := &Report{
+		Requests: []RequestReport{{
+			Index: 1, RequestTime: now, Verdict: VerdictPass,
+			Signatures: []SignatureInfo{{
+				UnixTimestamp: time.Now().Unix(), TimestampSource: "field", SignedAtUTC8: "2026-12-17 10:00:00",
+			}},
+		}},
+	}
+	BackfillTimestamps(report)
+	r := report.Requests[0]
+	if !r.TimestampPresent || r.TimestampStatus != TimestampCurrent || r.TimestampSignedAt == "" {
+		t.Fatalf("backfilled request = %+v", r)
+	}
+	if report.Summary.WithTimestamp != 1 || report.Summary.TimestampCurrent != 1 {
+		t.Fatalf("backfilled summary = %+v", report.Summary)
 	}
 }
 

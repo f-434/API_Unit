@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"apiunit/internal/model"
+	"apiunit/internal/modules/claudesignature"
 	"apiunit/internal/modules/imagedetection"
 	"apiunit/internal/store"
 )
@@ -155,6 +156,21 @@ func (s *Server) loadRunView(id string) (*model.RunView, error) {
 	}
 	backfillRPM(&summary)
 	backfillReportRPM(summary.Data)
+	// 历史签名报告缺少新的时间字段与汇总计数，读取时统一补齐。
+	if run.Kind == model.KindClaudeSignature && summary.Data != nil {
+		if raw, err := json.Marshal(summary.Data); err == nil {
+			var rep claudesignature.Report
+			if json.Unmarshal(raw, &rep) == nil {
+				claudesignature.BackfillTimestamps(&rep)
+				if b, err := json.Marshal(rep); err == nil {
+					var next any
+					if json.Unmarshal(b, &next) == nil {
+						summary.Data = next
+					}
+				}
+			}
+		}
+	}
 	var cfg any
 	if run.Config != "" {
 		_ = json.Unmarshal([]byte(run.Config), &cfg)

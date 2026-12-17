@@ -37,7 +37,7 @@ export function SignatureDetails({ sig, index }: { sig: SignatureInfo; index: nu
               {sig.uuid ? <span className="small-mono">{sig.uuid}</span> : <span className="muted">-</span>}
             </Descriptions.Item>
             <Descriptions.Item label="签名时间（UTC+8）">
-              {sig.signedAtUtc8 || <span className="muted">-</span>}
+              {sig.signedAtUtc8 ? <b>{sig.signedAtUtc8}</b> : <Tag color="orange">未找到时间戳</Tag>}
               {sig.timestampSource && <Tag style={{ marginLeft: 6 }}>{sourceText[sig.timestampSource] || sig.timestampSource}</Tag>}
             </Descriptions.Item>
             <Descriptions.Item label="元数据路径">{sig.metaPath || '<root>'}</Descriptions.Item>

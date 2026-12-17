@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import {
-  Alert, Button, Col, Drawer, Form, Input, InputNumber, Row, Select, Space, Switch, Tag, Tooltip, Upload, message,
+  Alert, Button, Col, Collapse, Drawer, Form, Input, InputNumber, Row, Select, Space, Switch, Tag, Tooltip, Upload, message,
 } from 'antd'
 import {
   DeleteOutlined, FileSearchOutlined, PlayCircleOutlined, PlusOutlined, SafetyCertificateOutlined, UploadOutlined,
@@ -114,6 +114,15 @@ export default function ClaudeSignatureNew() {
     const t = targets.find(x => x.id === r.targetId)
     return !!t && t.protocol !== 'auto' && t.protocol !== 'claude'
   }), [validRows, targets])
+  const parseTsCounts = useMemo(() => {
+    const counts = { withTs: 0, withoutTs: 0 }
+    for (const item of parseResult?.items || []) {
+      if (!item.signature) continue
+      if (item.signature.signedAtUtc8) counts.withTs++
+      else counts.withoutTs++
+    }
+    return counts
+  }, [parseResult])
 
   const setRow = (i: number, patch: Partial<Row>) => {
     setRows(prev => prev.map((r, idx) => idx === i ? { ...r, ...patch } : r))
@@ -121,7 +130,8 @@ export default function ClaudeSignatureNew() {
 
   const submit = async () => {
     if (!validRows.length) return message.error('请至少选择一个上游和模型')
-    const v = form.getFieldsValue()
+    // 高级参数折叠后字段可能未挂载，读取完整 store 保留填写的值。
+    const v = form.getFieldsValue(true)
     const maxTokens = Number(v.maxTokens || 16000)
     if (v.thinking !== 'off' && maxTokens < 1025) {
       return message.error('启用 thinking 时 max_tokens 不能小于 1025')
@@ -262,50 +272,65 @@ export default function ClaudeSignatureNew() {
         <div className="panel">
           <div className="panel-title">2. 请求参数</div>
           <Row gutter={[16, 10]}>
-            <Col xs={12} lg={4}><Form.Item name="count" label="每模型请求次数"><InputNumber min={1} max={100} style={{ width: '100%' }} /></Form.Item></Col>
-            <Col xs={12} lg={4}><Form.Item name="concurrency" label="模型并发"><InputNumber min={1} max={16} style={{ width: '100%' }} /></Form.Item></Col>
-            <Col xs={12} lg={4}><Form.Item name="delayMs" label="请求间隔 ms"><InputNumber min={0} max={60000} style={{ width: '100%' }} /></Form.Item></Col>
-            <Col xs={12} lg={4}><Form.Item name="timeoutSec" label="单请求超时（秒）"><InputNumber min={5} max={900} style={{ width: '100%' }} /></Form.Item></Col>
-            <Col xs={12} lg={4}><Form.Item name="maxTokens" label="max_tokens"><InputNumber min={256} max={128000} style={{ width: '100%' }} /></Form.Item></Col>
-            <Col xs={12} lg={4}>
-              <Form.Item name="thinking" label="thinking 模式">
-                <Select options={THINKING_OPTIONS} />
-              </Form.Item>
-            </Col>
+            <Col xs={12} lg={4}><Form.Item name="count" label="每模型请求次数" style={{ marginBottom: 0 }}><InputNumber min={1} max={100} style={{ width: '100%' }} /></Form.Item></Col>
+            <Col xs={12} lg={4}><Form.Item name="concurrency" label="模型并发" style={{ marginBottom: 0 }}><InputNumber min={1} max={16} style={{ width: '100%' }} /></Form.Item></Col>
           </Row>
-          <Row gutter={[16, 10]}>
-            <Col xs={12} lg={4}>
-              <Form.Item name="budgetTokens" label="budget_tokens">
-                <InputNumber min={1024} max={128000} style={{ width: '100%' }} disabled={thinking === 'adaptive' || thinking === 'off'} />
-              </Form.Item>
-            </Col>
-            <Col xs={12} lg={4}>
-              <Form.Item name="effort" label="output_config.effort">
-                <Select options={EFFORT_OPTIONS} />
-              </Form.Item>
-            </Col>
-            <Col xs={12} lg={4}><Form.Item name="maxRetries" label="最大重试"><InputNumber min={0} max={5} style={{ width: '100%' }} /></Form.Item></Col>
-            <Col xs={12} lg={4}><Form.Item name="backoffMs" label="退避基数 ms"><InputNumber min={0} max={60000} style={{ width: '100%' }} /></Form.Item></Col>
-            <Col xs={12} lg={4}><Form.Item name="maxBackoffMs" label="最大退避 ms"><InputNumber min={0} max={120000} style={{ width: '100%' }} /></Form.Item></Col>
-          </Row>
-          <Row gutter={[16, 10]}>
-            <Col xs={8} lg={3}><Form.Item name="retryOn429" label="重试 429" valuePropName="checked"><Switch /></Form.Item></Col>
-            <Col xs={8} lg={3}><Form.Item name="retryOn5xx" label="重试 5xx" valuePropName="checked"><Switch /></Form.Item></Col>
-            <Col xs={8} lg={3}><Form.Item name="retryOnNetwork" label="重试网络错误" valuePropName="checked"><Switch /></Form.Item></Col>
-            <Col xs={24} lg={15}>
-              <Form.Item name="prompts" label="基础提示词（每行一条，可选）">
-                <Input.TextArea autoSize={{ minRows: 1, maxRows: 4 }} placeholder="留空自动生成；每行一个基础提示词，按请求轮换" />
-              </Form.Item>
-            </Col>
-          </Row>
-          {thinking === 'off' && (
-            <Alert
-              type="warning"
-              showIcon
-              message="thinking 已关闭"
-              description="关闭 thinking 后模型不会返回签名，本次结果会以“证据不足”为主。"
-            />
-          )}
+          <Collapse
+            ghost
+            style={{ marginTop: 6 }}
+            items={[{
+              key: 'advanced',
+              label: '高级参数',
+              forceRender: true,
+              children: (
+                <>
+                  <Row gutter={[16, 10]}>
+                    <Col xs={12} lg={4}><Form.Item name="delayMs" label="请求间隔 ms"><InputNumber min={0} max={60000} style={{ width: '100%' }} /></Form.Item></Col>
+                    <Col xs={12} lg={4}><Form.Item name="timeoutSec" label="单请求超时（秒）"><InputNumber min={5} max={900} style={{ width: '100%' }} /></Form.Item></Col>
+                    <Col xs={12} lg={4}><Form.Item name="maxTokens" label="max_tokens"><InputNumber min={256} max={128000} style={{ width: '100%' }} /></Form.Item></Col>
+                    <Col xs={12} lg={4}>
+                      <Form.Item name="thinking" label="thinking 模式">
+                        <Select options={THINKING_OPTIONS} />
+                      </Form.Item>
+                    </Col>
+                    <Col xs={12} lg={4}>
+                      <Form.Item name="budgetTokens" label="budget_tokens">
+                        <InputNumber min={1024} max={128000} style={{ width: '100%' }} disabled={thinking === 'adaptive' || thinking === 'off'} />
+                      </Form.Item>
+                    </Col>
+                    <Col xs={12} lg={4}>
+                      <Form.Item name="effort" label="output_config.effort">
+                        <Select options={EFFORT_OPTIONS} />
+                      </Form.Item>
+                    </Col>
+                  </Row>
+                  <Row gutter={[16, 10]}>
+                    <Col xs={12} lg={4}><Form.Item name="maxRetries" label="最大重试"><InputNumber min={0} max={5} style={{ width: '100%' }} /></Form.Item></Col>
+                    <Col xs={12} lg={4}><Form.Item name="backoffMs" label="退避基数 ms"><InputNumber min={0} max={60000} style={{ width: '100%' }} /></Form.Item></Col>
+                    <Col xs={12} lg={4}><Form.Item name="maxBackoffMs" label="最大退避 ms"><InputNumber min={0} max={120000} style={{ width: '100%' }} /></Form.Item></Col>
+                    <Col xs={8} lg={3}><Form.Item name="retryOn429" label="重试 429" valuePropName="checked"><Switch /></Form.Item></Col>
+                    <Col xs={8} lg={3}><Form.Item name="retryOn5xx" label="重试 5xx" valuePropName="checked"><Switch /></Form.Item></Col>
+                    <Col xs={8} lg={3}><Form.Item name="retryOnNetwork" label="重试网络错误" valuePropName="checked"><Switch /></Form.Item></Col>
+                  </Row>
+                  <Row gutter={[16, 10]}>
+                    <Col xs={24} lg={15}>
+                      <Form.Item name="prompts" label="基础提示词（每行一条，可选）">
+                        <Input.TextArea autoSize={{ minRows: 1, maxRows: 4 }} placeholder="留空自动生成；每行一个基础提示词，按请求轮换" />
+                      </Form.Item>
+                    </Col>
+                  </Row>
+                  {thinking === 'off' && (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      message="thinking 已关闭"
+                      description="关闭 thinking 后模型不会返回签名，本次结果会以“证据不足”为主。"
+                    />
+                  )}
+                </>
+              ),
+            }]}
+          />
         </div>
 
         <div className="panel" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
@@ -354,6 +379,12 @@ export default function ClaudeSignatureNew() {
                 <Tag>共 {parseResult.summary.total}</Tag>
                 <Tag color="green">成功 {parseResult.summary.ok}</Tag>
                 {!!parseResult.summary.failed && <Tag color="red">失败 {parseResult.summary.failed}</Tag>}
+                {parseTsCounts.withTs > 0 && (
+                  <Tag color="green">有时间戳 {parseTsCounts.withTs}</Tag>
+                )}
+                {parseTsCounts.withoutTs > 0 && (
+                  <Tag color="orange">无时间戳 {parseTsCounts.withoutTs}</Tag>
+                )}
               </Space>
             )}
           </Space>

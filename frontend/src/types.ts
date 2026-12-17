@@ -1050,6 +1050,10 @@ export interface SignatureRequest {
   httpStatus: number
   latencyMs: number
   requestTime: number
+  timestampPresent?: boolean
+  timestampStatus?: string
+  timestampDeltaMs?: number
+  timestampSignedAt?: string
   prompt: string
   verdict: SignatureVerdict
   verdictLabel: string
@@ -1101,6 +1105,13 @@ export interface SignatureSummary {
   opaque: number
   duplicates: number
   withRequestId: number
+  withTimestamp?: number
+  timestampCurrent?: number
+  timestampDrift?: number
+  timestampStale?: number
+  timestampMissing?: number
+  timestampNone?: number
+  maxTimestampDeltaMs?: number
   cost: number
   elapsedMs: number
 }
