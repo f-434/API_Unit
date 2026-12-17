@@ -1,5 +1,5 @@
 import type {
-  Attack, ClaudeSignatureParseResponse, DiffResponse, ImageDetectionConfigResponse, Item, ItemDetail, Kind, Live, Meta,
+  Attack, AuthenticityMathTask, ClaudeSignatureParseResponse, DiffResponse, ImageDetectionConfigResponse, Item, ItemDetail, Kind, Live, Meta,
   Paged, Price, Prompt, Run, RunRow, RunView, Snapshot, SnapshotDetail, Target, TokenFamilyNode,
   TokenizerStatus,
 } from './types'
@@ -86,7 +86,7 @@ export const api = {
   reloadTokenizers: () => post<any>('/api/tokenizers/reload'),
   resetGeminiTokenizer: (download = true) => post<any>('/api/tokenizers/reset', { download }),
   purgeRuns: (days: number) => post<{ deleted: number }>('/api/settings/purge', { days }),
-  authenticityConfig: () => get<{ settings: any }>('/api/authenticity/config'),
+  authenticityConfig: () => get<{ settings: any; mathTasks?: AuthenticityMathTask[] }>('/api/authenticity/config'),
   saveAuthenticityConfig: (settings: any) => post<{ settings: any }>('/api/authenticity/config', settings),
   authenticityTemplates: (params: Record<string, string | number | undefined> = {}) => {
     const q = new URLSearchParams()

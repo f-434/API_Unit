@@ -65,13 +65,42 @@ type intelScene struct {
 }
 
 func (r *modelRun) runIntelligence() {
-	prompts := intelligencePrompts(r.cfg.Intelligence)
-	scenes := make([]intelScene, 0, len(prompts))
-	for i, subject := range prompts {
-		r.stage(fmt.Sprintf("智力测试 %d/%d：%s", i+1, len(prompts), subject))
-		scenes = append(scenes, r.runIntelligenceScene(i+1, len(prompts), subject))
+	modes := r.cfg.Intelligence.Modes
+	if len(modes) == 0 {
+		modes = []string{intelModeSVG}
 	}
-	r.add(intelAggregateChecks(scenes)...)
+	runSVG := hasIntelMode(modes, intelModeSVG)
+	runMath := hasIntelMode(modes, intelModeMath)
+
+	var prompts []string
+	if runSVG {
+		prompts = intelligencePrompts(r.cfg.Intelligence)
+	}
+	var mathTasks []intelMathTask
+	if runMath {
+		mathTasks = lookupIntelMathTasks(r.cfg.Intelligence.MathTasks)
+	}
+	total := len(prompts) + len(mathTasks)
+
+	index := 0
+	scenes := make([]intelScene, 0, len(prompts))
+	for _, subject := range prompts {
+		index++
+		r.stage(fmt.Sprintf("智力测试 %d/%d：%s", index, total, subject))
+		scenes = append(scenes, r.runIntelligenceScene(index, total, subject))
+	}
+	mathScenes := make([]intelMathScene, 0, len(mathTasks))
+	for _, task := range mathTasks {
+		index++
+		r.stage(fmt.Sprintf("智力测试 %d/%d：数学 · %s", index, total, task.Name))
+		mathScenes = append(mathScenes, r.runMathScene(index, total, task))
+	}
+	if runSVG {
+		r.add(intelAggregateChecks(scenes)...)
+	}
+	if runMath {
+		r.add(intelMathAggregateChecks(mathScenes)...)
+	}
 }
 
 func (r *modelRun) runIntelligenceScene(index, total int, subject string) intelScene {
@@ -79,22 +108,9 @@ func (r *modelRun) runIntelligenceScene(index, total int, subject string) intelS
 	caseID := fmt.Sprintf("%s.%d", intelCaseID, index)
 	startedAt := time.Now().UnixMilli()
 
-	res, text, finish := r.intelGenerateSafe(prompt, r.cfg.Intelligence.MaxTokens)
-	retryNote := ""
-	if finishTruncated(finish) && r.cfg.Intelligence.MaxTokens < intelMaxTokensCap {
-		retryMax := r.cfg.Intelligence.MaxTokens * 2
-		if retryMax > intelMaxTokensCap {
-			retryMax = intelMaxTokensCap
-		}
-		retryRes, retryText, retryFinish := r.intelGenerateSafe(prompt, retryMax)
-		// 只在重试确实拿到不更短的输出时替换，避免第二次返回空内容把
-		// 第一次的可预览片段覆盖掉。
-		if retryRes.Err == nil && retryRes.statusOK() && len(retryText) >= len(text) {
-			res, text, finish = retryRes, retryText, retryFinish
-			retryNote = fmt.Sprintf("首次输出在 %d 上限被截断，已自动用 %d 重试",
-				r.cfg.Intelligence.MaxTokens, retryMax)
-		}
-	}
+	res, text, finish, retryNote := r.intelGenerateWithRetry(
+		intelSystemPrompt, prompt, r.cfg.Intelligence.MaxTokens, *r.cfg.Intelligence.Temperature,
+	)
 	r.lastText = text
 	r.lastFinish = finish
 
@@ -103,6 +119,7 @@ func (r *modelRun) runIntelligenceScene(index, total int, subject string) intelS
 
 	meta := map[string]any{
 		"intelligence":   true,
+		"intelMode":      intelModeSVG,
 		"intelSubject":   subject,
 		"intelPrompt":    prompt,
 		"intelIndex":     index,
@@ -158,16 +175,37 @@ func intelligencePrompts(cfg IntelligenceConfig) []string {
 	return out
 }
 
+// intelGenerateWithRetry 在输出被截断时用更高的输出上限重试一次，
+// 并返回本次采用的结果与重试说明。
+func (r *modelRun) intelGenerateWithRetry(systemPrompt, prompt string, maxTokens int, temperature float64) (httpResult, string, string, string) {
+	res, text, finish := r.intelGenerateSafe(systemPrompt, prompt, maxTokens, temperature)
+	retryNote := ""
+	if finishTruncated(finish) && maxTokens < intelMaxTokensCap {
+		retryMax := maxTokens * 2
+		if retryMax > intelMaxTokensCap {
+			retryMax = intelMaxTokensCap
+		}
+		retryRes, retryText, retryFinish := r.intelGenerateSafe(systemPrompt, prompt, retryMax, temperature)
+		// 只在重试确实拿到不更短的输出时替换，避免第二次返回空内容把
+		// 第一次的可预览片段覆盖掉。
+		if retryRes.Err == nil && retryRes.statusOK() && len(retryText) >= len(text) {
+			res, text, finish = retryRes, retryText, retryFinish
+			retryNote = fmt.Sprintf("首次输出在 %d 上限被截断，已自动用 %d 重试", maxTokens, retryMax)
+		}
+	}
+	return res, text, finish, retryNote
+}
+
 // intelGenerateSafe 在输出上限被上游拒绝时逐级回退。部分旧模型
 // （例如早期 Claude）单次输出上限只有 8K/4K，直接把默认的 16K 发过去
 // 会得到 400；回退后仍能完成生成。
-func (r *modelRun) intelGenerateSafe(prompt string, maxTokens int) (httpResult, string, string) {
-	res, text, finish := r.intelGenerate(prompt, maxTokens)
+func (r *modelRun) intelGenerateSafe(systemPrompt, prompt string, maxTokens int, temperature float64) (httpResult, string, string) {
+	res, text, finish := r.intelGenerate(systemPrompt, prompt, maxTokens, temperature)
 	for _, fallback := range []int{8192, 4096} {
 		if res.Status != 400 || maxTokens <= fallback || !tokenLimitRejected(res.Body) {
 			break
 		}
-		res, text, finish = r.intelGenerate(prompt, fallback)
+		res, text, finish = r.intelGenerate(systemPrompt, prompt, fallback, temperature)
 	}
 	return res, text, finish
 }
@@ -184,20 +222,19 @@ func tokenLimitRejected(body []byte) bool {
 }
 
 // intelGenerate 按协议发送一次生成请求，并返回响应、正文与结束原因。
-func (r *modelRun) intelGenerate(prompt string, maxTokens int) (httpResult, string, string) {
-	temperature := *r.cfg.Intelligence.Temperature
+func (r *modelRun) intelGenerate(systemPrompt, prompt string, maxTokens int, temperature float64) (httpResult, string, string) {
 	switch r.protocolName {
 	case model.ProtocolClaude:
 		cfg := ChallengeConfig{MaxTokens: maxTokens, Temperature: &temperature}
 		messages := []any{map[string]any{"role": "user", "content": prompt}}
-		body := claudeBody(r.job.model, messages, intelSystemPrompt, cfg, false, false, false)
+		body := claudeBody(r.job.model, messages, systemPrompt, cfg, false, false, false)
 		res := r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.timeout())
 		r.observe(res)
 		parsed := parseClaude(res.Body)
 		r.captureClaude(parsed)
 		return res, parsed.Text, parsed.StopReason
 	case model.ProtocolGemini:
-		body := intelGeminiBody(r.job.model, intelSystemPrompt, prompt, maxTokens, temperature)
+		body := intelGeminiBody(r.job.model, systemPrompt, prompt, maxTokens, temperature)
 		res := r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.timeout())
 		r.observe(res)
 		parsed := parseGemini(res.Body)
@@ -206,7 +243,7 @@ func (r *modelRun) intelGenerate(prompt string, maxTokens int) (httpResult, stri
 	default:
 		cfg := ChallengeConfig{MaxTokens: maxTokens, Temperature: &temperature}
 		messages := []any{
-			map[string]any{"role": "system", "content": intelSystemPrompt},
+			map[string]any{"role": "system", "content": systemPrompt},
 			map[string]any{"role": "user", "content": prompt},
 		}
 		body := openAIChatBody(r.job.model, messages, cfg, false, false, false)

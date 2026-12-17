@@ -252,6 +252,32 @@ function extractStandaloneSvg(html: string): string {
   return '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(svg)
 }
 
+/** 数学逻辑测试判定结果：比较模型回答与内置题库答案。 */
+export function IntelMathResult({ meta, output }: { meta?: any; output?: string }) {
+  if (!meta || meta.intelExpected === undefined || meta.intelExpected === null) return null
+  const correct = !!meta.intelCorrect
+  const hasAnswer = meta.intelAnswer !== undefined && meta.intelAnswer !== null
+  return (
+    <div>
+      <Space size={8} wrap style={{ marginBottom: 6 }}>
+        <Tag color={correct ? 'green' : 'red'}>
+          {correct ? '答对' : meta.intelError ? '请求失败' : '答错'}
+        </Tag>
+        <span className="muted">期望 <b style={{ color: '#1d2129' }}>{String(meta.intelExpected)}</b></span>
+        <span className="muted">回答 <b style={{ color: '#1d2129' }}>{hasAnswer ? String(meta.intelAnswer) : '未解析'}</b></span>
+        {hasAnswer && meta.intelStrictFormat === false && <Tag>含额外内容</Tag>}
+      </Space>
+      {output && (
+        <pre style={{
+          margin: 0, padding: '8px 10px', borderRadius: 8, background: '#f7f8fa',
+          border: '1px solid #eef0f3', maxHeight: 220, overflow: 'auto',
+          whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 12, lineHeight: 1.5,
+        }}>{output}</pre>
+      )}
+    </div>
+  )
+}
+
 /** 智力测试场景的下载按钮：完整网页 + 可独立打开的 SVG。 */
 export function IntelDownloadButtons({
   html, name, runId, itemId, size = 'small',
