@@ -332,7 +332,45 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 @keyframes quick-fab-in { from { opacity: 0; transform: translate(4px, -50%); } to { opacity: 1; transform: translate(0, -50%); } }
 @keyframes quick-fab-in-left { from { opacity: 0; transform: translate(-4px, -50%); } to { opacity: 1; transform: translate(0, -50%); } }
 
-/* 模型真实性：一条一条的检查列表 */
+/* 模型真实性：检测模块卡片，开启后在卡片内展开配置区 */
+.check-module-list { display: flex; flex-direction: column; gap: 8px; }
+.check-module {
+  border: 1px solid #e5e6eb;
+  border-radius: 10px;
+  background: #fff;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.check-module.is-on {
+  border-color: #bedaff;
+  box-shadow: 0 1px 2px rgba(22, 93, 255, .06);
+}
+.check-module-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 46px;
+  padding: 8px 14px;
+}
+.check-module-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1d2129;
+  cursor: pointer;
+  user-select: none;
+}
+.check-module:not(.is-on) .check-module-title { color: #4e5969; font-weight: 500; }
+.check-module-extra { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.check-module-config {
+  padding: 12px 14px;
+  border-top: 1px solid #eef0f3;
+  border-radius: 0 0 10px 10px;
+  background: #fafbfc;
+}
+
+/* 模型真实性：结果页一条一条的检查列表 */
 .auth-check-group { margin: 12px 0; }
 .auth-check-group-title {
   display: flex;
