@@ -1,0 +1,222 @@
+package scheduler
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"apiunit/internal/engine"
+	"apiunit/internal/model"
+	"apiunit/internal/modules/authenticity"
+	"apiunit/internal/modules/cachehit"
+	"apiunit/internal/modules/claudesignature"
+	"apiunit/internal/modules/imagedetection"
+	"apiunit/internal/modules/injection"
+	"apiunit/internal/modules/stress"
+	"apiunit/internal/modules/tokenaudit"
+	"apiunit/internal/requestdiff"
+	"apiunit/internal/secret"
+	"apiunit/internal/store"
+)
+
+func TestParseCronNext(t *testing.T) {
+	c, err := ParseCron("0 9 * * *")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 17, 8, 59, 0, 0, time.Local)
+	next := c.Next(base)
+	if next.Hour() != 9 || next.Minute() != 0 || next.Day() != 17 {
+		t.Fatalf("next 0 9 * * * = %v", next)
+	}
+	if _, err := ParseCron("0 25 * * *"); err == nil {
+		t.Fatal("invalid hour must be rejected")
+	}
+	if _, err := ParseCron("* * *"); err == nil {
+		t.Fatal("invalid field count must be rejected")
+	}
+	step, err := ParseCron("*/15 * * * *")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := step.Next(time.Date(2026, 12, 17, 10, 7, 0, 0, time.Local)).Minute(); got != 15 {
+		t.Fatalf("step next minute = %d, want 15", got)
+	}
+	startStep, err := ParseCron("5/15 * * * *")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int{5, 20, 35, 50} {
+		if startStep.minutes&(1<<uint(want)) == 0 {
+			t.Fatalf("5/15 missing minute %d", want)
+		}
+	}
+	if got := startStep.Next(time.Date(2026, 12, 17, 10, 6, 0, 0, time.Local)).Minute(); got != 20 {
+		t.Fatalf("5/15 next minute = %d, want 20", got)
+	}
+	weekly, err := ParseCron("0 9 * * 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mon := weekly.Next(time.Date(2026, 12, 17, 10, 0, 0, 0, time.Local)) // 2026-12-17 是周四
+	if mon.Weekday() != time.Monday || mon.Hour() != 9 {
+		t.Fatalf("weekly next = %v", mon)
+	}
+}
+
+func testSchedulerStore(t *testing.T) (*store.Store, string) {
+	t.Helper()
+	dir := t.TempDir()
+	box, err := secret.LoadOrCreate(filepath.Join(dir, "secret.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "test.db"), box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	target := &model.Target{Name: "mock", BaseURL: "http://127.0.0.1:1", Protocol: model.ProtocolOpenAI}
+	if err := st.SaveTarget(target, "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	return st, target.ID
+}
+
+func TestBuildRunConfigsValidate(t *testing.T) {
+	st, targetID := testSchedulerStore(t)
+	if err := st.SavePrompt(&model.Prompt{Name: "p", Content: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveAttack(&model.Attack{Name: "a", Category: "override", Severity: "high", Prompt: "hi", Checks: []model.Check{{Kind: "contains", Value: "x"}}}); err != nil {
+		t.Fatal(err)
+	}
+	imgDir := t.TempDir()
+	modules := map[model.RunKind]engine.Module{
+		model.KindStress:          stress.New(st),
+		model.KindCacheHit:        cachehit.New(st),
+		model.KindTokenAudit:      tokenaudit.New(st),
+		model.KindRequestDiff:     requestdiff.New(st),
+		model.KindInjection:       injection.New(st, nil),
+		model.KindAuthenticity:    authenticity.New(st),
+		model.KindImageDetection:  imagedetection.New(st, imgDir),
+		model.KindClaudeSignature: claudesignature.New(st),
+	}
+	target := model.ScheduleTaskTarget{TargetID: targetID, Models: []string{"gpt-4o-test"}}
+	for kind, mod := range modules {
+		raw, err := BuildRunConfig(st, kind, target)
+		if err != nil {
+			t.Fatalf("%s build config: %v", kind, err)
+		}
+		if _, err := mod.Validate(raw); err != nil {
+			t.Fatalf("%s validate: %v\nconfig=%s", kind, err, string(raw))
+		}
+	}
+}
+
+func TestEmailConfigAndMessage(t *testing.T) {
+	cfg := DefaultEmailConfig()
+	cfg.Host = "smtp.example.com"
+	cfg.From = "API Unit <noreply@example.com>"
+	cfg.To = []string{"a@example.com", "b@example.com", "a@example.com"}
+	if err := normalizeEmailConfig(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.To) != 2 {
+		t.Fatalf("to dedupe = %v", cfg.To)
+	}
+	if err := normalizeEmailConfig(&EmailConfig{Host: "smtp.example.com", From: "bad\r\n", To: []string{"a@example.com"}}); err == nil {
+		t.Fatal("invalid from must be rejected")
+	}
+	msg := string(buildEmailMessage(cfg, "noreply@example.com", "测试主题", "<p>hello</p>", "hello"))
+	for _, want := range []string{"Subject:", "multipart/alternative", "text/plain", "text/html"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("message missing %q", want)
+		}
+	}
+}
+
+func TestBuildTaskEmailAndBrief(t *testing.T) {
+	task := model.ScheduledTask{
+		Name:    "巡检<test>",
+		Modules: []model.RunKind{model.KindClaudeSignature},
+		Targets: []model.ScheduleTaskTarget{{TargetID: "t1", TargetName: "上游A", Models: []string{"claude-sonnet-5"}}},
+	}
+	results := []model.ScheduleRunResult{{
+		Kind: model.KindClaudeSignature, Title: "signature 签名核验", RunID: "r1",
+		TargetID: "t1", TargetName: "上游A", Models: []string{"claude-sonnet-5"},
+		Status: "completed", Brief: "通过 2，可疑 0；时间戳：有 2，当前 2",
+	}}
+	subject, htmlBody, textBody := BuildTaskEmail(task, results, time.Now(), nil)
+	if !strings.Contains(subject, "巡检<test>") || !strings.Contains(subject, "完成") {
+		t.Fatalf("subject=%q", subject)
+	}
+	if strings.Contains(htmlBody, "<test>") || !strings.Contains(htmlBody, "&lt;test&gt;") {
+		t.Fatalf("html not escaped: %s", htmlBody)
+	}
+	if !strings.Contains(textBody, "上游A") || !strings.Contains(htmlBody, "时间戳：有 2") {
+		t.Fatalf("email body missing brief: %s", textBody)
+	}
+	brief := BuildBrief(model.KindClaudeSignature, model.RunSummary{
+		Total: 2, Success: 2, SuccessRate: 100, ElapsedMs: 1500,
+		Data: map[string]any{"summary": map[string]any{
+			"passed": float64(2), "withTimestamp": float64(2), "timestampCurrent": float64(2),
+		}},
+	})
+	if !strings.Contains(brief, "通过 2") || !strings.Contains(brief, "当前 2") {
+		t.Fatalf("brief=%q", brief)
+	}
+	cacheBrief := BuildBrief(model.KindCacheHit, model.RunSummary{
+		Total: 3, Success: 3,
+		Data: map[string]any{"summary": map[string]any{"hitRate": float64(100), "cacheRate": float64(80)}},
+	})
+	if strings.Contains(cacheBrief, "10000") || !strings.Contains(cacheBrief, "命中率 100.0%") {
+		t.Fatalf("cache brief=%q", cacheBrief)
+	}
+	if inferImageModelKind("gemini-2.5-flash-image") != "chat" || inferImageModelKind("dall-e-3") != "images" {
+		t.Fatal("image model kind inference mismatch")
+	}
+	if got := scheduleOverallStatus([]model.ScheduleRunResult{{Status: string(model.StatusStopped)}}); got != "stopped" {
+		t.Fatalf("stopped overall status = %q", got)
+	}
+	if statusLabel("stopped") != "已停止" {
+		t.Fatalf("stopped label = %q", statusLabel("stopped"))
+	}
+}
+
+func TestServiceTickRunsDueTask(t *testing.T) {
+	st, targetID := testSchedulerStore(t)
+	manager := engine.NewManager(st, nil, nil, 2)
+	svc := New(st, manager)
+	task := &model.ScheduledTask{
+		Name: "test", Schedule: "* * * * *", Enabled: true,
+		NotifyEmail: false,
+		Targets:     []model.ScheduleTaskTarget{{TargetID: targetID, Models: []string{"gpt-4o-test"}}},
+		Modules:     []model.RunKind{model.KindTokenAudit},
+		NextRunAt:   time.Now().Add(-time.Second).UnixMilli(),
+	}
+	if err := st.CreateScheduledTask(task); err != nil {
+		t.Fatal(err)
+	}
+	svc.Tick(context.Background())
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := st.GetScheduledTask(task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.LastStatus == "failed" {
+			if len(got.LastResults) != 1 || !strings.Contains(got.LastResults[0].Error, "提示词库为空") {
+				t.Fatalf("last results = %+v", got.LastResults)
+			}
+			if got.LastRunAt == 0 || got.NextRunAt <= time.Now().UnixMilli() {
+				t.Fatalf("schedule state not advanced: %+v", got)
+			}
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("scheduled task did not finish")
+}

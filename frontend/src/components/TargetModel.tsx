@@ -73,10 +73,11 @@ export function ModelAutoComplete({ targetId, value, onChange, placeholder = '�
   )
 }
 
-export function ModelMultiSelect({ targetId, value, onChange }: {
+export function ModelMultiSelect({ targetId, value, onChange, placeholder }: {
   targetId?: string
   value?: string[]
   onChange?: (v: string[]) => void
+  placeholder?: string
 }) {
   const { data, isLoading, isError, error, refetch } = useModels(targetId)
   const models = data?.models || []
@@ -91,7 +92,7 @@ export function ModelMultiSelect({ targetId, value, onChange }: {
           onChange={onChange}
           tokenSeparators={[',', '\n', ' ']}
           options={models.map((m: any) => ({ value: m.id, label: `${m.id}${m.ownedBy ? ` · ${m.ownedBy}` : ''}` }))}
-          placeholder={targetId ? '选择或输入模型，可多选' : '请先选择上游'}
+          placeholder={placeholder || (targetId ? '选择或输入模型，可多选' : '请先选择上游')}
           disabled={!targetId}
           style={{ width: '100%', minHeight: 32 }}
         />

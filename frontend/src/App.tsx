@@ -12,6 +12,7 @@ import {
   ApiOutlined,
   AppstoreOutlined,
   BugOutlined,
+  ClockCircleOutlined,
   CloudServerOutlined,
   DashboardOutlined,
   DatabaseOutlined,
@@ -44,6 +45,7 @@ import AuthenticityTemplates from "./pages/AuthenticityTemplates";
 import ImageDetectionNew from "./pages/ImageDetectionNew";
 import ClaudeSignatureNew from "./pages/ClaudeSignatureNew";
 import History from "./pages/History";
+import Schedules from "./pages/Schedules";
 import RunDetail from "./pages/RunDetail";
 import QuickActionsFab, { type QuickAction } from "./components/QuickActionsFab";
 import TargetFormModal from "./components/TargetFormModal";
@@ -72,6 +74,7 @@ const menuItems = ([
   { type: "divider" as const },
   { key: "/targets", icon: <CloudServerOutlined />, label: "上游" },
   { key: "/prompts", icon: <AppstoreOutlined />, label: "提示词库" },
+  { key: "/schedules", icon: <ClockCircleOutlined />, label: "定时任务" },
   { key: "/attacks", icon: <ExperimentOutlined />, label: "攻击用例" },
   // { key: '/prices', icon: <DollarOutlined />, label: '模型定价' },
   { key: "/settings", icon: <SettingOutlined />, label: "设置" },
@@ -131,6 +134,7 @@ function Shell({ children }: { children: React.ReactNode }) {
     if (p.startsWith("/authenticity")) return ["/authenticity/new"];
     if (p.startsWith("/image-detection")) return ["/image-detection/new"];
     if (p.startsWith("/claude/signature")) return ["/claude/signature"];
+    if (p.startsWith("/schedules")) return ["/schedules"];
     if (p.startsWith("/stress")) return ["/stress/new"];
     if (p.startsWith("/cache-hit")) return ["/cache-hit/new"];
     return [];
@@ -221,6 +225,7 @@ export default function App() {
                 <Route path="/runs/:id" element={<RunDetail />} />
                 <Route path="/targets" element={<Targets />} />
                 <Route path="/prompts" element={<Prompts />} />
+                <Route path="/schedules" element={<Schedules />} />
                 <Route path="/attacks" element={<Attacks />} />
                 <Route path="/prices" element={<Prices />} />
                 <Route path="/settings" element={<Settings />} />

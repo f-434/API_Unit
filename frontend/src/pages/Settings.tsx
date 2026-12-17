@@ -9,6 +9,7 @@ import { api } from '../api'
 import type { TokenFamilyNode } from '../types'
 import { EllipsisText, PageHeader } from '../components/common'
 import AuthenticityHostedSettings from '../components/AuthenticityHostedSettings'
+import EmailSettings from '../components/EmailSettings'
 import { fmtDuration } from '../format'
 import { sanitizeModelKey } from '../tokenmeta'
 
@@ -396,6 +397,8 @@ export default function Settings() {
       </div>
 
       <AuthenticityHostedSettings />
+
+      <EmailSettings />
 
       <div className="panel">
         <div className="panel-title">数据清理</div>

@@ -26,6 +26,7 @@ import (
 	"apiunit/internal/netguard"
 	"apiunit/internal/protocol"
 	"apiunit/internal/requestdiff"
+	"apiunit/internal/scheduler"
 	"apiunit/internal/secret"
 	"apiunit/internal/seed"
 	"apiunit/internal/store"
@@ -112,6 +113,9 @@ func main() {
 	manager.Register(imagedetection.New(st, imagedetection.ImageDir(cfg.DataDir)))
 	manager.Register(claudesignature.New(st))
 
+	schedCtx, schedCancel := context.WithCancel(context.Background())
+	scheduler.New(st, manager).Start(schedCtx)
+
 	srv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           api.New(cfg, st, manager, counter, client, box).Router(),
@@ -133,6 +137,7 @@ func main() {
 
 	<-stop
 	log.Println("shutting down...")
+	schedCancel()
 	manager.Shutdown()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
