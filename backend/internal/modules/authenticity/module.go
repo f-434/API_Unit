@@ -216,6 +216,12 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("智力测试 temperature 必须在 0-2 之间")
 	}
 
+	if c.Checks.Advisor {
+		if err := normalizeAdvisorConfig(&c.Advisor); err != nil {
+			return nil, err
+		}
+	}
+
 	c.Hosted.Profile = strings.ToLower(strings.TrimSpace(c.Hosted.Profile))
 	switch c.Hosted.Profile {
 	case "":
@@ -294,7 +300,7 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 	}
 	anyCheck := c.Checks.Fingerprint || c.Checks.Source || c.Checks.Capability ||
 		c.Checks.Identity || c.Checks.Consistency || c.Checks.Signature ||
-		c.Checks.Tokenizer || c.Checks.Intelligence
+		c.Checks.Tokenizer || c.Checks.Intelligence || c.Checks.Advisor
 	if checksProvided && !anyCheck && !c.Hosted.Enabled && len(c.CustomProbes) == 0 {
 		return nil, fmt.Errorf("请至少启用一个检测项")
 	}
@@ -468,6 +474,9 @@ func notes(cfg *Config) []string {
 		if hasIntelMode(cfg.Intelligence.Modes, intelModeMath) {
 			out = append(out, "智力测试（数学逻辑）逐题校验模型输出的最终整数是否与内置题库答案一致；报告中的 IT2 汇总正确题数，单题原始输出保存在明细中。")
 		}
+	}
+	if cfg.Checks.Advisor {
+		out = append(out, "Claude Advisor Tool 测试通过 /v1/messages 发送 advisor 服务端工具请求，校验 HTTP 200、advisor 工具调用与结果块；任何非 200 响应均判定失败。该测试仅对 Claude 协议执行，非 Claude 目标记为 N/A。")
 	}
 	return out
 }

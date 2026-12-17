@@ -43,6 +43,7 @@ const (
 	GroupConsistency  = "consistency"
 	GroupSignature    = "signature"
 	GroupIntelligence = "intelligence"
+	GroupAdvisor      = "advisor"
 	GroupHosted       = "hosted"
 	GroupCustom       = "custom"
 )
@@ -62,6 +63,7 @@ type Config struct {
 	Checks       ChecksConfig       `json:"checks"`
 	Challenge    ChallengeConfig    `json:"challenge"`
 	Intelligence IntelligenceConfig `json:"intelligence"`
+	Advisor      AdvisorConfig      `json:"advisor"`
 	Hosted       HostedConfig       `json:"hosted"`
 	Thresholds   Thresholds         `json:"thresholds"`
 	// CustomProbes lets advanced users add protocol-agnostic probes without a
@@ -110,6 +112,24 @@ type ChecksConfig struct {
 	// Intelligence 是可选的“智力测试”：让模型生成一段 SVG 骑行动画，
 	// 检查输出是否为完整、可预览的 HTML/SVG。默认关闭。
 	Intelligence bool `json:"intelligence"`
+	// Advisor 是可选的“Claude Advisor Tool”测试：验证 Messages API 的
+	// advisor_20260301 服务端工具能被上游接受并实际返回建议。默认关闭。
+	Advisor bool `json:"advisor"`
+}
+
+// AdvisorConfig 控制 Claude Advisor Tool 测试的可调参数。默认值对应
+// advisor-tool-2026-03-01 beta；beta 名称、版本、工具定义和提示词都可在
+// 测试页修改，便于上游协议迭代时无需改代码。
+type AdvisorConfig struct {
+	ToolType         string `json:"toolType,omitempty"`
+	ToolName         string `json:"toolName,omitempty"`
+	AdvisorModel     string `json:"advisorModel,omitempty"`
+	MaxUses          int    `json:"maxUses,omitempty"`
+	AdvisorMaxTokens int    `json:"advisorMaxTokens,omitempty"`
+	MaxTokens        int    `json:"maxTokens,omitempty"`
+	Prompt           string `json:"prompt,omitempty"`
+	BetaHeader       string `json:"betaHeader,omitempty"`
+	AnthropicVersion string `json:"anthropicVersion,omitempty"`
 }
 
 // IntelligenceConfig 控制智力测试。Modes 多选 svg / math：
@@ -299,6 +319,8 @@ func groupName(g string) string {
 		return "思维签名真实性"
 	case GroupIntelligence:
 		return "智力测试"
+	case GroupAdvisor:
+		return "Claude Advisor Tool"
 	case GroupHosted:
 		return "工具调用情况"
 	case GroupCustom:

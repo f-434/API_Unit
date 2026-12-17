@@ -15,8 +15,9 @@ func (s *Server) handleAuthenticityConfigGet(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"settings":  authenticity.MaskHostedSettings(settings),
-		"mathTasks": authenticity.IntelMathTaskOptions(),
+		"settings":        authenticity.MaskHostedSettings(settings),
+		"mathTasks":       authenticity.IntelMathTaskOptions(),
+		"advisorDefaults": authenticity.DefaultAdvisorConfig(),
 	})
 }
 

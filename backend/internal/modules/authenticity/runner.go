@@ -143,6 +143,10 @@ func runModel(ctx context.Context, sess *engine.Session, st *store.Store, cfg *C
 		r.stage("智力测试")
 		r.runIntelligence()
 	}
+	if cfg.Checks.Advisor {
+		r.stage("Claude Advisor Tool")
+		r.runAdvisorCheck()
+	}
 	if cfg.Hosted.Enabled && (r.hosted.MCP.ServerURL != "" || r.hosted.Proof.BaseURL != "") {
 		r.stage("工具调用（MCP / 证明页）")
 		r.runHosted()
@@ -273,7 +277,7 @@ func countChecks(checks []CheckReport) (pass, fail, na, total int) {
 }
 
 func dimensions(checks []CheckReport) []DimensionReport {
-	order := []string{GroupFingerprint, GroupSource, GroupCapability, GroupIdentity, GroupConsistency, GroupSignature, GroupIntelligence, GroupHosted, GroupCustom}
+	order := []string{GroupFingerprint, GroupSource, GroupCapability, GroupIdentity, GroupConsistency, GroupSignature, GroupIntelligence, GroupAdvisor, GroupHosted, GroupCustom}
 	index := map[string]*DimensionReport{}
 	out := make([]DimensionReport, 0, len(order))
 	for _, g := range order {
