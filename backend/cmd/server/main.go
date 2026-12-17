@@ -114,11 +114,14 @@ func main() {
 	manager.Register(claudesignature.New(st))
 
 	schedCtx, schedCancel := context.WithCancel(context.Background())
-	scheduler.New(st, manager).Start(schedCtx)
+	sched := scheduler.New(st, manager)
+	sched.Start(schedCtx)
+	apiSrv := api.New(cfg, st, manager, counter, client, box)
+	apiSrv.SetScheduler(sched)
 
 	srv := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           api.New(cfg, st, manager, counter, client, box).Router(),
+		Handler:           apiSrv.Router(),
 		ReadHeaderTimeout: 15 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}

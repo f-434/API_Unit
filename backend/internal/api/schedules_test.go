@@ -91,6 +91,19 @@ func TestSchedulesAPIAndEmailSettings(t *testing.T) {
 	}, nil); code != http.StatusBadRequest {
 		t.Fatalf("invalid cron HTTP %d", code)
 	}
+	// 模块配置非法时保存阶段就应拒绝，而不是等定时触发才失败。
+	if code := doJSON(t, http.MethodPost, ts.URL+"/api/schedules", map[string]any{
+		"name": "invalid-module-config", "schedule": "0 9 * * *",
+		"targets": []any{map[string]any{"targetId": target.ID, "models": []string{"gpt-4o-test"}}},
+		"modules": []string{"authenticity"},
+		"moduleConfigs": map[string]any{"authenticity": map[string]any{"checks": map[string]any{
+			"fingerprint": false, "source": false, "capability": false, "identity": false,
+			"consistency": false, "signature": false, "tokenizer": false,
+			"intelligence": false, "advisor": false,
+		}}},
+	}, nil); code != http.StatusBadRequest {
+		t.Fatalf("invalid module config HTTP %d", code)
+	}
 
 	// 邮件密码只加密保存，接口只返回是否已配置。
 	var emailRes struct {

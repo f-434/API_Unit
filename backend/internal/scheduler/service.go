@@ -20,6 +20,7 @@ type Service struct {
 	st       *store.Store
 	manager  *engine.Manager
 	interval time.Duration
+	baseCtx  context.Context
 	mu       sync.Mutex
 	running  map[string]bool
 }
@@ -34,10 +35,35 @@ func New(st *store.Store, manager *engine.Manager) *Service {
 
 // Start 启动后台调度循环；ctx 取消后退出。
 func (s *Service) Start(ctx context.Context) {
+	s.baseCtx = ctx
 	if err := s.st.ResetScheduledTaskRunning(); err != nil {
 		log.Printf("reset scheduled tasks: %v", err)
 	}
 	go s.loop(ctx)
+}
+
+// RunNow 立即执行一次定时任务，不改变已启动任务的 Cron 下次触发时间。
+func (s *Service) RunNow(id string) error {
+	task, err := s.st.GetScheduledTask(id)
+	if err != nil {
+		return fmt.Errorf("定时任务不存在")
+	}
+	if !s.claim(id) {
+		return fmt.Errorf("任务正在执行中")
+	}
+	if err := s.st.MarkScheduledTaskRunning(id, time.Now().UnixMilli(), task.NextRunAt); err != nil {
+		s.release(id)
+		return err
+	}
+	ctx := s.baseCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	go func(t model.ScheduledTask) {
+		defer s.release(t.ID)
+		s.execute(ctx, t, true)
+	}(*task)
+	return nil
 }
 
 func (s *Service) loop(ctx context.Context) {
@@ -75,7 +101,7 @@ func (s *Service) Tick(ctx context.Context) {
 		cron, err := ParseCron(task.Schedule)
 		if err != nil {
 			s.release(task.ID)
-			_ = s.st.FinishScheduledTaskRun(task.ID, "failed", "Cron 表达式无效: "+err.Error(), nil, 0)
+			_ = s.st.FinishScheduledTaskRun(task.ID, "failed", "Cron 表达式无效: "+err.Error(), "skipped", "", nil, 0)
 			continue
 		}
 		next := cron.Next(now)
@@ -90,7 +116,7 @@ func (s *Service) Tick(ctx context.Context) {
 		}
 		go func(t model.ScheduledTask) {
 			defer s.release(t.ID)
-			s.execute(ctx, t)
+			s.execute(ctx, t, false)
 		}(task)
 	}
 }
@@ -111,7 +137,7 @@ func (s *Service) release(id string) {
 	delete(s.running, id)
 }
 
-func (s *Service) execute(ctx context.Context, task model.ScheduledTask) {
+func (s *Service) execute(ctx context.Context, task model.ScheduledTask, preserveNext bool) {
 	results := make([]model.ScheduleRunResult, 0, len(task.Modules)*len(task.Targets))
 	for _, kind := range task.Modules {
 		if ctx.Err() != nil {
@@ -140,9 +166,12 @@ func (s *Service) execute(ctx context.Context, task model.ScheduledTask) {
 			notes = append(notes, fmt.Sprintf("%s/%s: %s", r.Title, r.TargetName, r.Error))
 		}
 	}
+	emailStatus, mailError := "skipped", ""
 	if task.NotifyEmail {
+		emailStatus = "sent"
 		if err := s.sendTaskEmail(ctx, task, results); err != nil {
-			notes = append(notes, "邮件通知: "+err.Error())
+			emailStatus = "failed"
+			mailError = err.Error()
 		}
 	}
 	nextMs := int64(0)
@@ -150,14 +179,33 @@ func (s *Service) execute(ctx context.Context, task model.ScheduledTask) {
 	schedule := task.Schedule
 	if latest, err := s.st.GetScheduledTask(task.ID); err == nil && latest != nil {
 		schedule = latest.Schedule
+		if preserveNext {
+			if latest.Enabled {
+				nextMs = latest.NextRunAt
+				// 原计划时间已过时顺延到下一周期，避免手动执行后紧接着重复触发。
+				if nextMs <= time.Now().UnixMilli() {
+					if cron, err := ParseCron(schedule); err == nil {
+						if next := cron.Next(time.Now()); !next.IsZero() {
+							nextMs = next.UnixMilli()
+						}
+					}
+				}
+			}
+			s.finishRun(task.ID, status, strings.Join(notes, "；"), emailStatus, mailError, results, nextMs)
+			return
+		}
 	}
 	if cron, err := ParseCron(schedule); err == nil {
 		if next := cron.Next(time.Now()); !next.IsZero() {
 			nextMs = next.UnixMilli()
 		}
 	}
-	if err := s.st.FinishScheduledTaskRun(task.ID, status, strings.Join(notes, "；"), results, nextMs); err != nil {
-		log.Printf("finish scheduled task %s: %v", task.ID, err)
+	s.finishRun(task.ID, status, strings.Join(notes, "；"), emailStatus, mailError, results, nextMs)
+}
+
+func (s *Service) finishRun(id, status, errMsg, emailStatus, mailError string, results []model.ScheduleRunResult, nextMs int64) {
+	if err := s.st.FinishScheduledTaskRun(id, status, errMsg, emailStatus, mailError, results, nextMs); err != nil {
+		log.Printf("finish scheduled task %s: %v", id, err)
 	}
 }
 
@@ -172,7 +220,13 @@ func (s *Service) runOne(ctx context.Context, task model.ScheduledTask, kind mod
 		Kind: kind, Title: s.manager.Title(kind), TargetID: target.TargetID,
 		TargetName: targetName, Models: append([]string{}, target.Models...),
 	}
-	raw, err := BuildRunConfig(s.st, kind, target)
+	var override map[string]any
+	if task.ModuleConfigs != nil {
+		if m, ok := task.ModuleConfigs[string(kind)].(map[string]any); ok {
+			override = m
+		}
+	}
+	raw, err := BuildRunConfig(s.st, s.manager, kind, target, override)
 	if err != nil {
 		res.Status = string(model.StatusFailed)
 		res.Error = err.Error()
@@ -275,7 +329,7 @@ func (s *Service) sendTaskEmail(ctx context.Context, task model.ScheduledTask, r
 	if err := requireEmailConfig(cfg); err != nil {
 		return fmt.Errorf("邮件服务未配置完整: %w", err)
 	}
-	subject, htmlBody, textBody := BuildTaskEmail(task, results, time.Now(), s.manager)
+	subject, htmlBody, textBody := BuildTaskEmail(task, results, time.Now(), cfg.SiteURL, s.manager)
 	return SendEmail(ctx, cfg, subject, htmlBody, textBody)
 }
 
@@ -299,9 +353,10 @@ func statusLabel(status string) string {
 }
 
 // BuildTaskEmail 生成定时任务结果邮件的主题、HTML 正文与纯文本正文。
-func BuildTaskEmail(task model.ScheduledTask, results []model.ScheduleRunResult, runAt time.Time, manager *engine.Manager) (string, string, string) {
+func BuildTaskEmail(task model.ScheduledTask, results []model.ScheduleRunResult, runAt time.Time, siteURL string, manager *engine.Manager) (string, string, string) {
 	overall := scheduleOverallStatus(results)
-	subject := fmt.Sprintf("[API Unit] 定时任务「%s」%s", task.Name, statusLabel(overall))
+	overallLabel := statusLabel(overall)
+	subject := fmt.Sprintf("[API Unit] 定时任务结果：%s（%s）", task.Name, overallLabel)
 	modules := make([]string, 0, len(task.Modules))
 	for _, kind := range task.Modules {
 		title := ""
@@ -321,35 +376,85 @@ func BuildTaskEmail(task model.ScheduledTask, results []model.ScheduleRunResult,
 		}
 		targetLines = append(targetLines, fmt.Sprintf("%s：%s", name, strings.Join(t.Models, "、")))
 	}
+	var totalReq, totalSuccess, totalFailed int64
+	for _, r := range results {
+		totalReq += r.Total
+		totalSuccess += r.Success
+		totalFailed += r.Failed
+	}
 
 	var text strings.Builder
 	fmt.Fprintf(&text, "任务：%s\n", task.Name)
-	fmt.Fprintf(&text, "状态：%s\n", statusLabel(overall))
+	fmt.Fprintf(&text, "状态：%s\n", overallLabel)
 	fmt.Fprintf(&text, "执行时间：%s\n", runAt.Format("2006-01-02 15:04:05"))
 	fmt.Fprintf(&text, "测试项目：%s\n", strings.Join(modules, "、"))
-	fmt.Fprintf(&text, "目标与模型：%s\n\n", strings.Join(targetLines, "；"))
+	fmt.Fprintf(&text, "目标与模型：%s\n", strings.Join(targetLines, "；"))
+	fmt.Fprintf(&text, "汇总：%d 项运行，请求 %d，成功 %d，失败 %d\n\n", len(results), totalReq, totalSuccess, totalFailed)
 	for i, r := range results {
 		title := r.Title
 		if title == "" {
 			title = string(r.Kind)
 		}
-		fmt.Fprintf(&text, "%d. %s | %s | %s | %s\n", i+1, title, r.TargetName, strings.Join(r.Models, "、"), statusLabel(r.Status))
+		fmt.Fprintf(&text, "%d) %s｜%s｜%s｜%s\n", i+1, title, r.TargetName, strings.Join(r.Models, "、"), statusLabel(r.Status))
+		fmt.Fprintf(&text, "   请求 %d / 成功 %d / 失败 %d / 成功率 %.1f%% / 耗时 %s\n",
+			r.Total, r.Success, r.Failed, r.SuccessRate, formatDuration(r.ElapsedMs))
 		if r.Brief != "" {
-			fmt.Fprintf(&text, "   %s\n", r.Brief)
+			fmt.Fprintf(&text, "   关键结果：%s\n", r.Brief)
 		}
 		if r.Error != "" {
 			fmt.Fprintf(&text, "   错误：%s\n", r.Error)
 		}
+		if r.RunID != "" && strings.TrimSpace(siteURL) != "" {
+			fmt.Fprintf(&text, "   测试报告：%s/runs/%s\n", strings.TrimRight(siteURL, "/"), r.RunID)
+		}
 	}
 
+	esc := html.EscapeString
+	statusColor, statusBg := "#16a34a", "#ecfdf5"
+	switch overall {
+	case "failed":
+		statusColor, statusBg = "#dc2626", "#fef2f2"
+	case "partial":
+		statusColor, statusBg = "#d97706", "#fffbeb"
+	case "stopped", "interrupted":
+		statusColor, statusBg = "#4e5969", "#f2f3f5"
+	}
 	var h strings.Builder
-	h.WriteString(`<div style="font-family:-apple-system,Segoe UI,Microsoft YaHei,sans-serif;color:#1d2129;font-size:14px;line-height:1.6">`)
-	fmt.Fprintf(&h, `<h2 style="font-size:18px;margin:0 0 12px">定时任务：%s</h2>`, html.EscapeString(task.Name))
-	fmt.Fprintf(&h, `<p style="margin:0 0 4px"><b>状态：</b>%s　<b>执行时间：</b>%s</p>`, html.EscapeString(statusLabel(overall)), html.EscapeString(runAt.Format("2006-01-02 15:04:05")))
-	fmt.Fprintf(&h, `<p style="margin:0 0 4px"><b>测试项目：</b>%s</p>`, html.EscapeString(strings.Join(modules, "、")))
-	fmt.Fprintf(&h, `<p style="margin:0 0 12px"><b>目标与模型：</b>%s</p>`, html.EscapeString(strings.Join(targetLines, "；")))
-	h.WriteString(`<table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;width:100%;font-size:13px">`)
-	h.WriteString(`<tr style="background:#f5f7fa"><th align="left">测试项目</th><th align="left">渠道</th><th align="left">模型</th><th align="left">状态</th><th align="left">关键结果简报</th></tr>`)
+	h.WriteString(`<div style="margin:0;padding:24px;background:#f5f7fa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;color:#1d2129;font-size:14px;line-height:1.6">`)
+	h.WriteString(`<div style="max-width:920px;margin:0 auto;background:#ffffff;border:1px solid #e5e6eb;border-radius:14px;overflow:hidden">`)
+	// 顶部标题区
+	h.WriteString(`<div style="padding:22px 24px;background:#0f172a;color:#ffffff">`)
+	h.WriteString(`<div style="font-size:12px;letter-spacing:.6px;color:#94a3b8;text-transform:uppercase">API Unit 定时任务报告</div>`)
+	fmt.Fprintf(&h, `<div style="margin-top:6px;font-size:22px;font-weight:700;line-height:1.35">%s</div>`, esc(task.Name))
+	fmt.Fprintf(&h, `<div style="margin-top:12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center"><span style="display:inline-block;padding:2px 10px;border-radius:999px;background:%s;color:%s;font-size:12px;font-weight:600">%s</span><span style="color:#cbd5e1;font-size:12px">%s</span></div>`,
+		statusBg, statusColor, esc(overallLabel), esc(runAt.Format("2006-01-02 15:04:05")))
+	h.WriteString(`</div>`)
+	h.WriteString(`<div style="padding:20px 24px">`)
+	// 信息卡片
+	h.WriteString(`<table role="presentation" cellspacing="0" cellpadding="0" style="width:100%;border-collapse:separate;border-spacing:0 6px">`)
+	fmt.Fprintf(&h, `<tr><td style="width:96px;color:#86909c;font-size:13px;vertical-align:top">测试项目</td><td style="font-size:13px;color:#1d2129">%s</td></tr>`, esc(strings.Join(modules, "、")))
+	fmt.Fprintf(&h, `<tr><td style="color:#86909c;font-size:13px;vertical-align:top">目标与模型</td><td style="font-size:13px;color:#1d2129">%s</td></tr>`, esc(strings.Join(targetLines, "；")))
+	h.WriteString(`</table>`)
+	// 汇总指标
+	h.WriteString(`<table role="presentation" cellspacing="0" cellpadding="0" style="width:100%;border-collapse:collapse;margin:16px 0 18px"><tr>`)
+	metrics := []struct{ label, value string }{
+		{"运行项", fmt.Sprintf("%d", len(results))},
+		{"请求总数", fmt.Sprintf("%d", totalReq)},
+		{"成功", fmt.Sprintf("%d", totalSuccess)},
+		{"失败", fmt.Sprintf("%d", totalFailed)},
+	}
+	for _, m := range metrics {
+		fmt.Fprintf(&h, `<td style="width:25%%;padding:12px 14px;background:#f7f8fa;border:1px solid #eef0f3"><div style="font-size:12px;color:#86909c">%s</div><div style="font-size:20px;font-weight:700;color:#1d2129;margin-top:2px">%s</div></td>`, esc(m.label), esc(m.value))
+	}
+	h.WriteString(`</tr></table>`)
+	// 结果表
+	h.WriteString(`<div style="font-size:15px;font-weight:700;margin:0 0 8px">结果明细</div>`)
+	h.WriteString(`<table cellspacing="0" cellpadding="0" style="width:100%;border-collapse:collapse;font-size:12.5px;border:1px solid #e5e6eb;border-radius:8px;overflow:hidden">`)
+	h.WriteString(`<tr style="background:#f5f7fa;color:#4e5969;text-align:left">`)
+	for _, col := range []string{"测试项目", "渠道 / 模型", "状态", "请求", "成功 / 失败", "成功率", "耗时", "关键结果简报", "报告"} {
+		fmt.Fprintf(&h, `<th style="padding:8px 8px;border-bottom:1px solid #e5e6eb;font-weight:600;white-space:nowrap">%s</th>`, col)
+	}
+	h.WriteString(`</tr>`)
 	for _, r := range results {
 		title := r.Title
 		if title == "" {
@@ -362,11 +467,45 @@ func BuildTaskEmail(task model.ScheduledTask, results []model.ScheduleRunResult,
 			}
 			brief += "错误：" + r.Error
 		}
-		fmt.Fprintf(&h, `<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>`,
-			html.EscapeString(title), html.EscapeString(r.TargetName), html.EscapeString(strings.Join(r.Models, "、")),
-			html.EscapeString(statusLabel(r.Status)), html.EscapeString(brief))
+		if brief == "" {
+			brief = "-"
+		}
+		rc, rb := "#16a34a", "#ecfdf5"
+		switch r.Status {
+		case string(model.StatusFailed):
+			rc, rb = "#dc2626", "#fef2f2"
+		case string(model.StatusStopped), string(model.StatusInterrupted):
+			rc, rb = "#4e5969", "#f2f3f5"
+		}
+		h.WriteString(`<tr>`)
+		fmt.Fprintf(&h, `<td style="padding:8px 8px;border-bottom:1px solid #f0f1f3;font-weight:600;vertical-align:top">%s</td>`, esc(title))
+		fmt.Fprintf(&h, `<td style="padding:8px 8px;border-bottom:1px solid #f0f1f3;vertical-align:top"><div>%s</div><div style="color:#86909c;font-size:11.5px;margin-top:2px">%s</div></td>`,
+			esc(r.TargetName), esc(strings.Join(r.Models, "、")))
+		fmt.Fprintf(&h, `<td style="padding:8px 8px;border-bottom:1px solid #f0f1f3;vertical-align:top"><span style="display:inline-block;padding:1px 7px;border-radius:999px;background:%s;color:%s;font-size:11.5px;white-space:nowrap">%s</span></td>`,
+			rb, rc, esc(statusLabel(r.Status)))
+		fmt.Fprintf(&h, `<td style="padding:8px 8px;border-bottom:1px solid #f0f1f3;vertical-align:top">%d</td>`, r.Total)
+		failColor := "#86909c"
+		if r.Failed > 0 {
+			failColor = "#dc2626"
+		}
+		fmt.Fprintf(&h, `<td style="padding:8px 8px;border-bottom:1px solid #f0f1f3;vertical-align:top"><span style="color:#16a34a">%d</span> / <span style="color:%s">%d</span></td>`,
+			r.Success, failColor, r.Failed)
+		fmt.Fprintf(&h, `<td style="padding:8px 8px;border-bottom:1px solid #f0f1f3;vertical-align:top;white-space:nowrap">%.1f%%</td>`, r.SuccessRate)
+		fmt.Fprintf(&h, `<td style="padding:8px 8px;border-bottom:1px solid #f0f1f3;vertical-align:top;white-space:nowrap;color:#4e5969">%s</td>`, esc(formatDuration(r.ElapsedMs)))
+		fmt.Fprintf(&h, `<td style="padding:8px 8px;border-bottom:1px solid #f0f1f3;vertical-align:top;color:#4e5969">%s</td>`, esc(brief))
+		if r.RunID != "" && strings.TrimSpace(siteURL) != "" {
+			reportURL := strings.TrimRight(siteURL, "/") + "/runs/" + r.RunID
+			fmt.Fprintf(&h, `<td style="padding:8px 8px;border-bottom:1px solid #f0f1f3;vertical-align:top"><a href="%s" target="_blank" rel="noopener" style="display:inline-block;padding:4px 10px;border-radius:6px;background:#165dff;color:#ffffff;text-decoration:none;font-size:12px;white-space:nowrap">查看报告</a></td>`, esc(reportURL))
+		} else {
+			h.WriteString(`<td style="padding:8px 8px;border-bottom:1px solid #f0f1f3;vertical-align:top;color:#86909c">-</td>`)
+		}
+		h.WriteString(`</tr>`)
 	}
-	h.WriteString(`</table></div>`)
+	h.WriteString(`</table>`)
+	h.WriteString(`<div style="margin-top:16px;padding:10px 12px;background:#f7f8fa;border-radius:8px;color:#86909c;font-size:12px">成功率为单项运行的成功请求占比；详细请求与响应可在 API Unit 测试历史中查看。</div>`)
+	h.WriteString(`</div>`)
+	h.WriteString(`<div style="padding:12px 24px;border-top:1px solid #eef0f3;color:#86909c;font-size:12px">由 API Unit 自动发送</div>`)
+	h.WriteString(`</div></div>`)
 	return subject, h.String(), text.String()
 }
 
@@ -383,11 +522,18 @@ func BuildBrief(kind model.RunKind, summary model.RunSummary) string {
 	case model.KindStress:
 		parts = append(parts, fmt.Sprintf("QPS %.2f，RPM %.2f", summary.QPS, summary.RPM))
 	case model.KindInjection:
-		parts = append(parts, fmt.Sprintf("ASR %.1f%%", summary.ASR))
+		if overall := mapField(data, "overall"); overall != nil {
+			parts = append(parts, fmt.Sprintf("用例 %d，注入成功 %d，已防御 %d，无法判定 %d，错误 %d，ASR %.1f%%",
+				intField(overall, "total"), intField(overall, "success"), intField(overall, "blocked"),
+				intField(overall, "unclear"), intField(overall, "errors"), floatField(overall, "asr")))
+		} else {
+			parts = append(parts, fmt.Sprintf("ASR %.1f%%", summary.ASR))
+		}
 	case model.KindCacheHit:
 		if inner != nil {
-			parts = append(parts, fmt.Sprintf("命中率 %.1f%%，缓存占比 %.1f%%",
-				floatField(inner, "hitRate"), floatField(inner, "cacheRate")))
+			parts = append(parts, fmt.Sprintf("实测成功 %d，命中 %d，命中率 %.1f%%，缓存占比 %.1f%%，平均延迟 %.0f ms",
+				intField(inner, "succeeded"), intField(inner, "hits"), floatField(inner, "hitRate"),
+				floatField(inner, "cacheRate"), floatField(inner, "avgLatencyMs")))
 		}
 	case model.KindAuthenticity:
 		if inner != nil {
@@ -407,19 +553,27 @@ func BuildBrief(kind model.RunKind, summary model.RunSummary) string {
 		}
 	case model.KindImageDetection:
 		if inner != nil {
-			parts = append(parts, fmt.Sprintf("通过 %d，失败 %d，N/A %d，C2PA 检出 %d，SynthID 检出 %d",
-				intField(inner, "passed"), intField(inner, "failed"), intField(inner, "na"),
-				intField(inner, "c2paDetected"), intField(inner, "synthIdDetected")))
+			parts = append(parts, fmt.Sprintf("模型 %d，测试项 %d，通过 %d，失败 %d，N/A %d，C2PA 检出 %d，SynthID 检出 %d",
+				intField(inner, "models"), intField(inner, "phases"), intField(inner, "passed"), intField(inner, "failed"),
+				intField(inner, "na"), intField(inner, "c2paDetected"), intField(inner, "synthIdDetected")))
 		}
 	case model.KindTokenAudit:
 		if data != nil {
-			if anomalies, ok := data["anomalies"].([]any); ok {
-				parts = append(parts, fmt.Sprintf("异常 %d 项，缺失 usage %d", len(anomalies), intField(data, "missingUsage")))
+			anomalies := 0
+			if list, ok := data["anomalies"].([]any); ok {
+				anomalies = len(list)
 			}
+			parts = append(parts, fmt.Sprintf("审计请求 %d，成功 %d，错误 %d，缺失 usage %d，异常 %d 项",
+				intField(data, "totalRequests"), intField(data, "success"), intField(data, "errors"),
+				intField(data, "missingUsage"), anomalies))
 		}
 	case model.KindRequestDiff:
 		if data != nil {
 			parts = append(parts, fmt.Sprintf("快照 %d，发现 %d 项", intField(data, "snapshotCount"), intField(data, "findingCount")))
+			if audit := mapField(data, "audit"); audit != nil {
+				parts = append(parts, fmt.Sprintf("审计请求 %d，成功 %d，错误 %d",
+					intField(audit, "totalRequests"), intField(audit, "success"), intField(audit, "errors")))
+			}
 		}
 	}
 	if summary.ElapsedMs > 0 {

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -30,6 +31,8 @@ type EmailConfig struct {
 	Password string   `json:"password,omitempty"`
 	From     string   `json:"from"`
 	To       []string `json:"to"`
+	// SiteURL 是 API Unit 的外部访问地址，用于生成邮件中的测试报告直达链接。
+	SiteURL string `json:"siteUrl,omitempty"`
 }
 
 // EmailConfigView 是返回给前端的脱敏配置。
@@ -41,6 +44,7 @@ type EmailConfigView struct {
 	Username    string   `json:"username"`
 	From        string   `json:"from"`
 	To          []string `json:"to"`
+	SiteURL     string   `json:"siteUrl"`
 	HasPassword bool     `json:"hasPassword"`
 }
 
@@ -76,6 +80,18 @@ func normalizeEmailConfig(c *EmailConfig) error {
 		return fmt.Errorf("SMTP 端口无效")
 	}
 	c.Username = strings.TrimSpace(c.Username)
+	c.SiteURL = strings.TrimSpace(c.SiteURL)
+	if c.SiteURL != "" {
+		u, err := url.Parse(c.SiteURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("站点访问地址必须是 http:// 或 https:// 地址")
+		}
+		// 报告链接需要拼在站点根路径后，去掉 query 与 fragment 避免生成错误地址。
+		u.RawQuery = ""
+		u.ForceQuery = false
+		u.Fragment = ""
+		c.SiteURL = strings.TrimRight(u.String(), "/")
+	}
 	c.From = strings.TrimSpace(c.From)
 	if strings.ContainsAny(c.From, "\r\n") {
 		return fmt.Errorf("发件人地址无效")
@@ -168,7 +184,7 @@ func MaskEmailConfig(cfg EmailConfig) EmailConfigView {
 	return EmailConfigView{
 		Enabled: cfg.Enabled, Host: cfg.Host, Port: cfg.Port, Security: cfg.Security,
 		Username: cfg.Username, From: cfg.From, To: append([]string{}, cfg.To...),
-		HasPassword: cfg.Password != "",
+		SiteURL: cfg.SiteURL, HasPassword: cfg.Password != "",
 	}
 }
 

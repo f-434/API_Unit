@@ -81,6 +81,7 @@ const menuItems = ([
 ] as const).filter((i) => !("key" in i) || !HIDDEN_ROUTES.has(i.key));
 
 function Protected({ children }: { children: React.ReactNode }) {
+  const location = useLocation();
   const { data, isLoading } = useQuery({
     queryKey: ["authStatus"],
     queryFn: api.authStatus,
@@ -93,7 +94,7 @@ function Protected({ children }: { children: React.ReactNode }) {
     );
   }
   if (data?.authEnabled && !data.authenticated) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />;
   }
   return <>{children}</>;
 }

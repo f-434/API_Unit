@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -106,13 +107,30 @@ func TestBuildRunConfigsValidate(t *testing.T) {
 	}
 	target := model.ScheduleTaskTarget{TargetID: targetID, Models: []string{"gpt-4o-test"}}
 	for kind, mod := range modules {
-		raw, err := BuildRunConfig(st, kind, target)
+		raw, err := BuildRunConfig(st, nil, kind, target, nil)
 		if err != nil {
 			t.Fatalf("%s build config: %v", kind, err)
 		}
 		if _, err := mod.Validate(raw); err != nil {
 			t.Fatalf("%s validate: %v\nconfig=%s", kind, err, string(raw))
 		}
+	}
+	// 模块参数覆盖会深度合并到默认配置，未覆盖字段保持默认值。
+	merged, err := BuildRunConfig(st, nil, model.KindStress, target, map[string]any{
+		"request": map[string]any{"prompt": "自定义提示词", "maxTokens": float64(123)},
+		"load":    map[string]any{"totalRequests": float64(9)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(merged, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	req := cfg["request"].(map[string]any)
+	load := cfg["load"].(map[string]any)
+	if req["prompt"] != "自定义提示词" || req["maxTokens"] != float64(123) || load["totalRequests"] != float64(9) || load["concurrency"] != float64(2) {
+		t.Fatalf("merged config = %v", cfg)
 	}
 }
 
@@ -121,11 +139,15 @@ func TestEmailConfigAndMessage(t *testing.T) {
 	cfg.Host = "smtp.example.com"
 	cfg.From = "API Unit <noreply@example.com>"
 	cfg.To = []string{"a@example.com", "b@example.com", "a@example.com"}
+	cfg.SiteURL = "https://apiunit.example.com/?env=prod#frag"
 	if err := normalizeEmailConfig(&cfg); err != nil {
 		t.Fatal(err)
 	}
 	if len(cfg.To) != 2 {
 		t.Fatalf("to dedupe = %v", cfg.To)
+	}
+	if cfg.SiteURL != "https://apiunit.example.com" {
+		t.Fatalf("site url normalized = %q", cfg.SiteURL)
 	}
 	if err := normalizeEmailConfig(&EmailConfig{Host: "smtp.example.com", From: "bad\r\n", To: []string{"a@example.com"}}); err == nil {
 		t.Fatal("invalid from must be rejected")
@@ -149,7 +171,7 @@ func TestBuildTaskEmailAndBrief(t *testing.T) {
 		TargetID: "t1", TargetName: "上游A", Models: []string{"claude-sonnet-5"},
 		Status: "completed", Brief: "通过 2，可疑 0；时间戳：有 2，当前 2",
 	}}
-	subject, htmlBody, textBody := BuildTaskEmail(task, results, time.Now(), nil)
+	subject, htmlBody, textBody := BuildTaskEmail(task, results, time.Now(), "https://apiunit.example.com", nil)
 	if !strings.Contains(subject, "巡检<test>") || !strings.Contains(subject, "完成") {
 		t.Fatalf("subject=%q", subject)
 	}
@@ -158,6 +180,12 @@ func TestBuildTaskEmailAndBrief(t *testing.T) {
 	}
 	if !strings.Contains(textBody, "上游A") || !strings.Contains(htmlBody, "时间戳：有 2") {
 		t.Fatalf("email body missing brief: %s", textBody)
+	}
+	if !strings.Contains(htmlBody, "https://apiunit.example.com/runs/r1") || !strings.Contains(htmlBody, "查看报告") {
+		t.Fatalf("email missing report link: %s", htmlBody)
+	}
+	if !strings.Contains(textBody, "https://apiunit.example.com/runs/r1") {
+		t.Fatalf("text email missing report link: %s", textBody)
 	}
 	brief := BuildBrief(model.KindClaudeSignature, model.RunSummary{
 		Total: 2, Success: 2, SuccessRate: 100, ElapsedMs: 1500,
@@ -214,9 +242,45 @@ func TestServiceTickRunsDueTask(t *testing.T) {
 			if got.LastRunAt == 0 || got.NextRunAt <= time.Now().UnixMilli() {
 				t.Fatalf("schedule state not advanced: %+v", got)
 			}
+			if got.EmailStatus != "skipped" {
+				t.Fatalf("email status = %q, want skipped", got.EmailStatus)
+			}
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatal("scheduled task did not finish")
+}
+
+func TestServiceRunNowDisabledTask(t *testing.T) {
+	st, targetID := testSchedulerStore(t)
+	manager := engine.NewManager(st, nil, nil, 2)
+	svc := New(st, manager)
+	task := &model.ScheduledTask{
+		Name: "manual", Schedule: "0 9 * * *", Enabled: false,
+		NotifyEmail: false,
+		Targets:     []model.ScheduleTaskTarget{{TargetID: targetID, Models: []string{"gpt-4o-test"}}},
+		Modules:     []model.RunKind{model.KindTokenAudit},
+	}
+	if err := st.CreateScheduledTask(task); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RunNow(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := st.GetScheduledTask(task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.LastStatus == "failed" {
+			if got.LastRunAt == 0 || got.NextRunAt != 0 || got.EmailStatus != "skipped" {
+				t.Fatalf("manual run state = %+v", got)
+			}
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("manual run did not finish")
 }

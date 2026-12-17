@@ -6,7 +6,7 @@ import { api } from '../api'
 import type { EmailConfigView } from '../types'
 
 const defaults: EmailConfigView = {
-  enabled: false, host: '', port: 465, security: 'ssl', username: '', from: '', to: [], hasPassword: false,
+  enabled: false, host: '', port: 465, security: 'ssl', username: '', from: '', to: [], siteUrl: '', hasPassword: false,
 }
 
 function parseRecipients(text: string): string[] {
@@ -45,6 +45,7 @@ export default function EmailSettings() {
         password: password.trim(),
         from: cfg.from,
         to: parseRecipients(toText),
+        siteUrl: cfg.siteUrl,
       })
       const next = { ...defaults, ...res.settings }
       setCfg(next)
@@ -114,11 +115,22 @@ export default function EmailSettings() {
         </Col>
       </Row>
       <Row gutter={[14, 10]} align="bottom" style={{ marginTop: 4 }}>
-        <Col xs={24} lg={8}>
+        <Col xs={24} lg={10}>
+          <div className="field-label">站点访问地址（邮件报告链接）</div>
+          <Space.Compact style={{ width: '100%' }}>
+            <Input
+              value={cfg.siteUrl}
+              onChange={e => patch({ siteUrl: e.target.value })}
+              placeholder={window.location.origin}
+            />
+            <Button onClick={() => patch({ siteUrl: window.location.origin })}>填入当前地址</Button>
+          </Space.Compact>
+        </Col>
+        <Col xs={24} lg={7}>
           <div className="field-label">用户名</div>
           <Input value={cfg.username} onChange={e => patch({ username: e.target.value })} placeholder="SMTP 登录用户名" autoComplete="off" />
         </Col>
-        <Col xs={24} lg={8}>
+        <Col xs={24} lg={7}>
           <div className="field-label">密码 / 授权码</div>
           <Input.Password
             value={password}
@@ -127,7 +139,7 @@ export default function EmailSettings() {
             autoComplete="new-password"
           />
         </Col>
-        <Col xs={24} lg={8}>
+        <Col xs={24} lg={10}>
           <div className="field-label">收件人</div>
           <Input.TextArea
             autoSize={{ minRows: 1, maxRows: 3 }}

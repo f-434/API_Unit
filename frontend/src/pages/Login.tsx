@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Card, Form, Input } from 'antd'
 import { LockOutlined, ApiOutlined } from '@ant-design/icons'
@@ -7,16 +7,21 @@ import { api } from '../api'
 
 export default function Login() {
   const navigate = useNavigate()
+  const location = useLocation()
   const qc = useQueryClient()
+  const from = (() => {
+    const raw = (location.state as any)?.from
+    return typeof raw === 'string' && raw.startsWith('/') && !raw.startsWith('//') ? raw : '/'
+  })()
   const { data } = useQuery({ queryKey: ['authStatus'], queryFn: api.authStatus })
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
     if (data && !data.authEnabled) {
-      navigate('/', { replace: true })
+      navigate(from, { replace: true })
     }
-  }, [data, navigate])
+  }, [data, navigate, from])
 
   const submit = async (values: { password: string }) => {
     setLoading(true)
@@ -24,7 +29,7 @@ export default function Login() {
     try {
       await api.login(values.password)
       await qc.invalidateQueries({ queryKey: ['authStatus'] })
-      navigate('/', { replace: true })
+      navigate(from, { replace: true })
     } catch (e: any) {
       setError(e?.message || '登录失败')
     } finally {

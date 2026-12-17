@@ -18,8 +18,9 @@ func defaultRetry() engine.RetryPolicy {
 }
 
 // BuildRunConfig 根据定时任务勾选的模块、目标与模型生成该模块的默认运行配置。
-// 定时任务只选择模块与模型，具体参数使用各模块的轻量默认值。
-func BuildRunConfig(st *store.Store, kind model.RunKind, target model.ScheduleTaskTarget) (json.RawMessage, error) {
+// 前端传入的模块参数覆盖（override）会按字段深度合并到默认配置中；未修改的
+// 参数继续使用各模块的轻量默认值。
+func BuildRunConfig(st *store.Store, manager *engine.Manager, kind model.RunKind, target model.ScheduleTaskTarget, override map[string]any) (json.RawMessage, error) {
 	models := make([]string, 0, len(target.Models))
 	seen := map[string]bool{}
 	for _, m := range target.Models {
@@ -39,6 +40,24 @@ func BuildRunConfig(st *store.Store, kind model.RunKind, target model.ScheduleTa
 	}
 	label := strings.TrimSpace(targetInfo.Name)
 	retry := defaultRetry()
+
+	// 新模块只要实现可选接口即可自动接入定时任务，无需调度器逐个适配。
+	if manager != nil {
+		if mod := manager.Module(kind); mod != nil {
+			if provider, ok := mod.(engine.ScheduleConfigProvider); ok {
+				raw, err := provider.BuildScheduleConfig(st, target.TargetID, models)
+				if err != nil {
+					return nil, err
+				}
+				base := map[string]any{}
+				if err := json.Unmarshal(raw, &base); err != nil {
+					return nil, fmt.Errorf("模块默认配置解析失败: %w", err)
+				}
+				mergeOverride(base, override)
+				return json.Marshal(base)
+			}
+		}
+	}
 
 	var cfg any
 	switch kind {
@@ -166,7 +185,28 @@ func BuildRunConfig(st *store.Store, kind model.RunKind, target model.ScheduleTa
 	if err != nil {
 		return nil, err
 	}
-	return raw, nil
+	base := map[string]any{}
+	if err := json.Unmarshal(raw, &base); err != nil {
+		return nil, err
+	}
+	mergeOverride(base, override)
+	return json.Marshal(base)
+}
+
+// mergeOverride 深度合并用户覆盖参数；目标与模型仍由定时任务的目标选择控制。
+func mergeOverride(base, override map[string]any) {
+	for k, v := range override {
+		if k == "targets" || k == "targetId" || k == "models" {
+			continue
+		}
+		if vm, ok := v.(map[string]any); ok {
+			if bm, ok := base[k].(map[string]any); ok {
+				mergeOverride(bm, vm)
+				continue
+			}
+		}
+		base[k] = v
+	}
 }
 
 func modelSpecs(models []string) []any {

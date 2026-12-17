@@ -20,6 +20,7 @@ import (
 	"apiunit/internal/config"
 	"apiunit/internal/engine"
 	"apiunit/internal/protocol"
+	"apiunit/internal/scheduler"
 	"apiunit/internal/secret"
 	"apiunit/internal/store"
 	"apiunit/internal/tokens"
@@ -28,15 +29,19 @@ import (
 const sessionCookie = "apiunit_session"
 
 type Server struct {
-	cfg     *config.Config
-	store   *store.Store
-	manager *engine.Manager
-	counter *tokens.Counter
-	client  *protocol.Client
-	box     *secret.Box
-	started time.Time
-	login   *loginGuard
+	cfg       *config.Config
+	store     *store.Store
+	manager   *engine.Manager
+	counter   *tokens.Counter
+	client    *protocol.Client
+	box       *secret.Box
+	started   time.Time
+	login     *loginGuard
+	scheduler *scheduler.Service
 }
+
+// SetScheduler 注入后台定时任务服务，供“立即执行”接口触发任务。
+func (s *Server) SetScheduler(svc *scheduler.Service) { s.scheduler = svc }
 
 func New(cfg *config.Config, st *store.Store, manager *engine.Manager, counter *tokens.Counter, client *protocol.Client, box *secret.Box) *Server {
 	return &Server{cfg: cfg, store: st, manager: manager, counter: counter, client: client, box: box, started: time.Now(), login: newLoginGuard()}
@@ -70,6 +75,7 @@ func (s *Server) Router() http.Handler {
 		pr.Delete("/api/schedules/{id}", s.handleScheduleDelete)
 		pr.Post("/api/schedules/{id}/start", s.handleScheduleStart)
 		pr.Post("/api/schedules/{id}/stop", s.handleScheduleStop)
+		pr.Post("/api/schedules/{id}/run", s.handleScheduleRun)
 		pr.Get("/api/authenticity/config", s.handleAuthenticityConfigGet)
 		pr.Post("/api/authenticity/config", s.handleAuthenticityConfigSave)
 		pr.Get("/api/image-detection/config", s.handleImageDetectionConfigGet)
