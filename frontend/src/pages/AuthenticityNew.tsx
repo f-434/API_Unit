@@ -34,6 +34,7 @@ interface CheckState {
   signature: boolean
   tokenizer: boolean
   intelligence: boolean
+  advisor: boolean
   /** 工具调用由后端 hosted.enabled 控制，这里统一成一个模块开关。 */
   hosted: boolean
 }
@@ -47,8 +48,11 @@ const defaultChecks: CheckState = {
   signature: true,
   tokenizer: false,
   intelligence: false,
+  advisor: false,
   hosted: false,
 }
+
+const defaultAdvisorPrompt = '帮我设计一个高并发 Go Worker Pool，需要支持优雅关闭、任务重试和动态扩容。'
 
 /** 单个检测模块卡片：标题行即主开关，开启后在卡片内部展开该模块的配置区。 */
 function CheckModule({ id, label, checked, onChange, extra, children }: {
@@ -107,6 +111,7 @@ export default function AuthenticityNew() {
   // 设置默认值只在配置首次加载时应用；窗口重新聚焦触发配置刷新时不能
   // 覆盖用户在当前页面手工勾选的结果。
   const hostedDefaultsApplied = useRef(false)
+  const advisorDefaultsApplied = useRef(false)
 
   useEffect(() => {
     if (!hostedSettings || hostedDefaultsApplied.current) return
@@ -118,6 +123,26 @@ export default function AuthenticityNew() {
       return next
     })
   }, [hostedSettings, hostedReady])
+
+  useEffect(() => {
+    const a = configData?.advisorDefaults
+    if (!a || advisorDefaultsApplied.current) return
+    advisorDefaultsApplied.current = true
+    const patch: Record<string, any> = {}
+    const setIf = (field: string, value: any) => {
+      if (value !== undefined && value !== null && !form.isFieldTouched(field)) patch[field] = value
+    }
+    setIf('advAdvisorModel', a.advisorModel)
+    setIf('advMaxUses', a.maxUses)
+    setIf('advAdvisorMaxTokens', a.advisorMaxTokens)
+    setIf('advMaxTokens', a.maxTokens)
+    setIf('advToolType', a.toolType)
+    setIf('advToolName', a.toolName)
+    setIf('advBeta', a.betaHeader)
+    setIf('advAnthropicVersion', a.anthropicVersion)
+    setIf('advPrompt', a.prompt)
+    if (Object.keys(patch).length) form.setFieldsValue(patch)
+  }, [configData, form])
 
   const validRows = useMemo(
     () => rows.filter(r => r.targetId && r.models.length > 0),
@@ -142,6 +167,7 @@ export default function AuthenticityNew() {
       out.push(total > 1 ? `智力×${total}` : '智力')
     }
     if (checks.hosted) out.push('工具调用')
+    if (checks.advisor) out.push('Advisor')
     if (checks.tokenizer) out.push('分词器')
     return out
   }, [checks, intelModes, intelPrompts, intelMathTasks])
@@ -193,6 +219,7 @@ export default function AuthenticityNew() {
           signature: checks.signature,
           tokenizer: checks.tokenizer,
           intelligence: checks.intelligence,
+          advisor: checks.advisor,
         },
         thresholds: {
           tokenizerPct: Number(v.tokenizerPct || 25),
@@ -203,6 +230,17 @@ export default function AuthenticityNew() {
           mathTasks: v.intelMathTasks || undefined,
           maxTokens: Number(v.intelMaxTokens || 16384),
         },
+        advisor: checks.advisor ? {
+          toolType: v.advToolType || undefined,
+          toolName: v.advToolName || undefined,
+          advisorModel: v.advAdvisorModel || undefined,
+          maxUses: Number(v.advMaxUses || 3),
+          advisorMaxTokens: Number(v.advAdvisorMaxTokens || 4096),
+          maxTokens: Number(v.advMaxTokens || 16000),
+          prompt: v.advPrompt || undefined,
+          betaHeader: v.advBeta || undefined,
+          anthropicVersion: v.advAnthropicVersion || undefined,
+        } : undefined,
         hosted: {
           enabled: checks.hosted,
           profile: hostedSettings?.profile || 'generic',
@@ -242,6 +280,15 @@ export default function AuthenticityNew() {
           intelModes: ['svg', 'math'],
           intelPrompts: [intelPresets[0].value], intelMaxTokens: 16384,
           intelMathTasks: ['count_3_5_9'],
+          advAdvisorModel: 'claude-opus-5-5',
+          advMaxUses: 3,
+          advAdvisorMaxTokens: 4096,
+          advMaxTokens: 16000,
+          advToolType: 'advisor_20260301',
+          advToolName: 'advisor',
+          advBeta: 'advisor-tool-2026-03-01',
+          advAnthropicVersion: '2026-10-21',
+          advPrompt: defaultAdvisorPrompt,
         }}
       >
         <div className="panel">
@@ -324,6 +371,59 @@ export default function AuthenticityNew() {
             <CheckModule id="identity" label="模型身份特征" checked={checks.identity} onChange={v => setCheck('identity', v)} />
             <CheckModule id="consistency" label="数据一致性" checked={checks.consistency} onChange={v => setCheck('consistency', v)} />
             <CheckModule id="signature" label="思维签名真实性（Gemini）" checked={checks.signature} onChange={v => setCheck('signature', v)} />
+            <CheckModule id="advisor" label="Claude Advisor Tool（仅 Claude）" checked={checks.advisor} onChange={v => setCheck('advisor', v)}>
+              <Row gutter={[12, 12]} align="top">
+                <Col xs={24} lg={8}>
+                  <Form.Item name="advAdvisorModel" label="顾问模型" style={{ marginBottom: 0 }}>
+                    <Input placeholder="claude-opus-5-5" />
+                  </Form.Item>
+                </Col>
+                <Col xs={12} lg={4}>
+                  <Form.Item name="advMaxUses" label="max_uses" style={{ marginBottom: 0 }}>
+                    <InputNumber min={1} max={20} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+                <Col xs={12} lg={6}>
+                  <Form.Item name="advAdvisorMaxTokens" label="顾问 max_tokens" style={{ marginBottom: 0 }}>
+                    <InputNumber min={1024} max={32768} step={1024} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+                <Col xs={12} lg={6}>
+                  <Form.Item name="advMaxTokens" label="主模型 max_tokens" style={{ marginBottom: 0 }}>
+                    <InputNumber min={1024} max={32768} step={1024} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+              </Row>
+              <Row gutter={[12, 12]} align="top" style={{ marginTop: 12 }}>
+                <Col xs={12} lg={5}>
+                  <Form.Item name="advToolType" label="工具 type" style={{ marginBottom: 0 }}>
+                    <Input />
+                  </Form.Item>
+                </Col>
+                <Col xs={12} lg={4}>
+                  <Form.Item name="advToolName" label="工具 name" style={{ marginBottom: 0 }}>
+                    <Input />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} lg={8}>
+                  <Form.Item name="advBeta" label="anthropic-beta" style={{ marginBottom: 0 }}>
+                    <Input />
+                  </Form.Item>
+                </Col>
+                <Col xs={12} lg={7}>
+                  <Form.Item name="advAnthropicVersion" label="anthropic-version" style={{ marginBottom: 0 }}>
+                    <Input />
+                  </Form.Item>
+                </Col>
+              </Row>
+              <Row gutter={[12, 12]} align="top" style={{ marginTop: 12 }}>
+                <Col xs={24}>
+                  <Form.Item name="advPrompt" label="提示词" style={{ marginBottom: 0 }}>
+                    <Input.TextArea autoSize={{ minRows: 2, maxRows: 5 }} />
+                  </Form.Item>
+                </Col>
+              </Row>
+            </CheckModule>
             <CheckModule id="capability" label="能力挑战（本地工具回环）" checked={checks.capability} onChange={v => setCheck('capability', v)} />
             <CheckModule
               id="hosted"

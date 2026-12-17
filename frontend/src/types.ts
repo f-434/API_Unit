@@ -914,6 +914,18 @@ export interface AuthenticityMathTask {
   prompt: string
 }
 
+export interface AuthenticityAdvisorConfig {
+  toolType?: string
+  toolName?: string
+  advisorModel?: string
+  maxUses?: number
+  advisorMaxTokens?: number
+  maxTokens?: number
+  prompt?: string
+  betaHeader?: string
+  anthropicVersion?: string
+}
+
 export interface AuthenticityHostedConfig {
   profile: 'generic' | 't1y-legacy' | 'custom' | string
   defaultEnabled: boolean
