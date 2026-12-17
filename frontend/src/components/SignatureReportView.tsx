@@ -4,6 +4,11 @@ import type {
   Live, SignatureCheck, SignatureReport, SignatureRequest, SignatureVerdict,
 } from '../types'
 import { fmtCost, fmtDuration, fmtInt, fmtMs, fmtShortId, fmtTime } from '../format'
+import {
+  addSignatureTimeToSummary, emptySignatureTimeSummary, formatUtc8, signatureTimeInfo,
+  summarizeSignatureTime, timestampAbsText, timestampDiffText, timestampStatusColor, timestampStatusText,
+} from '../signatureTime'
+import type { SignatureTimeSummary } from '../signatureTime'
 import { CopyButton, EmptyPanel, Kpi, NotesCollapse } from './common'
 import { SignatureDetails, layoutText } from './SignatureDetails'
 
@@ -82,9 +87,21 @@ function parsedSummary(req: SignatureRequest) {
 
 function RequestDetail({ req }: { req: SignatureRequest }) {
   const usage = req.usage || { inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
+  const ts = signatureTimeInfo(req)
   return (
     // 展开行位于横向可滚动的宽表内，限制宽度避免描述列表被撑到 1900px 后裁切。
     <div style={{ maxWidth: 'calc(100vw - 340px)' }}>
+      <div style={{ border: '1px solid #e5e6eb', borderRadius: 10, padding: '10px 12px', marginBottom: 12, background: '#fafbfc' }}>
+        <Space wrap size={[18, 6]}>
+          <Space size={6}>
+            <b>签名时间</b>
+            <Tag color={timestampStatusColor(ts.status)}>{timestampStatusText(ts.status)}</Tag>
+          </Space>
+          <span>签名（UTC+8）：{ts.present ? <b className="small-mono">{ts.signedAt || '-'}</b> : <span className="muted">-</span>}</span>
+          <span>请求（UTC+8）：{formatUtc8(req.requestTime)}</span>
+          <span>差异：{ts.present ? <b className="small-mono">{timestampDiffText(ts.deltaMs)}</b> : <span className="muted">-</span>}</span>
+        </Space>
+      </div>
       <Descriptions size="small" bordered column={2} style={{ marginBottom: 12 }}>
         <Descriptions.Item label="请求 ID" span={2}>
           <Space size={6}>
@@ -161,9 +178,45 @@ export default function SignatureReportView({ report, live }: { report?: Signatu
   const s = report.summary
   const models = report.models || []
   const requests = report.requests || []
+  const tsSummary = typeof s.withTimestamp === 'number'
+    ? {
+      total: requests.length,
+      present: s.withTimestamp,
+      current: s.timestampCurrent || 0,
+      drift: s.timestampDrift || 0,
+      stale: s.timestampStale || 0,
+      missing: s.timestampMissing || 0,
+      none: s.timestampNone || 0,
+      maxAbsDeltaMs: s.maxTimestampDeltaMs || undefined,
+    }
+    : summarizeSignatureTime(requests)
+  const modelTs = new Map<string, SignatureTimeSummary>()
+  for (const m of models) modelTs.set(`${m.targetId}:${m.model}`, emptySignatureTimeSummary())
+  // 一次遍历同时累加各模型的时间统计，避免每个模型重复过滤全量请求。
+  for (const r of requests) {
+    const c = modelTs.get(`${r.targetId}:${r.model}`)
+    if (c) addSignatureTimeToSummary(c, r)
+  }
 
   return (
     <>
+      <div className="panel" style={{ marginBottom: 14 }}>
+        <div className="panel-title">签名时间</div>
+        <div className="kpi-grid">
+          <Kpi label="有时间戳" value={`${tsSummary.present} / ${tsSummary.total}`} color={tsSummary.present === tsSummary.total && tsSummary.total > 0 ? '#16a34a' : undefined} />
+          <Kpi label="当前时间（±5 分钟）" value={tsSummary.current} color={tsSummary.current ? '#16a34a' : undefined} />
+          <Kpi label="有偏差（5 分钟–24 小时）" value={tsSummary.drift} color={tsSummary.drift ? '#d97706' : undefined} />
+          <Kpi label="时间异常（>24 小时）" value={tsSummary.stale} color={tsSummary.stale ? '#dc2626' : undefined} />
+          <Kpi label="无时间戳（有签名）" value={tsSummary.missing} color={tsSummary.missing ? '#d97706' : undefined} />
+          <Kpi label="无签名" value={tsSummary.none} />
+          <Kpi
+            label="最大偏差"
+            value={tsSummary.maxAbsDeltaMs !== undefined ? timestampAbsText(tsSummary.maxAbsDeltaMs) : '-'}
+            color={tsSummary.maxAbsDeltaMs !== undefined && tsSummary.maxAbsDeltaMs > 86_400_000 ? '#dc2626' : undefined}
+          />
+        </div>
+      </div>
+
       <div className="panel" style={{ marginBottom: 14 }}>
         <div className="panel-title">
           模型汇总
@@ -176,10 +229,39 @@ export default function SignatureReportView({ report, live }: { report?: Signatu
           rowKey={m => `${m.targetId}:${m.model}`}
           pagination={false}
           dataSource={models}
-          scroll={{ x: 1180 }}
+          scroll={{ x: 1480 }}
           columns={[
             { title: '上游', dataIndex: 'targetName', width: 160, ellipsis: true },
             { title: '模型', dataIndex: 'model', width: 200, render: (v: string) => <span className="mono">{v}</span> },
+            {
+              title: '时间戳（有/无）', key: 'tsPresent', width: 130,
+              render: (_: any, m: any) => {
+                const c = modelTs.get(`${m.targetId}:${m.model}`)
+                if (!c || !c.total) return <span className="muted">-</span>
+                return (
+                  <Space size={4}>
+                    <span>{c.present} / {c.total}</span>
+                    {c.total - c.present > 0 && <Tag color="orange">无 {c.total - c.present}</Tag>}
+                  </Space>
+                )
+              },
+            },
+            {
+              title: '时间状态（当前/偏差/异常）', key: 'tsState', width: 190,
+              render: (_: any, m: any) => {
+                const c = modelTs.get(`${m.targetId}:${m.model}`)
+                if (!c || !c.total) return <span className="muted">-</span>
+                return (
+                  <Space size={4} wrap>
+                    <span style={{ color: c.current ? '#16a34a' : undefined }}>{c.current}</span>
+                    <span className="muted">/</span>
+                    <span style={{ color: c.drift ? '#d97706' : undefined }}>{c.drift}</span>
+                    <span className="muted">/</span>
+                    <span style={{ color: c.stale ? '#dc2626' : undefined }}>{c.stale}</span>
+                  </Space>
+                )
+              },
+            },
             { title: '请求', dataIndex: 'requests', width: 70 },
             { title: '通过', dataIndex: 'passed', width: 70, render: (v: number) => <span style={{ color: v ? '#16a34a' : undefined }}>{v}</span> },
             { title: '可疑', dataIndex: 'suspicious', width: 70, render: (v: number) => <span style={{ color: v ? '#d97706' : undefined }}>{v}</span> },
@@ -200,7 +282,7 @@ export default function SignatureReportView({ report, live }: { report?: Signatu
           size="small"
           rowKey={r => String(r.globalIndex)}
           dataSource={requests}
-          scroll={{ x: 1900 }}
+          scroll={{ x: 2120 }}
           pagination={{ pageSize: 20, showSizeChanger: true }}
           expandable={{
             expandedRowRender: (r: SignatureRequest) => <RequestDetail req={r} />,
@@ -224,6 +306,28 @@ export default function SignatureReportView({ report, live }: { report?: Signatu
                 </Space>
               ),
             },
+            {
+              title: '签名时间（UTC+8）', key: 'signedAt', width: 165,
+              render: (_: any, r: SignatureRequest) => {
+                const ts = signatureTimeInfo(r)
+                if (ts.present) return <span className="small-mono">{ts.signedAt || '-'}</span>
+                return <Tag color={timestampStatusColor(ts.status)}>{timestampStatusText(ts.status)}</Tag>
+              },
+            },
+            {
+              title: <Tooltip title="签名内嵌时间 - 请求开始时间；±5 分钟内视为当前时间">与请求时间差</Tooltip>,
+              key: 'tsDiff', width: 185,
+              render: (_: any, r: SignatureRequest) => {
+                const ts = signatureTimeInfo(r)
+                if (!ts.present) return <span className="muted">-</span>
+                return (
+                  <Space size={4}>
+                    <Tag color={timestampStatusColor(ts.status)}>{timestampStatusText(ts.status)}</Tag>
+                    <span className="small-mono">{timestampDiffText(ts.deltaMs)}</span>
+                  </Space>
+                )
+              },
+            },
             { title: '响应块', key: 'blocks', width: 170, render: (_: any, r: SignatureRequest) => blockSummary(r) },
             { title: '解析内容', key: 'parsed', width: 300, render: (_: any, r: SignatureRequest) => parsedSummary(r) },
             {
@@ -231,13 +335,6 @@ export default function SignatureReportView({ report, live }: { report?: Signatu
               render: (_: any, r: SignatureRequest) => {
                 const u = (r.signatures || []).find(s => s.uuid)?.uuid
                 return u ? <span className="small-mono" title={u}>{fmtShortId(u)}</span> : <span className="muted">-</span>
-              },
-            },
-            {
-              title: '签名时间（UTC+8）', key: 'signedAt', width: 155,
-              render: (_: any, r: SignatureRequest) => {
-                const v = (r.signatures || []).find(s => s.signedAtUtc8)?.signedAtUtc8
-                return v ? <span className="muted">{v}</span> : <span className="muted">-</span>
               },
             },
             {

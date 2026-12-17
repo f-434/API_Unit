@@ -415,6 +415,62 @@ func finalizeReport(report *Report) {
 			}
 		}
 	}
+	BackfillTimestamps(report)
+}
+
+// BackfillTimestamps 为请求补齐签名时间摘要字段并重算时间相关汇总。
+// 新运行在 finalizeReport 中调用；历史报告在读取/导出时也会调用，保证旧数据
+// 与前端现算结果一致。该函数是幂等的。
+func BackfillTimestamps(report *Report) {
+	if report == nil {
+		return
+	}
+	for i := range report.Requests {
+		r := &report.Requests[i]
+		if r.TimestampStatus == "" {
+			r.TimestampPresent, r.TimestampStatus, r.TimestampDeltaMs = classifyRequestTimestamp(r.RequestTime, r.Signatures)
+		}
+		if r.TimestampSignedAt == "" {
+			for _, sig := range r.Signatures {
+				if sig.SignedAtUTC8 != "" {
+					r.TimestampSignedAt = sig.SignedAtUTC8
+					break
+				}
+			}
+		}
+	}
+	report.Summary.WithTimestamp = 0
+	report.Summary.TimestampCurrent = 0
+	report.Summary.TimestampDrift = 0
+	report.Summary.TimestampStale = 0
+	report.Summary.TimestampMissing = 0
+	report.Summary.TimestampNone = 0
+	report.Summary.MaxTimestampDeltaMs = 0
+	for i := range report.Requests {
+		r := &report.Requests[i]
+		if r.TimestampPresent {
+			report.Summary.WithTimestamp++
+			abs := r.TimestampDeltaMs
+			if abs < 0 {
+				abs = -abs
+			}
+			if abs > report.Summary.MaxTimestampDeltaMs {
+				report.Summary.MaxTimestampDeltaMs = abs
+			}
+		}
+		switch r.TimestampStatus {
+		case TimestampCurrent:
+			report.Summary.TimestampCurrent++
+		case TimestampDrift:
+			report.Summary.TimestampDrift++
+		case TimestampStale:
+			report.Summary.TimestampStale++
+		case TimestampMissing:
+			report.Summary.TimestampMissing++
+		case TimestampNone:
+			report.Summary.TimestampNone++
+		}
+	}
 }
 
 func markDuplicate(r *RequestReport, otherIndex int) {
@@ -490,6 +546,7 @@ func notes() []string {
 		"redacted_thinking 的内容是上游加密载荷，按设计不可解析；仅计为证据不足，不计为失败。",
 		"同一上游、同一模型下，不同提示词返回完全相同的签名会标记为可疑，通常意味着缓存回放或固定响应。",
 		"模型未返回 thinking 块时不会产生签名，请确认模型支持 thinking、参数未被中转站丢弃。",
+		"签名时间取自签名 protobuf 内嵌的时间戳，以请求开始时间为基准：相差 5 分钟内视为当前时间，5 分钟到 24 小时为有偏差，超过 24 小时为时间异常；签名中没有时间戳时单独标记为“无时间戳”。",
 	}
 }
 

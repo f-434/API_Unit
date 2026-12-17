@@ -377,20 +377,21 @@ func buildOutcome(ctx context.Context, sess *engine.Session, cfg *Config, job mo
 		targetName = job.target.Name
 	}
 	report := RequestReport{
-		Index:        index,
-		TargetID:     job.target.ID,
-		TargetName:   targetName,
-		Model:        job.model,
-		Protocol:     string(job.protocol),
-		Endpoint:     job.endpoint,
-		RequestID:    requestIDValue,
-		HTTPStatus:   res.Status,
-		LatencyMs:    res.LatencyMs,
-		RequestTime:  requestTime,
-		Prompt:       prompt,
-		Attempts:     attempts,
-		Verdict:      VerdictError,
-		VerdictLabel: verdictLabel(VerdictError),
+		Index:           index,
+		TargetID:        job.target.ID,
+		TargetName:      targetName,
+		Model:           job.model,
+		Protocol:        string(job.protocol),
+		Endpoint:        job.endpoint,
+		RequestID:       requestIDValue,
+		HTTPStatus:      res.Status,
+		LatencyMs:       res.LatencyMs,
+		RequestTime:     requestTime,
+		TimestampStatus: TimestampNone,
+		Prompt:          prompt,
+		Attempts:        attempts,
+		Verdict:         VerdictError,
+		VerdictLabel:    verdictLabel(VerdictError),
 	}
 	item := model.Item{
 		TargetID:     job.target.ID,
@@ -537,6 +538,10 @@ func buildOutcome(ctx context.Context, sess *engine.Session, cfg *Config, job mo
 	report.Checks = analysis.checks
 	report.Verdict = analysis.verdict
 	report.VerdictLabel = verdictLabel(analysis.verdict)
+	report.TimestampPresent = analysis.timestampPresent
+	report.TimestampStatus = analysis.timestampStatus
+	report.TimestampDeltaMs = analysis.timestampDeltaMs
+	report.TimestampSignedAt = analysis.signedAt
 	item.OutputText = truncateString(analysis.outputText, maxStoredOutput)
 	item.OutputPreview = previewText(analysis.outputText, 600)
 	item.Verdict = analysis.verdict
@@ -548,6 +553,9 @@ func buildOutcome(ctx context.Context, sess *engine.Session, cfg *Config, job mo
 	item.Meta["embeddedModel"] = analysis.embeddedModel
 	item.Meta["embeddedBlockType"] = analysis.embeddedBlockType
 	item.Meta["signedAtUtc8"] = analysis.signedAt
+	item.Meta["timestampPresent"] = analysis.timestampPresent
+	item.Meta["timestampStatus"] = analysis.timestampStatus
+	item.Meta["timestampDeltaMs"] = analysis.timestampDeltaMs
 	item.Meta["signatureWarnings"] = analysis.warningCount
 	if analysis.parseError != "" {
 		item.Meta["parseError"] = analysis.parseError
@@ -595,6 +603,9 @@ type responseAnalysis struct {
 	embeddedModel     string
 	embeddedBlockType string
 	signedAt          string
+	timestampPresent  bool
+	timestampStatus   string
+	timestampDeltaMs  int64
 	warningCount      int
 	parseError        string
 }
@@ -793,10 +804,11 @@ func analyzeResponse(requestedModel string, requestTime int64, content []claudeB
 		a.checks = append(a.checks, CheckReport{ID: "model", Name: "模型一致", Status: modelStatus, Evidence: modelEvidence})
 	}
 
-	// 时间戳合理性
+	// 时间戳合理性（请求级摘要字段同时提供给前端突出展示）
+	a.timestampPresent, a.timestampStatus, a.timestampDeltaMs = classifyRequestTimestamp(requestTime, a.signatures)
 	tsStatus, tsEvidence := compareTimestamps(requestTime, parsedInfos)
 	if tsStatus != "" {
-		a.checks = append(a.checks, CheckReport{ID: "timestamp", Name: "签名时间合理", Status: tsStatus, Evidence: tsEvidence})
+		a.checks = append(a.checks, CheckReport{ID: "timestamp", Name: "签名时间与请求时间一致", Status: tsStatus, Evidence: tsEvidence})
 	}
 
 	// 汇总布局
@@ -948,6 +960,43 @@ func sameFamily(a, b string) bool {
 	return false
 }
 
+const (
+	timestampCurrentMs int64 = 300_000    // 5 分钟
+	timestampDriftMs   int64 = 86_400_000 // 24 小时
+)
+
+// classifyRequestTimestamp 把签名时间与请求开始时间比较，返回是否存在时间戳、
+// 状态和带符号的毫秒差值。多个签名时取第一个带时间戳的签名做请求级摘要；
+// 完整的一致性检查仍由 compareTimestamps 覆盖所有签名。
+func classifyRequestTimestamp(requestTime int64, signatures []SignatureInfo) (bool, string, int64) {
+	for _, info := range signatures {
+		if info.Opaque || info.ParseError != "" || info.UnixTimestamp <= 0 {
+			continue
+		}
+		deltaMs := info.UnixTimestamp*1000 - requestTime
+		abs := deltaMs
+		if abs < 0 {
+			abs = -abs
+		}
+		status := TimestampStale
+		switch {
+		case abs <= timestampCurrentMs:
+			status = TimestampCurrent
+		case abs <= timestampDriftMs:
+			status = TimestampDrift
+		case info.TimestampSource != "field":
+			// 与 compareTimestamps 对齐：非字段直出的启发式时间戳即使超过
+			// 24 小时也只算警告，不标成硬异常。
+			status = TimestampDrift
+		}
+		return true, status, deltaMs
+	}
+	if len(signatures) > 0 {
+		return false, TimestampMissing, 0
+	}
+	return false, TimestampNone, 0
+}
+
 func compareTimestamps(requestTime int64, infos []*SignatureInfo) (string, string) {
 	var fails, warns, passes []string
 	checked := 0
@@ -956,13 +1005,19 @@ func compareTimestamps(requestTime int64, infos []*SignatureInfo) (string, strin
 			continue
 		}
 		checked++
-		delta := float64(info.UnixTimestamp*1000-requestTime) / 1000.0
-		evidence := fmt.Sprintf("签名时间 %s，与请求时间相差 %s", info.SignedAtUTC8, humanDuration(delta*1000))
-		abs := math.Abs(delta)
+		deltaMs := info.UnixTimestamp*1000 - requestTime
+		direction := ""
+		if deltaMs > 0 {
+			direction = "晚于请求 "
+		} else if deltaMs < 0 {
+			direction = "早于请求 "
+		}
+		evidence := fmt.Sprintf("签名时间 %s，%s%s", info.SignedAtUTC8, direction, humanDuration(float64(deltaMs)))
+		abs := math.Abs(float64(deltaMs))
 		switch {
-		case abs <= 300:
+		case abs <= float64(timestampCurrentMs):
 			passes = append(passes, evidence)
-		case abs <= 86400:
+		case abs <= float64(timestampDriftMs):
 			warns = append(warns, evidence)
 		case info.TimestampSource == "field":
 			fails = append(fails, evidence)

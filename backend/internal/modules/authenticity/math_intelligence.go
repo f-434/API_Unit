@@ -308,8 +308,11 @@ func intelMathAggregateChecks(scenes []intelMathScene) []CheckReport {
 }
 
 var (
-	intelMathIntTokenRe = regexp.MustCompile(`-?(?:\d{1,3}(?:,\d{3})+|\d+)`)
-	intelMathDotZeroRe  = regexp.MustCompile(`\.0+$`)
+	intelMathIntTokenRe     = regexp.MustCompile(`-?(?:\d{1,3}(?:,\d{3})+|\d+)`)
+	intelMathDotZeroRe      = regexp.MustCompile(`\.0+$`)
+	intelMathBoxedRe        = regexp.MustCompile(`\\boxed\{\s*(-?(?:\d{1,3}(?:,\d{3})+|\d+))\s*\}`)
+	intelMathAnswerPhraseRe = regexp.MustCompile(`(?i)(?:final\s+)?(?:answer|result|total|count|sum)\s*(?:is|:|=)?\s*[^\d-]{0,8}(-?(?:\d{1,3}(?:,\d{3})+|\d+))`)
+	intelMathEqualsRe       = regexp.MustCompile(`=\s*(-?(?:\d{1,3}(?:,\d{3})+|\d+))\s*\.?$`)
 )
 
 // parseIntelMathAnswer 提取模型回复中的整数答案，返回答案值、是否解析成功、
@@ -332,9 +335,26 @@ func parseIntelMathAnswer(text string) (value int, found bool, strict bool) {
 			return n, true, false
 		}
 	}
+	// 兼容“答案 + 解释”的单行输出：优先匹配明确的答案表述或等式结果。
+	for _, pattern := range []*regexp.Regexp{
+		intelMathBoxedRe,
+		intelMathAnswerPhraseRe,
+		intelMathEqualsRe,
+	} {
+		matches := pattern.FindAllStringSubmatch(cleaned, -1)
+		for i := len(matches) - 1; i >= 0; i-- {
+			if len(matches[i]) < 2 {
+				continue
+			}
+			if n, ok := parseIntelMathInteger(matches[i][1]); ok {
+				return n, true, false
+			}
+		}
+	}
+	// 仍未命中时取第一个整数，避免把句尾解释里的数字当成答案。
 	matches := intelMathIntTokenRe.FindAllString(cleaned, -1)
-	for i := len(matches) - 1; i >= 0; i-- {
-		if n, ok := parseIntelMathInteger(matches[i]); ok {
+	for _, token := range matches {
+		if n, ok := parseIntelMathInteger(token); ok {
 			return n, true, false
 		}
 	}

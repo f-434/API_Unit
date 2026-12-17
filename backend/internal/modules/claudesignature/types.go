@@ -31,6 +31,17 @@ const (
 	LayoutOpaque  = "opaque"
 )
 
+// 请求级签名时间状态。current 表示与请求时间相差在 5 分钟内，
+// drift 表示 5 分钟到 24 小时，stale 表示超过 24 小时，missing 表示有签名
+// 但没有时间戳，none 表示没有可解析签名。
+const (
+	TimestampCurrent = "current"
+	TimestampDrift   = "drift"
+	TimestampStale   = "stale"
+	TimestampMissing = "missing"
+	TimestampNone    = "none"
+)
+
 // Config 是一次 Claude 签名核验的运行配置。
 type Config struct {
 	Targets      []TargetSpec `json:"targets"`
@@ -77,23 +88,30 @@ type Report struct {
 // Summary 是整个运行的汇总。通过率只统计“通过 + 可疑 + 执行错误”，
 // 证据不足不计入分母，避免把“模型没有返回 thinking”当成失败。
 type Summary struct {
-	Models        int     `json:"models"`
-	Requests      int     `json:"requests"`
-	Planned       int     `json:"planned"`
-	Passed        int     `json:"passed"`
-	Suspicious    int     `json:"suspicious"`
-	Inconclusive  int     `json:"inconclusive"`
-	Errors        int     `json:"errors"`
-	Signatures    int     `json:"signatures"`
-	Parsed        int     `json:"parsed"`
-	Full          int     `json:"full"`
-	Minimal       int     `json:"minimal"`
-	Unknown       int     `json:"unknown"`
-	Opaque        int     `json:"opaque"`
-	Duplicates    int     `json:"duplicates"`
-	WithRequestID int     `json:"withRequestId"`
-	Cost          float64 `json:"cost"`
-	ElapsedMs     float64 `json:"elapsedMs"`
+	Models              int     `json:"models"`
+	Requests            int     `json:"requests"`
+	Planned             int     `json:"planned"`
+	Passed              int     `json:"passed"`
+	Suspicious          int     `json:"suspicious"`
+	Inconclusive        int     `json:"inconclusive"`
+	Errors              int     `json:"errors"`
+	Signatures          int     `json:"signatures"`
+	Parsed              int     `json:"parsed"`
+	Full                int     `json:"full"`
+	Minimal             int     `json:"minimal"`
+	Unknown             int     `json:"unknown"`
+	Opaque              int     `json:"opaque"`
+	Duplicates          int     `json:"duplicates"`
+	WithRequestID       int     `json:"withRequestId"`
+	WithTimestamp       int     `json:"withTimestamp"`
+	TimestampCurrent    int     `json:"timestampCurrent"`
+	TimestampDrift      int     `json:"timestampDrift"`
+	TimestampStale      int     `json:"timestampStale"`
+	TimestampMissing    int     `json:"timestampMissing"`
+	TimestampNone       int     `json:"timestampNone"`
+	MaxTimestampDeltaMs int64   `json:"maxTimestampDeltaMs"`
+	Cost                float64 `json:"cost"`
+	ElapsedMs           float64 `json:"elapsedMs"`
 }
 
 // ModelReport 是一个上游 + 模型的汇总。
@@ -128,24 +146,29 @@ type RequestReport struct {
 	Protocol      string `json:"protocol"`
 	Endpoint      string `json:"endpoint"`
 	// RequestID 优先取响应头 oneapi-request-id / x-oneapi-request-id。
-	RequestID    string          `json:"requestId,omitempty"`
-	ResponseID   string          `json:"responseId,omitempty"`
-	HTTPStatus   int             `json:"httpStatus"`
-	LatencyMs    float64         `json:"latencyMs"`
-	RequestTime  int64           `json:"requestTime"`
-	Prompt       string          `json:"prompt"`
-	Verdict      string          `json:"verdict"`
-	VerdictLabel string          `json:"verdictLabel"`
-	Error        string          `json:"error,omitempty"`
-	ErrorType    string          `json:"errorType,omitempty"`
-	StopReason   string          `json:"stopReason,omitempty"`
-	Attempts     int             `json:"attempts"`
-	Cost         float64         `json:"cost"`
-	Usage        Usage           `json:"usage"`
-	Blocks       []Block         `json:"blocks"`
-	Signatures   []SignatureInfo `json:"signatures"`
-	Checks       []CheckReport   `json:"checks"`
-	Duplicate    bool            `json:"duplicate,omitempty"`
+	RequestID   string  `json:"requestId,omitempty"`
+	ResponseID  string  `json:"responseId,omitempty"`
+	HTTPStatus  int     `json:"httpStatus"`
+	LatencyMs   float64 `json:"latencyMs"`
+	RequestTime int64   `json:"requestTime"`
+	// 签名时间提取结果：以请求开始时间为基准。
+	TimestampPresent  bool            `json:"timestampPresent"`
+	TimestampStatus   string          `json:"timestampStatus,omitempty"`   // current | drift | stale | missing | none
+	TimestampDeltaMs  int64           `json:"timestampDeltaMs,omitempty"`  // 签名时间 - 请求时间
+	TimestampSignedAt string          `json:"timestampSignedAt,omitempty"` // UTC+8
+	Prompt            string          `json:"prompt"`
+	Verdict           string          `json:"verdict"`
+	VerdictLabel      string          `json:"verdictLabel"`
+	Error             string          `json:"error,omitempty"`
+	ErrorType         string          `json:"errorType,omitempty"`
+	StopReason        string          `json:"stopReason,omitempty"`
+	Attempts          int             `json:"attempts"`
+	Cost              float64         `json:"cost"`
+	Usage             Usage           `json:"usage"`
+	Blocks            []Block         `json:"blocks"`
+	Signatures        []SignatureInfo `json:"signatures"`
+	Checks            []CheckReport   `json:"checks"`
+	Duplicate         bool            `json:"duplicate,omitempty"`
 }
 
 // Usage 是 Claude 响应中的计费字段。
