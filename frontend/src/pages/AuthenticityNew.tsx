@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Alert, Button, Col, Form, Input, InputNumber, Row, Select, Space,
+  Alert, Button, Checkbox, Col, Form, Input, InputNumber, Row, Select, Space,
   Switch, Tag, Tooltip, message,
 } from 'antd'
 import {
@@ -97,9 +97,12 @@ export default function AuthenticityNew() {
   const concurrency = Form.useWatch('concurrency', form)
   const repetitions = Form.useWatch('repetitions', form) || 1
   const intelPrompts = Form.useWatch('intelPrompts', form) || []
+  const intelModes = Form.useWatch('intelModes', form) || []
+  const intelMathTasks = Form.useWatch('intelMathTasks', form) || []
 
   const { data: configData } = useQuery({ queryKey: ['authenticityConfig'], queryFn: api.authenticityConfig })
   const hostedSettings = configData?.settings as AuthenticityHostedConfig | undefined
+  const mathTaskOptions = configData?.mathTasks || []
   const hostedReady = !!(hostedSettings?.mcp?.serverUrl || hostedSettings?.proof?.baseUrl || hostedSettings?.proof?.domain)
   // 设置默认值只在配置首次加载时应用；窗口重新聚焦触发配置刷新时不能
   // 覆盖用户在当前页面手工勾选的结果。
@@ -132,11 +135,16 @@ export default function AuthenticityNew() {
     if (checks.consistency) out.push('一致性')
     if (checks.signature) out.push('签名')
     if (checks.capability) out.push('能力')
-    if (checks.intelligence) out.push(intelPrompts.length > 1 ? `智力×${intelPrompts.length}` : '智力')
+    if (checks.intelligence) {
+      const svgCount = intelModes.includes('svg') ? intelPrompts.length : 0
+      const mathCount = intelModes.includes('math') ? intelMathTasks.length : 0
+      const total = svgCount + mathCount
+      out.push(total > 1 ? `智力×${total}` : '智力')
+    }
     if (checks.hosted) out.push('工具调用')
     if (checks.tokenizer) out.push('分词器')
     return out
-  }, [checks, intelPrompts])
+  }, [checks, intelModes, intelPrompts, intelMathTasks])
   const hasAnyCheck = selectedCheckLabels.length > 0
 
   const setRow = (i: number, patch: Partial<Row>) => {
@@ -150,7 +158,9 @@ export default function AuthenticityNew() {
   const submit = async () => {
     if (!validRows.length) return message.error('请至少配置一个上游和模型')
     if (!hasAnyCheck) return message.error('请至少启用一个检测项')
-    if (checks.intelligence && intelPrompts.length > 8) return message.error('智力测试最多选择 8 个场景')
+    if (checks.intelligence && !intelModes.length) return message.error('请至少选择一种智力测试方式')
+    if (checks.intelligence && intelModes.includes('svg') && intelPrompts.length > 8) return message.error('智力测试最多选择 8 个场景')
+    if (checks.intelligence && intelModes.includes('math') && !intelMathTasks.length) return message.error('数学逻辑测试至少选择一道题')
     setSubmitting(true)
     try {
       // 配置区按开关条件渲染，关闭后字段会从表单卸载；用 getFieldsValue(true)
@@ -188,7 +198,9 @@ export default function AuthenticityNew() {
           tokenizerPct: Number(v.tokenizerPct || 25),
         },
         intelligence: {
+          modes: v.intelModes || [],
           prompts: v.intelPrompts || undefined,
+          mathTasks: v.intelMathTasks || undefined,
           maxTokens: Number(v.intelMaxTokens || 16384),
         },
         hosted: {
@@ -227,7 +239,9 @@ export default function AuthenticityNew() {
           concurrency: 3, repetitions: 1, timeoutSec: 180,
           hostedTimeoutSec: 300, tokenizerPct: 25,
           maxRetries: 1, backoffMs: 800, maxBackoffMs: 5000,
+          intelModes: ['svg', 'math'],
           intelPrompts: [intelPresets[0].value], intelMaxTokens: 16384,
+          intelMathTasks: ['count_3_5_9'],
         }}
       >
         <div className="panel">
@@ -341,17 +355,15 @@ export default function AuthenticityNew() {
                 />
               )}
             </CheckModule>
-            <CheckModule id="intelligence" label="智力测试（SVG 动画）" checked={checks.intelligence} onChange={v => setCheck('intelligence', v)}>
+            <CheckModule id="intelligence" label="智力测试（SVG / 数学）" checked={checks.intelligence} onChange={v => setCheck('intelligence', v)}>
               <Row gutter={[12, 12]} align="top">
-                <Col xs={24} lg={15}>
-                  <Form.Item name="intelPrompts" label="生成场景" style={{ marginBottom: 0 }}>
-                    <Select
-                      mode="tags"
-                      options={intelPresets}
-                      placeholder="选择或输入场景"
-                      tokenSeparators={[',', '，']}
-                      maxTagCount="responsive"
-                      showSearch
+                <Col xs={24} lg={12}>
+                  <Form.Item name="intelModes" label="测试方式" style={{ marginBottom: 0 }}>
+                    <Checkbox.Group
+                      options={[
+                        { value: 'svg', label: 'SVG 动画' },
+                        { value: 'math', label: '数学逻辑' },
+                      ]}
                     />
                   </Form.Item>
                 </Col>
@@ -361,6 +373,48 @@ export default function AuthenticityNew() {
                   </Form.Item>
                 </Col>
               </Row>
+              {intelModes.includes('svg') && (
+                <Row gutter={[12, 12]} align="top" style={{ marginTop: 12 }}>
+                  <Col xs={24} lg={15}>
+                    <Form.Item name="intelPrompts" label="SVG 生成场景" style={{ marginBottom: 0 }}>
+                      <Select
+                        mode="tags"
+                        options={intelPresets}
+                        placeholder="选择或输入场景"
+                        tokenSeparators={[',', '，']}
+                        maxTagCount="responsive"
+                        showSearch
+                      />
+                    </Form.Item>
+                  </Col>
+                </Row>
+              )}
+              {intelModes.includes('math') && (
+                <Row gutter={[12, 12]} align="top" style={{ marginTop: 12 }}>
+                  <Col xs={24} lg={18}>
+                    <Form.Item name="intelMathTasks" label="数学题目" style={{ marginBottom: 0 }}>
+                      <Select
+                        mode="multiple"
+                        options={mathTaskOptions.map(t => ({ value: t.id, label: t.name }))}
+                        placeholder="选择题目"
+                        maxTagCount="responsive"
+                        optionRender={option => {
+                          const task = mathTaskOptions.find(t => t.id === option.value)
+                          if (!task) return option.label
+                          return (
+                            <div style={{ maxWidth: 680 }}>
+                              <div>{task.name}</div>
+                              <div className="muted" style={{ fontSize: 12, whiteSpace: 'normal', lineHeight: 1.45 }}>
+                                {task.prompt}
+                              </div>
+                            </div>
+                          )
+                        }}
+                      />
+                    </Form.Item>
+                  </Col>
+                </Row>
+              )}
             </CheckModule>
             <CheckModule id="tokenizer" label="分词器偏差（参考证据）" checked={checks.tokenizer} onChange={v => setCheck('tokenizer', v)}>
               <Row gutter={[12, 12]} align="top">

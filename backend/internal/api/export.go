@@ -59,6 +59,7 @@ type intelSceneExport struct {
 	TargetName string  `json:"targetName"`
 	Model      string  `json:"model"`
 	Repetition int     `json:"repetition,omitempty"`
+	Mode       string  `json:"mode,omitempty"`
 	Index      int     `json:"index"`
 	Total      int     `json:"total,omitempty"`
 	Subject    string  `json:"subject"`
@@ -71,6 +72,11 @@ type intelSceneExport struct {
 	HTML       string  `json:"html,omitempty"`
 	SVG        string  `json:"svg,omitempty"`
 	FileName   string  `json:"fileName"`
+	TaskID     string  `json:"taskId,omitempty"`
+	Expected   string  `json:"expected,omitempty"`
+	Answer     string  `json:"answer,omitempty"`
+	Correct    bool    `json:"correct,omitempty"`
+	Output     string  `json:"output,omitempty"`
 }
 
 // JSON/HTML 导出会一次性载入明细，分别限制正文与元数据（含智力场景 HTML）
@@ -99,6 +105,11 @@ func buildIntelScenes(items []model.Item) []intelSceneExport {
 		if subject == "" {
 			subject = fmt.Sprintf("场景 %d", index)
 		}
+		// 旧数据没有 intelMode，按 SVG 场景导出。
+		mode := metaString(it.Meta, "intelMode")
+		if mode == "" {
+			mode = "svg"
+		}
 		prompt := metaString(it.Meta, "intelPrompt")
 		if prompt == "" {
 			prompt = subject
@@ -108,13 +119,18 @@ func buildIntelScenes(items []model.Item) []intelSceneExport {
 			started = v
 		}
 		errMsg := metaString(it.Meta, "intelError")
-		if errMsg == "" && !it.OK {
+		if errMsg == "" && !it.OK && mode != "math" {
 			errMsg = it.ErrorMessage
+		}
+		output := it.OutputPreview
+		if output == "" {
+			output = errMsg
 		}
 		out = append(out, intelSceneExport{
 			TargetName: it.TargetName,
 			Model:      it.Model,
 			Repetition: it.Repetition,
+			Mode:       mode,
 			Index:      index,
 			Total:      metaInt(it.Meta, "intelTotal"),
 			Subject:    subject,
@@ -127,6 +143,11 @@ func buildIntelScenes(items []model.Item) []intelSceneExport {
 			HTML:       html,
 			SVG:        extractIntelSVG(html),
 			FileName:   intelFileName(it.Model, index, subject),
+			TaskID:     metaString(it.Meta, "intelTaskId"),
+			Expected:   metaNumberString(it.Meta, "intelExpected"),
+			Answer:     metaNumberString(it.Meta, "intelAnswer"),
+			Correct:    metaBool(it.Meta, "intelCorrect"),
+			Output:     output,
 		})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -354,6 +375,7 @@ func (s *Server) exportCSV(w http.ResponseWriter, id string) {
 		"total_tokens", "cost", "error_type", "error_message", "request_id", "started_at",
 		"output_text", "request_json", "response_json",
 		"intel_subject", "intel_prompt", "intel_index", "intel_total", "intel_bytes", "intel_complete", "intel_error",
+		"intel_mode", "intel_task_id", "intel_expected", "intel_answer", "intel_correct",
 	})
 	err := s.store.StreamItemsAll(id, false, func(it model.Item) error {
 		checksJSON, _ := json.Marshal(it.Checks)
@@ -372,6 +394,9 @@ func (s *Server) exportCSV(w http.ResponseWriter, id string) {
 			metaString(it.Meta, "intelSubject"), metaString(it.Meta, "intelPrompt"),
 			metaNumberString(it.Meta, "intelIndex"), metaNumberString(it.Meta, "intelTotal"),
 			metaNumberString(it.Meta, "intelBytes"), metaBoolString(it.Meta, "intelComplete"), intelError,
+			metaString(it.Meta, "intelMode"), metaString(it.Meta, "intelTaskId"),
+			metaNumberString(it.Meta, "intelExpected"), metaNumberString(it.Meta, "intelAnswer"),
+			metaBoolString(it.Meta, "intelCorrect"),
 		})
 	})
 	cw.Flush()
@@ -1062,7 +1087,15 @@ footer{color:var(--muted);text-align:center;font-size:12px;margin-top:28px}
 <span><b class="mono">{{.Model}}</b> · {{.TargetName}}{{if .Repetition}} · 第 {{.Repetition}} 次{{end}}</span>
 <span>场景 {{if .Index}}{{.Index}}{{else}}-{{end}}{{if .Total}}/{{.Total}}{{end}} · {{.Subject}}</span>
 </div>
-{{if .HTML}}
+{{if eq .Mode "math"}}
+<div class="meta" style="margin-top:6px">
+<span class="{{if .Correct}}ok{{else}}bad{{end}}"><b>{{if .Correct}}答对{{else}}答错{{end}}</b></span>
+<span>期望: {{if .Expected}}{{.Expected}}{{else}}-{{end}}</span>
+<span>回答: {{if .Answer}}{{.Answer}}{{else}}未解析{{end}}</span>
+</div>
+{{if .Error}}<p class="bad">{{.Error}}</p>{{end}}
+{{if .Output}}<pre class="intel-prompt">{{.Output}}</pre>{{end}}
+{{else if .HTML}}
 <iframe srcdoc="{{.HTML}}" sandbox="" style="width:100%;height:300px;border:1px solid var(--line);border-radius:8px;background:#fff"></iframe>
 {{else}}
 <p class="bad">{{if .Error}}{{.Error}}{{else}}没有可预览的 HTML/SVG{{end}}</p>

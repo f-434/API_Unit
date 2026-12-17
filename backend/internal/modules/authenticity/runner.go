@@ -140,7 +140,7 @@ func runModel(ctx context.Context, sess *engine.Session, st *store.Store, cfg *C
 		r.runGeminiSignature()
 	}
 	if cfg.Checks.Intelligence {
-		r.stage("智力测试：SVG 动画生成")
+		r.stage("智力测试")
 		r.runIntelligence()
 	}
 	if cfg.Hosted.Enabled && (r.hosted.MCP.ServerURL != "" || r.hosted.Proof.BaseURL != "") {

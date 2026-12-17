@@ -908,6 +908,12 @@ export interface ImageDetectionConfigResponse {
   phases: { name: string; label: string; kind: string }[]
 }
 
+export interface AuthenticityMathTask {
+  id: string
+  name: string
+  prompt: string
+}
+
 export interface AuthenticityHostedConfig {
   profile: 'generic' | 't1y-legacy' | 'custom' | string
   defaultEnabled: boolean

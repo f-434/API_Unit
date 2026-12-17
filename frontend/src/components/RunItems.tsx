@@ -12,7 +12,7 @@ import type { Item, ItemDetail } from '../types'
 import {
   errorTypeLabel, fmtCost, fmtInt, fmtMs, fmtTime, localTokenSourceLabel, tokenSourceLabel, truncate, verdictColor, verdictLabel,
 } from '../format'
-import { CopyButton, EmptyPanel, IntelDownloadButtons, JsonBlock, ResponseModelCell, VerdictTag } from './common'
+import { CopyButton, EmptyPanel, IntelDownloadButtons, IntelMathResult, JsonBlock, ResponseModelCell, VerdictTag } from './common'
 
 function actualModel(it: Item): string | undefined {
   if (it.responseModel) return it.responseModel
@@ -178,6 +178,15 @@ export function ItemDrawer({ runId, itemId, open, onClose }: { runId: string; it
                       />
                     </div>
                   </>
+                ),
+              }] : []),
+              ...(it.meta?.intelMode === 'math' ? [{
+                key: 'math', label: '数学判定',
+                children: (
+                  <IntelMathResult
+                    meta={it.meta}
+                    output={it.outputText || it.outputPreview || it.meta?.intelError || ''}
+                  />
                 ),
               }] : []),
               { key: 'meta', label: 'Meta', children: <JsonBlock value={it.meta || {}} maxHeight={440} /> },

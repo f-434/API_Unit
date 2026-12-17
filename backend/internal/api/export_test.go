@@ -75,6 +75,57 @@ func TestBuildIntelScenes(t *testing.T) {
 	}
 }
 
+func TestBuildIntelScenesMath(t *testing.T) {
+	items := []model.Item{{
+		TargetName: "mock", Model: "gpt-4o-test", Category: "intelligence", OK: true,
+		LatencyMs: 432, StartedAt: 123456789, OutputPreview: "100",
+		Meta: map[string]any{
+			"intelligence":  true,
+			"intelMode":     "math",
+			"intelTaskId":   "count_3_5_9",
+			"intelSubject":  "3/5 倍数且含 9",
+			"intelPrompt":   "How many integers ...",
+			"intelIndex":    float64(1),
+			"intelTotal":    float64(2),
+			"intelExpected": float64(100),
+			"intelAnswer":   float64(100),
+			"intelCorrect":  true,
+		},
+	}}
+	scenes := buildIntelScenes(items)
+	if len(scenes) != 1 || scenes[0].Mode != "math" || scenes[0].Expected != "100" || scenes[0].Answer != "100" || !scenes[0].Correct {
+		t.Fatalf("math scene=%+v", scenes)
+	}
+	data := exportData{
+		Run:      model.Run{ID: "r_test", Kind: model.KindAuthenticity, Status: model.StatusCompleted},
+		Headline: model.RunSummary{Total: 1, Success: 1},
+		Authenticity: &authenticity.Report{
+			Models: []authenticity.ModelReport{{
+				Model: "gpt-4o-test", TargetName: "mock", Repetitions: 1,
+				Checks: []authenticity.CheckReport{{
+					ID: "IT2", Group: "intelligence", GroupName: "智力测试",
+					Name: "数学逻辑答案正确", Status: "pass", Weight: "capability",
+				}},
+			}},
+			Notes: []string{"测试备注"},
+		},
+		IntelScenes: scenes,
+	}
+	var buf bytes.Buffer
+	if err := reportTemplate.Execute(&buf, data); err != nil {
+		t.Fatalf("渲染数学测试报告失败: %v", err)
+	}
+	body := buf.String()
+	for _, want := range []string{"智力测试结果", "数学逻辑答案正确", "答对", "期望: 100", "回答: 100", "How many integers"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("HTML 报告缺少 %q", want)
+		}
+	}
+	if strings.Contains(body, "<iframe") {
+		t.Fatal("数学测试卡片不应渲染 iframe")
+	}
+}
+
 func TestReportTemplateIntelligence(t *testing.T) {
 	html := `<!DOCTYPE html><html><head><style>.wheel{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}</style></head><body><svg><circle class="wheel" r="5"/><circle class="wheel" r="5"/></svg></body></html>`
 	data := exportData{

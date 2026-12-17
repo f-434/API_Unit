@@ -112,12 +112,16 @@ type ChecksConfig struct {
 	Intelligence bool `json:"intelligence"`
 }
 
-// IntelligenceConfig 控制 SVG 动画生成测试。Prompts 是场景主语列表
-// （例如 “一名宇航员”“一只橘猫”），每个场景生成一次；Prompt 保留为
-// 单场景旧配置的兼容字段。后端拼接固定指令，保证不同模型拿到同一道题。
+// IntelligenceConfig 控制智力测试。Modes 多选 svg / math：
+//   - svg：让模型生成 SVG 骑行动画，Prompts 是场景主语列表（例如
+//     “一名宇航员”“一只橘猫”），每个场景生成一次；Prompt 保留为单场景
+//     旧配置的兼容字段；
+//   - math：从内置数学题库选择 MathTasks（任务 ID），逐题校验最终整数答案。
 type IntelligenceConfig struct {
 	Prompt      string   `json:"prompt,omitempty"`
 	Prompts     []string `json:"prompts,omitempty"`
+	Modes       []string `json:"modes,omitempty"`
+	MathTasks   []string `json:"mathTasks,omitempty"`
 	MaxTokens   int      `json:"maxTokens,omitempty"`
 	Temperature *float64 `json:"temperature,omitempty"`
 }

@@ -183,6 +183,25 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 	}
 	c.Intelligence.Prompts = prompts
 	c.Intelligence.Prompt = prompts[0]
+	modes, err := normalizeIntelModes(c.Intelligence.Modes)
+	if err != nil {
+		return nil, err
+	}
+	c.Intelligence.Modes = modes
+	if hasIntelMode(modes, intelModeMath) {
+		mathTasks, err := normalizeIntelMathTasks(c.Intelligence.MathTasks)
+		if err != nil {
+			return nil, err
+		}
+		c.Intelligence.MathTasks = mathTasks
+	} else if len(c.Intelligence.MathTasks) > 0 {
+		// 即使当前只选了 SVG，也校验客户端附带的数学题 ID，避免脏配置落库。
+		mathTasks, err := normalizeIntelMathTasks(c.Intelligence.MathTasks)
+		if err != nil {
+			return nil, err
+		}
+		c.Intelligence.MathTasks = mathTasks
+	}
 	if c.Intelligence.MaxTokens <= 0 {
 		c.Intelligence.MaxTokens = 16384
 	}
@@ -443,7 +462,12 @@ func notes(cfg *Config) []string {
 		out = append(out, "工具调用检测未启用，MCP / 联网搜索相关检查记为 N/A；本地挑战仍会执行。")
 	}
 	if cfg.Checks.Intelligence {
-		out = append(out, "智力测试要求模型生成 SVG 骑行动画；报告只判断输出能否解析成可预览的 HTML/SVG，动画质量、主题贴合度和完成度交给使用者对照预览判断。预览在沙箱 iframe 中渲染，模型生成的脚本不会执行，外部资源会被 CSP 拦截。")
+		if len(cfg.Intelligence.Modes) == 0 || hasIntelMode(cfg.Intelligence.Modes, intelModeSVG) {
+			out = append(out, "智力测试（SVG 动画）要求模型生成 SVG 骑行动画；报告只判断输出能否解析成可预览的 HTML/SVG，动画质量、主题贴合度和完成度交给使用者对照预览判断。预览在沙箱 iframe 中渲染，模型生成的脚本不会执行，外部资源会被 CSP 拦截。")
+		}
+		if hasIntelMode(cfg.Intelligence.Modes, intelModeMath) {
+			out = append(out, "智力测试（数学逻辑）逐题校验模型输出的最终整数是否与内置题库答案一致；报告中的 IT2 汇总正确题数，单题原始输出保存在明细中。")
+		}
 	}
 	return out
 }

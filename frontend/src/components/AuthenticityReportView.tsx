@@ -10,7 +10,7 @@ import { api } from '../api'
 import type {
   AuthenticityCheck, AuthenticityLiveModel, AuthenticityModelReport, AuthenticityReport, Live,
 } from '../types'
-import { EmptyPanel, IntelDownloadButtons, JsonBlock, Kpi, NotesCollapse } from './common'
+import { EmptyPanel, IntelDownloadButtons, IntelMathResult, JsonBlock, Kpi, NotesCollapse } from './common'
 import { ItemDrawer } from './RunItems'
 import { fmtBytes, fmtMs, fmtTime } from '../format'
 
@@ -246,9 +246,9 @@ function CheckRow({
           {check.evidence && <div className="auth-check-evidence">{check.evidence}</div>}
         </div>
         <div className="auth-check-actions">
-          {check.id === 'IT1' && (
+          {(check.id === 'IT1' || check.id === 'IT2') && (
             <Button size="small" type="link" icon={<EyeOutlined />} loading={previewLoading} onClick={openPreview}>
-              并排预览
+              查看结果
             </Button>
           )}
           {check.caseId && (
@@ -318,6 +318,15 @@ function CheckRow({
                       </>
                     ),
                   }] : []),
+                  ...(detail.item.meta?.intelMode === 'math' ? [{
+                    key: 'math', label: '数学判定',
+                    children: (
+                      <IntelMathResult
+                        meta={detail.item.meta}
+                        output={detail.item.outputText || detail.item.outputPreview || detail.item.meta?.intelError || ''}
+                      />
+                    ),
+                  }] : []),
                 ]}
               />
               {onOpen && (
@@ -334,7 +343,7 @@ function CheckRow({
         onCancel={() => setPreviewOpen(false)}
         footer={null}
         width={1220}
-        title={`SVG 动画对比（${previewItems.length} 个场景）`}
+        title={`智力测试结果（${previewItems.length} 项）`}
         styles={{ body: { maxHeight: '72vh', overflowY: 'auto' } }}
         destroyOnClose
       >
@@ -346,23 +355,32 @@ function CheckRow({
   )
 }
 
-// 单个场景的对照卡片：动画在上，请求时间与提示词在下。
+// 单个场景的对照卡片：SVG 动画或数学判定结果，下方是请求时间与提示词。
 function IntelPreviewCard({ item, index, runId }: { item: any; index: number; runId: string }) {
   const meta = item.meta || {}
+  const isMath = meta.intelMode === 'math'
   const html = meta.intelHtml ? String(meta.intelHtml) : ''
   const subject = meta.intelSubject || item.caseName || `场景 ${index + 1}`
   const prompt = meta.intelPrompt || subject
   const total = Number(meta.intelTotal || 0)
   const sceneIndex = Number(meta.intelIndex || index + 1)
+  const statusTag = isMath
+    ? <Tag color={meta.intelCorrect ? 'green' : 'red'}>{meta.intelCorrect ? '答对' : meta.intelError ? '请求失败' : '答错'}</Tag>
+    : <Tag color={item.ok ? 'green' : 'red'}>{item.ok ? '生成成功' : '生成失败'}</Tag>
   return (
     <div style={{ border: '1px solid #e5e6eb', borderRadius: 10, padding: 10, background: '#fff', minWidth: 0 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
         <b style={{ fontSize: 13, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {total ? `场景 ${sceneIndex}/${total} · ` : ''}{subject}
+          {total ? `${sceneIndex}/${total} · ` : ''}{isMath ? '数学 · ' : 'SVG · '}{subject}
         </b>
-        <Tag color={item.ok ? 'green' : 'red'}>{item.ok ? '生成成功' : '生成失败'}</Tag>
+        {statusTag}
       </div>
-      {html ? (
+      {isMath ? (
+        <IntelMathResult
+          meta={meta}
+          output={item.outputText || item.outputPreview || meta.intelError || ''}
+        />
+      ) : html ? (
         <iframe
           title={`SVG 动画预览 ${sceneIndex}`}
           sandbox=""
