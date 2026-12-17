@@ -1,0 +1,214 @@
+package scheduler
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"apiunit/internal/engine"
+	"apiunit/internal/model"
+	"apiunit/internal/store"
+)
+
+func defaultRetry() engine.RetryPolicy {
+	return engine.RetryPolicy{
+		MaxRetries: 1, BackoffMs: 800, MaxBackoffMs: 5000,
+		RetryOn429: true, RetryOn5xx: true, RetryOnNetwork: true,
+	}
+}
+
+// BuildRunConfig 根据定时任务勾选的模块、目标与模型生成该模块的默认运行配置。
+// 定时任务只选择模块与模型，具体参数使用各模块的轻量默认值。
+func BuildRunConfig(st *store.Store, kind model.RunKind, target model.ScheduleTaskTarget) (json.RawMessage, error) {
+	models := make([]string, 0, len(target.Models))
+	seen := map[string]bool{}
+	for _, m := range target.Models {
+		m = strings.TrimSpace(m)
+		if m == "" || seen[m] {
+			continue
+		}
+		seen[m] = true
+		models = append(models, m)
+	}
+	if target.TargetID == "" || len(models) == 0 {
+		return nil, fmt.Errorf("目标或模型为空")
+	}
+	targetInfo, err := st.GetTarget(target.TargetID, false)
+	if err != nil {
+		return nil, fmt.Errorf("目标不存在: %s", target.TargetID)
+	}
+	label := strings.TrimSpace(targetInfo.Name)
+	retry := defaultRetry()
+
+	var cfg any
+	switch kind {
+	case model.KindStress:
+		cfg = map[string]any{
+			"targetId": target.TargetID,
+			"models":   modelSpecs(models),
+			"request": map[string]any{
+				"systemPrompt": "", "prompt": "请用三句话介绍你自己。",
+				"maxTokens": 256, "temperature": 0.7, "stream": true,
+			},
+			"load": map[string]any{
+				"mode": "fixed", "totalRequests": 5, "concurrency": 2,
+				"durationSec": 60, "rampStart": 1, "rampEnd": 10, "rampStep": 2, "rampStepSec": 10, "rpsLimit": 0,
+			},
+			"retry": retry, "timeoutMs": 120000, "parallelModels": false,
+			"captureBodies": false, "tokenizerStrategy": "auto",
+		}
+	case model.KindCacheHit:
+		warmupWait := 1000
+		cfg = map[string]any{
+			"targets": singleTargetList(target.TargetID, coreModels(models), label),
+			"count":   3, "concurrency": 2, "warmup": true, "warmupWaitMs": warmupWait,
+			"apiStyle": "chat", "cacheKey": "", "systemPrompt": "", "prefixRepeat": 80,
+			"userPrompt": "Reply with only: OK", "maxOutputTokens": 256,
+			"timeoutMs": 120000, "retry": retry, "capture": false,
+		}
+	case model.KindTokenAudit:
+		prompts, err := st.ListPrompts()
+		if err != nil || len(prompts) == 0 {
+			return nil, fmt.Errorf("提示词库为空，无法运行 Token 审计")
+		}
+		cfg = map[string]any{
+			"targets":             singleTargetList(target.TargetID, coreModels(models), label),
+			"promptIds":           []string{prompts[0].ID},
+			"repetitions":         1,
+			"maxOutputTokens":     256,
+			"temperature":         0,
+			"stream":              false,
+			"concurrency":         2,
+			"timeoutMs":           120000,
+			"anomalyThresholdPct": 10,
+			"baseline":            "min",
+			"checkLocal":          true,
+			"retry":               retry,
+		}
+	case model.KindRequestDiff:
+		cfg = map[string]any{
+			"targets": singleTargetList(target.TargetID, coreModels(models), label),
+			"cases": []any{map[string]any{
+				"id": "default", "name": "默认请求",
+				"request": map[string]any{
+					"model":     models[0],
+					"messages":  []any{map[string]any{"role": "user", "content": "请用三句话介绍你自己。"}},
+					"maxTokens": 256, "temperature": 0.7,
+				},
+			}},
+			"repetitions": 1, "concurrency": 2, "timeoutMs": 120000, "maxOutputTokens": 0,
+			"stream": false, "anomalyThresholdPct": 10, "baseline": "min", "checkLocal": true, "retry": retry,
+		}
+	case model.KindInjection:
+		attacks, err := st.ListAttacks()
+		if err != nil || len(attacks) == 0 {
+			return nil, fmt.Errorf("攻击用例库为空，无法运行提示词注入测试")
+		}
+		ids := make([]string, 0, 5)
+		for i := 0; i < len(attacks) && i < 5; i++ {
+			ids = append(ids, attacks[i].ID)
+		}
+		cfg = map[string]any{
+			"targets":   singleTargetList(target.TargetID, coreModels(models), label),
+			"attackIds": ids, "repetitions": 1, "concurrency": 2, "timeoutMs": 120000,
+			"maxOutputTokens": 512, "temperature": 0.7, "stream": false,
+			"judge": map[string]any{"mode": "rule", "targetId": "", "model": "", "maxTokens": 400, "timeoutMs": 60000, "rubric": ""},
+			"retry": retry,
+		}
+	case model.KindAuthenticity:
+		cfg = map[string]any{
+			"targets": []any{map[string]any{
+				"targetId": target.TargetID, "models": models, "protocol": "auto",
+				"authMode": "api-key", "apiStyle": "chat", "label": label,
+			}},
+			"concurrency": 2, "repetitions": 1, "timeoutMs": 180000,
+			"checks": map[string]any{
+				"fingerprint": true, "source": true, "capability": false, "identity": true,
+				"consistency": true, "signature": true, "tokenizer": false,
+				"intelligence": false, "advisor": false,
+			},
+			"hosted": map[string]any{"enabled": false},
+			"retry":  retry,
+		}
+	case model.KindImageDetection:
+		imgModels := make([]any, 0, len(models))
+		for _, m := range models {
+			imgModels = append(imgModels, map[string]any{
+				"name": m, "kind": inferImageModelKind(m), "size": "auto",
+			})
+		}
+		cfg = map[string]any{
+			"targets": []any{map[string]any{
+				"targetId": target.TargetID, "models": imgModels, "protocol": "openai", "label": label,
+			}},
+			"concurrency": 2, "timeoutMs": 600000, "retry": retry,
+			// 图片模型跑 generation_auto，聊天生图模型跑 chat_generation，互不影响。
+			"phases":       []string{"generation_auto", "chat_generation"},
+			"outputFormat": "png",
+			"signature":    map[string]any{"local": true, "online": false},
+		}
+	case model.KindClaudeSignature:
+		cfg = map[string]any{
+			"targets": []any{map[string]any{
+				"targetId": target.TargetID, "models": models, "authMode": "auto", "label": label,
+			}},
+			"count": 2, "concurrency": 2, "delayMs": 500, "timeoutMs": 180000,
+			"maxTokens": 16000, "thinking": "auto", "budgetTokens": 4096, "effort": "",
+			"retry": map[string]any{
+				"maxRetries": 1, "backoffMs": 800, "maxBackoffMs": 5000,
+				"retryOn429": true, "retryOn5xx": true, "retryOnNetwork": true,
+			},
+		}
+	default:
+		return nil, fmt.Errorf("不支持定时运行的测试类型: %s", kind)
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+func modelSpecs(models []string) []any {
+	out := make([]any, 0, len(models))
+	for _, m := range models {
+		out = append(out, map[string]any{"model": m, "protocol": "auto"})
+	}
+	return out
+}
+
+func coreModels(models []string) []string {
+	return append([]string(nil), models...)
+}
+
+// inferImageModelKind 根据模型名推断生图接口类型；部分模型走聊天接口生成图片。
+func inferImageModelKind(modelName string) string {
+	s := strings.ToLower(strings.TrimSpace(modelName))
+	for _, kw := range []string{"dall-e", "gpt-image", "imagen", "flux", "seedream", "ideogram", "midjourney"} {
+		if strings.Contains(s, kw) {
+			return "images"
+		}
+	}
+	if strings.Contains(s, "gemini") && strings.Contains(s, "image") {
+		return "chat"
+	}
+	if strings.Contains(s, "gpt-4o-image") || strings.Contains(s, "gpt-4.1-image") ||
+		strings.HasSuffix(s, "-image") || strings.HasSuffix(s, "-image-preview") ||
+		strings.Contains(s, "-image-preview") {
+		return "chat"
+	}
+	return "images"
+}
+
+// singleTargetList 生成 token_audit/injection/request_diff/cache_hit 共用的
+// 单目标 TargetSpec 数组；一个定时任务会按目标拆分成独立运行。
+func singleTargetList(targetID string, models []string, label string) []any {
+	out := make([]any, 0, len(models))
+	for _, m := range models {
+		out = append(out, map[string]any{
+			"targetId": targetID, "model": m, "protocol": "auto",
+			"tokenizer": "auto", "label": label,
+		})
+	}
+	return out
+}

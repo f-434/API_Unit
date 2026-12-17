@@ -1,7 +1,7 @@
 import type {
-  Attack, AuthenticityAdvisorConfig, AuthenticityMathTask, ClaudeSignatureParseResponse, DiffResponse, ImageDetectionConfigResponse, Item, ItemDetail, Kind, Live, Meta,
-  Paged, Price, Prompt, Run, RunRow, RunView, Snapshot, SnapshotDetail, Target, TokenFamilyNode,
-  TokenizerStatus,
+  Attack, AuthenticityAdvisorConfig, AuthenticityMathTask, ClaudeSignatureParseResponse, DiffResponse, EmailConfigView,
+  ImageDetectionConfigResponse, Item, ItemDetail, Kind, Live, Meta, Paged, Price, Prompt, Run, RunRow, RunView,
+  ScheduledTask, Snapshot, SnapshotDetail, Target, TokenFamilyNode, TokenizerStatus,
 } from './types'
 
 export class ApiError extends Error {
@@ -86,6 +86,15 @@ export const api = {
   reloadTokenizers: () => post<any>('/api/tokenizers/reload'),
   resetGeminiTokenizer: (download = true) => post<any>('/api/tokenizers/reset', { download }),
   purgeRuns: (days: number) => post<{ deleted: number }>('/api/settings/purge', { days }),
+  emailConfig: () => get<{ settings: EmailConfigView }>('/api/email/config'),
+  saveEmailConfig: (body: any) => post<{ settings: EmailConfigView }>('/api/email/config', body),
+  testEmail: () => post<{ ok: boolean; error?: string }>('/api/email/test'),
+  schedules: () => get<{ items: ScheduledTask[] }>('/api/schedules'),
+  createSchedule: (body: any) => post<{ item: ScheduledTask }>('/api/schedules', body),
+  updateSchedule: (id: string, body: any) => put<{ item: ScheduledTask }>(`/api/schedules/${id}`, body),
+  deleteSchedule: (id: string) => del<{ ok: boolean }>(`/api/schedules/${id}`),
+  startSchedule: (id: string) => post<{ item: ScheduledTask }>(`/api/schedules/${id}/start`),
+  stopSchedule: (id: string) => post<{ item: ScheduledTask }>(`/api/schedules/${id}/stop`),
   authenticityConfig: () => get<{
     settings: any
     mathTasks?: AuthenticityMathTask[]

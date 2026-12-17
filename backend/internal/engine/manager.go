@@ -49,6 +49,14 @@ func NewManager(st *store.Store, client *protocol.Client, counter *tokens.Counte
 
 func (m *Manager) Register(mod Module) { m.modules[mod.Kind()] = mod }
 
+// Title 返回已注册模块的展示名称；未知类型返回空字符串。
+func (m *Manager) Title(kind model.RunKind) string {
+	if mod, ok := m.modules[kind]; ok {
+		return mod.Title()
+	}
+	return ""
+}
+
 func (m *Manager) Kinds() []map[string]string {
 	out := make([]map[string]string, 0, len(m.modules))
 	for _, mod := range m.modules {

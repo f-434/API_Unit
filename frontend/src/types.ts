@@ -914,6 +914,58 @@ export interface AuthenticityMathTask {
   prompt: string
 }
 
+export interface ScheduleTaskTarget {
+  targetId: string
+  targetName?: string
+  models: string[]
+}
+
+export interface ScheduleRunResult {
+  kind: Kind
+  title?: string
+  runId?: string
+  targetId: string
+  targetName?: string
+  models: string[]
+  status: string
+  error?: string
+  total?: number
+  success?: number
+  failed?: number
+  successRate?: number
+  elapsedMs?: number
+  cost?: number
+  brief?: string
+}
+
+export interface ScheduledTask {
+  id: string
+  name: string
+  schedule: string
+  enabled: boolean
+  targets: ScheduleTaskTarget[]
+  modules: Kind[]
+  notifyEmail: boolean
+  nextRunAt: number
+  lastRunAt?: number
+  lastStatus?: string
+  lastError?: string
+  lastResults?: ScheduleRunResult[]
+  createdAt: number
+  updatedAt: number
+}
+
+export interface EmailConfigView {
+  enabled: boolean
+  host: string
+  port: number
+  security: string
+  username: string
+  from: string
+  to: string[]
+  hasPassword: boolean
+}
+
 export interface AuthenticityAdvisorConfig {
   toolType?: string
   toolName?: string

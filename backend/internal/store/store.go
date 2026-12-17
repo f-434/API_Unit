@@ -211,6 +211,23 @@ func (s *Store) migrate() error {
 			created_at INTEGER NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_auth_tpl_probe ON authenticity_templates(probe_id, provider, status, version DESC)`,
+		`CREATE TABLE IF NOT EXISTS scheduled_tasks (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			schedule TEXT NOT NULL,
+			enabled INTEGER NOT NULL DEFAULT 0,
+			targets_json TEXT NOT NULL DEFAULT '[]',
+			modules_json TEXT NOT NULL DEFAULT '[]',
+			notify_email INTEGER NOT NULL DEFAULT 0,
+			next_run_at INTEGER NOT NULL DEFAULT 0,
+			last_run_at INTEGER NOT NULL DEFAULT 0,
+			last_status TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			last_results_json TEXT NOT NULL DEFAULT '[]',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_scheduled_due ON scheduled_tasks(enabled, next_run_at)`,
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
