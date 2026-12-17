@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Alert, Button, Col, Form, Input, InputNumber, Row, Select, Space,
-  Tag, Tooltip, message,
+  Switch, Tag, Tooltip, message,
 } from 'antd'
 import {
   DeleteOutlined, PlusOutlined, PlayCircleOutlined, SafetyCertificateOutlined,
@@ -25,7 +25,20 @@ interface Row {
 
 const emptyRow = (): Row => ({ targetId: '', models: [], label: '', protocol: 'auto', apiStyle: 'chat', authMode: 'api-key', apiVersion: '' })
 
-const defaultChecks = {
+interface CheckState {
+  fingerprint: boolean
+  source: boolean
+  capability: boolean
+  identity: boolean
+  consistency: boolean
+  signature: boolean
+  tokenizer: boolean
+  intelligence: boolean
+  /** 工具调用由后端 hosted.enabled 控制，这里统一成一个模块开关。 */
+  hosted: boolean
+}
+
+const defaultChecks: CheckState = {
   fingerprint: true,
   source: true,
   capability: false,
@@ -34,6 +47,33 @@ const defaultChecks = {
   signature: true,
   tokenizer: false,
   intelligence: false,
+  hosted: false,
+}
+
+/** 单个检测模块卡片：标题行即主开关，开启后在卡片内部展开该模块的配置区。 */
+function CheckModule({ id, label, checked, onChange, extra, children }: {
+  id: string
+  label: string
+  checked: boolean
+  onChange: (checked: boolean) => void
+  /** 标题行右侧、开关之前的模块级状态或操作。 */
+  extra?: ReactNode
+  children?: ReactNode
+}) {
+  return (
+    <div className={`check-module${checked ? ' is-on' : ''}`}>
+      <div className="check-module-head">
+        <label className="check-module-title" htmlFor={`check-${id}`}>{label}</label>
+        {extra && <div className="check-module-extra">{extra}</div>}
+        <Switch id={`check-${id}`} checked={checked} onChange={onChange} aria-label={label} />
+      </div>
+      {checked && children && (
+        <div className="check-module-config" role="region" aria-label={`${label}配置`}>
+          {children}
+        </div>
+      )}
+    </div>
+  )
 }
 
 /** 智力测试的快捷场景；也可以直接输入自定义主语。 */
@@ -52,13 +92,10 @@ export default function AuthenticityNew() {
   const [form] = Form.useForm()
   const { data: targets = [] } = useTargets()
   const [rows, setRows] = useState<Row[]>([emptyRow()])
-  const [checks, setChecks] = useState(defaultChecks)
+  const [checks, setChecks] = useState<CheckState>(defaultChecks)
   const [submitting, setSubmitting] = useState(false)
   const concurrency = Form.useWatch('concurrency', form)
   const repetitions = Form.useWatch('repetitions', form) || 1
-  // hostedEnabled 由检测项标签控制，没有注册 Form.Item；useWatch 默认只读
-  // 已注册字段，必须 preserve 才能监听整个 store。
-  const hostedEnabled = Form.useWatch('hostedEnabled', { form, preserve: true })
   const intelPrompts = Form.useWatch('intelPrompts', form) || []
 
   const { data: configData } = useQuery({ queryKey: ['authenticityConfig'], queryFn: api.authenticityConfig })
@@ -71,13 +108,13 @@ export default function AuthenticityNew() {
   useEffect(() => {
     if (!hostedSettings || hostedDefaultsApplied.current) return
     hostedDefaultsApplied.current = true
-    form.setFieldValue('hostedEnabled', !!hostedSettings.defaultEnabled)
-    // When online MCP/proof is the saved default, the local challenge is
-    // auxiliary and off by default. Users can still turn it back on.
-    if (hostedSettings.defaultEnabled && hostedReady) {
-      setChecks(prev => ({ ...prev, capability: false }))
-    }
-  }, [hostedSettings, hostedReady, form])
+    setChecks(prev => {
+      const next = { ...prev, hosted: !!hostedSettings.defaultEnabled }
+      // 已保存为默认启用工具调用时，本地能力挑战作为辅助项默认关闭，仍可手动开启。
+      if (hostedSettings.defaultEnabled && hostedReady) next.capability = false
+      return next
+    })
+  }, [hostedSettings, hostedReady])
 
   const validRows = useMemo(
     () => rows.filter(r => r.targetId && r.models.length > 0),
@@ -94,16 +131,20 @@ export default function AuthenticityNew() {
     if (checks.identity) out.push('身份')
     if (checks.consistency) out.push('一致性')
     if (checks.signature) out.push('签名')
-    if (checks.intelligence) out.push(intelPrompts.length > 1 ? `智力×${intelPrompts.length}` : '智力')
     if (checks.capability) out.push('能力')
+    if (checks.intelligence) out.push(intelPrompts.length > 1 ? `智力×${intelPrompts.length}` : '智力')
+    if (checks.hosted) out.push('工具调用')
     if (checks.tokenizer) out.push('分词器')
-    if (hostedEnabled) out.push('工具调用')
     return out
-  }, [checks, hostedEnabled, intelPrompts])
+  }, [checks, intelPrompts])
   const hasAnyCheck = selectedCheckLabels.length > 0
 
   const setRow = (i: number, patch: Partial<Row>) => {
     setRows(prev => prev.map((r, idx) => idx === i ? { ...r, ...patch } : r))
+  }
+
+  const setCheck = (key: keyof CheckState, checked: boolean) => {
+    setChecks(prev => ({ ...prev, [key]: checked }))
   }
 
   const submit = async () => {
@@ -112,10 +153,10 @@ export default function AuthenticityNew() {
     if (checks.intelligence && intelPrompts.length > 8) return message.error('智力测试最多选择 8 个场景')
     setSubmitting(true)
     try {
-      // hostedEnabled 现在由检测项标签控制、没有注册 Form.Item，必须
-      // 用 getFieldsValue(true) 才能读到 store 里的值。
+      // 配置区按开关条件渲染，关闭后字段会从表单卸载；用 getFieldsValue(true)
+      // 读取完整 store，保留用户之前填过的值。
       const v = form.getFieldsValue(true)
-      if (v.hostedEnabled && !hostedReady) {
+      if (checks.hosted && !hostedReady) {
         message.error('已启用工具调用检测，但设置中还没有配置 MCP 或证明页，请先到“设置”完成配置')
         setSubmitting(false)
         return
@@ -133,13 +174,25 @@ export default function AuthenticityNew() {
         concurrency: v.concurrency,
         repetitions: Number(v.repetitions || 1),
         timeoutMs: Number(v.timeoutSec || 180) * 1000,
-        checks,
+        checks: {
+          fingerprint: checks.fingerprint,
+          source: checks.source,
+          capability: checks.capability,
+          identity: checks.identity,
+          consistency: checks.consistency,
+          signature: checks.signature,
+          tokenizer: checks.tokenizer,
+          intelligence: checks.intelligence,
+        },
+        thresholds: {
+          tokenizerPct: Number(v.tokenizerPct || 25),
+        },
         intelligence: {
           prompts: v.intelPrompts || undefined,
           maxTokens: Number(v.intelMaxTokens || 16384),
         },
         hosted: {
-          enabled: !!v.hostedEnabled,
+          enabled: checks.hosted,
           profile: hostedSettings?.profile || 'generic',
           providers: hostedSettings?.providers || { openai: true, claude: true, gemini: true },
           timeoutMs: Number(v.hostedTimeoutSec || 300) * 1000,
@@ -172,7 +225,7 @@ export default function AuthenticityNew() {
         layout="vertical"
         initialValues={{
           concurrency: 3, repetitions: 1, timeoutSec: 180,
-          hostedEnabled: false, hostedTimeoutSec: 300,
+          hostedTimeoutSec: 300, tokenizerPct: 25,
           maxRetries: 1, backoffMs: 800, maxBackoffMs: 5000,
           intelPrompts: [intelPresets[0].value], intelMaxTokens: 16384,
         }}
@@ -250,7 +303,79 @@ export default function AuthenticityNew() {
         </div>
 
         <div className="panel">
-          <div className="panel-title">2. 检测项与并发</div>
+          <div className="panel-title">2. 检测项</div>
+          <div className="check-module-list">
+            <CheckModule id="fingerprint" label="接口指纹" checked={checks.fingerprint} onChange={v => setCheck('fingerprint', v)} />
+            <CheckModule id="source" label="响应来源" checked={checks.source} onChange={v => setCheck('source', v)} />
+            <CheckModule id="identity" label="模型身份特征" checked={checks.identity} onChange={v => setCheck('identity', v)} />
+            <CheckModule id="consistency" label="数据一致性" checked={checks.consistency} onChange={v => setCheck('consistency', v)} />
+            <CheckModule id="signature" label="思维签名真实性（Gemini）" checked={checks.signature} onChange={v => setCheck('signature', v)} />
+            <CheckModule id="capability" label="能力挑战（本地工具回环）" checked={checks.capability} onChange={v => setCheck('capability', v)} />
+            <CheckModule
+              id="hosted"
+              label="工具调用（MCP / 证明页）"
+              checked={checks.hosted}
+              onChange={v => setCheck('hosted', v)}
+              extra={(
+                <>
+                  <Tag color={hostedReady ? 'green' : 'default'} style={{ marginInlineEnd: 0 }}>
+                    {hostedReady ? '已配置' : '未配置'}
+                  </Tag>
+                  <Button size="small" onClick={() => navigate('/settings')}>去设置</Button>
+                </>
+              )}
+            >
+              <Row gutter={[12, 12]} align="top">
+                <Col xs={12} lg={6}>
+                  <Form.Item name="hostedTimeoutSec" label="超时（秒）" style={{ marginBottom: 0 }}>
+                    <InputNumber min={30} max={900} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+              </Row>
+              {!hostedReady && (
+                <Alert
+                  style={{ marginTop: 10 }}
+                  type="error"
+                  showIcon
+                  message="未配置 MCP 或证明页，无法启动"
+                />
+              )}
+            </CheckModule>
+            <CheckModule id="intelligence" label="智力测试（SVG 动画）" checked={checks.intelligence} onChange={v => setCheck('intelligence', v)}>
+              <Row gutter={[12, 12]} align="top">
+                <Col xs={24} lg={15}>
+                  <Form.Item name="intelPrompts" label="生成场景" style={{ marginBottom: 0 }}>
+                    <Select
+                      mode="tags"
+                      options={intelPresets}
+                      placeholder="选择或输入场景"
+                      tokenSeparators={[',', '，']}
+                      maxTagCount="responsive"
+                      showSearch
+                    />
+                  </Form.Item>
+                </Col>
+                <Col xs={12} lg={6}>
+                  <Form.Item name="intelMaxTokens" label="输出上限（tokens）" style={{ marginBottom: 0 }}>
+                    <InputNumber min={1024} max={32768} step={1024} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+              </Row>
+            </CheckModule>
+            <CheckModule id="tokenizer" label="分词器偏差（参考证据）" checked={checks.tokenizer} onChange={v => setCheck('tokenizer', v)}>
+              <Row gutter={[12, 12]} align="top">
+                <Col xs={12} lg={6}>
+                  <Form.Item name="tokenizerPct" label="偏差阈值（%）" style={{ marginBottom: 0 }}>
+                    <InputNumber min={1} max={200} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+              </Row>
+            </CheckModule>
+          </div>
+        </div>
+
+        <div className="panel">
+          <div className="panel-title">3. 执行参数</div>
           <Row gutter={[16, 10]}>
             <Col xs={12} lg={4}><Form.Item name="concurrency" label="模型并发"><InputNumber min={1} max={16} style={{ width: '100%' }} /></Form.Item></Col>
             <Col xs={12} lg={4}><Form.Item name="repetitions" label="测试次数"><InputNumber min={1} max={5} style={{ width: '100%' }} /></Form.Item></Col>
@@ -259,77 +384,6 @@ export default function AuthenticityNew() {
             <Col xs={12} lg={4}><Form.Item name="backoffMs" label="退避基数 ms"><InputNumber min={0} max={60000} style={{ width: '100%' }} /></Form.Item></Col>
             <Col xs={12} lg={4}><Form.Item name="maxBackoffMs" label="最大退避 ms"><InputNumber min={0} max={120000} style={{ width: '100%' }} /></Form.Item></Col>
           </Row>
-          <Space wrap>
-            {([
-              ['fingerprint', '接口指纹'],
-              ['source', '响应来源'],
-              ['identity', '模型身份特征'],
-              ['consistency', '数据一致性'],
-              ['signature', '思维签名真实性（Gemini）'],
-              ['intelligence', '智力测试（SVG 动画）'],
-            ] as const).map(([key, label]) => (
-              <Tag.CheckableTag
-                key={key}
-                checked={checks[key]}
-                onChange={checked => setChecks(prev => ({ ...prev, [key]: checked }))}
-              >
-                {label}
-              </Tag.CheckableTag>
-            ))}
-            <Tag.CheckableTag
-              checked={!!hostedEnabled}
-              onChange={checked => form.setFieldValue('hostedEnabled', checked)}
-            >
-              工具调用（MCP / 证明页）
-            </Tag.CheckableTag>
-          </Space>
-          {checks.intelligence && (
-            <Row gutter={[10, 10]} align="middle" style={{ marginTop: 10 }}>
-              <Col xs={24} lg={15}>
-                <Form.Item name="intelPrompts" label="生成场景（可多选）" style={{ marginBottom: 0 }}>
-                  <Select
-                    mode="tags"
-                    options={intelPresets}
-                    placeholder="选择或输入场景，可多选"
-                    tokenSeparators={[',', '，']}
-                    maxTagCount="responsive"
-                    showSearch
-                  />
-                </Form.Item>
-              </Col>
-              <Col xs={12} lg={6}>
-                <Form.Item name="intelMaxTokens" label="输出上限（tokens）" style={{ marginBottom: 0 }}>
-                  <InputNumber min={1024} max={32768} step={1024} style={{ width: '100%' }} />
-                </Form.Item>
-              </Col>
-            </Row>
-          )}
-          {!!hostedEnabled && (
-            <Row gutter={[10, 10]} align="middle" style={{ marginTop: 10 }}>
-              <Col xs={12} lg={6}>
-                <Form.Item name="hostedTimeoutSec" label="工具调用超时（秒）" style={{ marginBottom: 0 }}>
-                  <InputNumber min={30} max={900} style={{ width: '100%' }} />
-                </Form.Item>
-              </Col>
-              <Col xs={12} lg={4}>
-                <Tag color={hostedReady ? 'green' : 'default'}>
-                  {hostedReady ? '已配置' : '未配置'}
-                </Tag>
-              </Col>
-              <Col xs={12} lg={4}>
-                <Button size="small" onClick={() => navigate('/settings')}>去设置</Button>
-              </Col>
-            </Row>
-          )}
-          {!!hostedEnabled && !hostedReady && (
-            <Alert
-              style={{ marginTop: 10 }}
-              type="error"
-              showIcon
-              message="已启用工具调用但没有可用配置"
-              description="请先到设置里保存 MCP 或证明页配置，否则启动会被拒绝。"
-            />
-          )}
         </div>
 
         <div className="panel" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
