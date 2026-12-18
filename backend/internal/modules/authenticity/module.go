@@ -475,6 +475,9 @@ func notes(cfg *Config) []string {
 			out = append(out, "智力测试（数学逻辑）逐题校验模型输出的最终整数是否与内置题库答案一致；报告中的 IT2 汇总正确题数，单题原始输出保存在明细中。")
 		}
 	}
+	if cfg.Checks.Signature {
+		out = append(out, "思维签名真实性：Gemini 校验 thoughtSignature，Claude 校验 thinking block 的 signature，OpenAI 通过 Responses API 校验 reasoning.encrypted_content；真实签名回放需被接受且伪造/篡改回放需被上游拒绝（4xx），不支持或未返回签名的模型记 N/A。")
+	}
 	if cfg.Checks.Advisor {
 		out = append(out, "Claude Advisor Tool 测试通过 /v1/messages 发送 advisor 服务端工具请求，校验 HTTP 200、advisor 工具调用与结果块；任何非 200 响应均判定失败。该测试仅对 Claude 协议执行，非 Claude 目标记为 N/A。")
 	}

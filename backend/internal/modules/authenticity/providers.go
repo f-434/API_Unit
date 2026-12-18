@@ -79,16 +79,31 @@ type responseCall struct {
 	Sources   []string
 }
 
+// responsesReasoningItem 保留 Responses API 的 reasoning 输出项，用于思签
+// 重放校验（store=false 时加密推理内容只在 encrypted_content 中）。
+type responsesReasoningItem struct {
+	EncryptedContent string
+}
+
+// responsesFunctionCall 是 Responses API 的工具调用输出项。
+type responsesFunctionCall struct {
+	CallID    string
+	Name      string
+	Arguments string
+}
+
 type responsesResult struct {
-	ID         string
-	Model      string
-	Status     string
-	OutputText string
-	MCPCalls   []responseCall
-	WebCalls   []responseCall
-	Reasoning  int
-	Usage      usageInfo
-	Raw        map[string]any
+	ID             string
+	Model          string
+	Status         string
+	OutputText     string
+	MCPCalls       []responseCall
+	WebCalls       []responseCall
+	Reasoning      int
+	ReasoningItems []responsesReasoningItem
+	FunctionCalls  []responsesFunctionCall
+	Usage          usageInfo
+	Raw            map[string]any
 }
 
 func parseOpenAIChat(raw []byte) openAIChatResult {
@@ -300,6 +315,15 @@ func parseResponses(raw []byte) responsesResult {
 			out.WebCalls = append(out.WebCalls, call)
 		case "reasoning":
 			out.Reasoning++
+			out.ReasoningItems = append(out.ReasoningItems, responsesReasoningItem{
+				EncryptedContent: getString(entry, "encrypted_content"),
+			})
+		case "function_call":
+			out.FunctionCalls = append(out.FunctionCalls, responsesFunctionCall{
+				CallID:    getString(entry, "call_id"),
+				Name:      getString(entry, "name"),
+				Arguments: getString(entry, "arguments"),
+			})
 		}
 	}
 	u := getMap(out.Raw, "usage")
