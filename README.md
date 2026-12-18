@@ -306,6 +306,7 @@ Base URL 支持带或不带 `/v1`、`/v1beta`、`/v1/chat/completions` 等后缀
    - GPT（OpenAI 协议）：通过 Responses API（`store=false`、`include=["reasoning.encrypted_content"]`）拿到 reasoning item 的 `encrypted_content` 与 function_call；真实 encrypted_content 回放并附 `function_call_output` 要求 200 且使用工具结果；篡改 encrypted_content 回放，真实上游应返回 400。
    - 模型不支持或未返回对应签名时记 N/A。
 6. **智力测试（SVG 动画，可选）**：让模型按固定系统提示词生成「XXXX 骑自行车」的 SVG 2D 动画 HTML。支持一次选择多个场景，每个场景独立请求并保存结果；报告只保留一条「生成结果可解析」检查，点「并排预览」可在同一弹窗中对照所有场景的动画、请求时间与提示词，动画质量和主题贴合度由使用者自行判断。测试会从回复中自动剥离 Markdown 围栏与前后解释，提取完整 HTML/SVG 并直接沙箱预览；`finish_reason` 为截断时自动加倍输出上限重试一次。默认关闭。
+   - 支持动态指定思考等级 `thinkingLevel`（`low` / `medium` / `high` / `max`，留空为模型默认），SVG 与数学逻辑测试共用；按协议映射为 Claude `thinking`/`output_config.effort`、OpenAI 推理模型 `reasoning_effort`、Gemini 3.x `thinkingLevel` / 2.5 `thinkingBudget`，上游不支持时自动回退为不指定并在证据中记录。
    - 请求参数按模型家族适配：Claude 5.x / Fable / Mythos / Opus 4.7+ 与 Gemini 3.x 不再发送 `temperature`；OpenAI 推理模型（o1/o3/o4、GPT-5 系列）使用 `max_completion_tokens`、省略 `temperature`，并把 `system` 消息改为 `developer` 角色。未识别的模型或中转若仍以 400/422 拒绝 `temperature`/`top_p`/`top_k`，会自动从请求体删除后重试一次。
    - 每个场景可单独下载完整 HTML 或独立 SVG；导出的 HTML 报告会嵌入全部场景预览并提供下载链接，JSON 报告包含 `intelligence` 场景数组（提示词、请求时间、HTML/SVG），CSV 增加 `intel_*` 列。
    - 并排预览、请求/响应和用例查找均按「上游 + 模型 + 轮次」隔离；同一模型挂在多个渠道时不会混入其他渠道的场景。

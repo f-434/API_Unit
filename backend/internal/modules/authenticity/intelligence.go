@@ -108,8 +108,9 @@ func (r *modelRun) runIntelligenceScene(index, total int, subject string) intelS
 	caseID := fmt.Sprintf("%s.%d", intelCaseID, index)
 	startedAt := time.Now().UnixMilli()
 
-	res, text, finish, retryNote := r.intelGenerateWithRetry(
-		intelSystemPrompt, prompt, r.cfg.Intelligence.MaxTokens, *r.cfg.Intelligence.Temperature,
+	thinkingLevel := r.cfg.Intelligence.ThinkingLevel
+	res, text, finish, retryNote, thinkingApplied := r.intelGenerateWithRetry(
+		intelSystemPrompt, prompt, r.cfg.Intelligence.MaxTokens, *r.cfg.Intelligence.Temperature, thinkingLevel,
 	)
 	r.lastText = text
 	r.lastFinish = finish
@@ -131,6 +132,10 @@ func (r *modelRun) runIntelligenceScene(index, total int, subject string) intelS
 	}
 	if retryNote != "" {
 		meta["intelRetry"] = retryNote
+	}
+	if thinkingLevel != "" {
+		meta["intelThinkingLevel"] = thinkingLevel
+		meta["intelThinkingApplied"] = thinkingApplied
 	}
 	if doc.HTML != "" {
 		meta["intelHtml"] = doc.HTML
@@ -176,38 +181,64 @@ func intelligencePrompts(cfg IntelligenceConfig) []string {
 }
 
 // intelGenerateWithRetry 在输出被截断时用更高的输出上限重试一次，
-// 并返回本次采用的结果与重试说明。
-func (r *modelRun) intelGenerateWithRetry(systemPrompt, prompt string, maxTokens int, temperature float64) (httpResult, string, string, string) {
-	res, text, finish := r.intelGenerateSafe(systemPrompt, prompt, maxTokens, temperature)
-	retryNote := ""
-	if finishTruncated(finish) && maxTokens < intelMaxTokensCap {
-		retryMax := maxTokens * 2
+// 并返回本次采用的结果、重试说明与实际是否应用了思考等级。
+func (r *modelRun) intelGenerateWithRetry(systemPrompt, prompt string, maxTokens int, temperature float64, thinkingLevel string) (httpResult, string, string, string, bool) {
+	res, text, finish, note, applied, usedMax := r.intelGenerateSafe(systemPrompt, prompt, maxTokens, temperature, thinkingLevel)
+	retryNote := note
+	if finishTruncated(finish) && usedMax > 0 && usedMax < intelMaxTokensCap {
+		retryMax := usedMax * 2
 		if retryMax > intelMaxTokensCap {
 			retryMax = intelMaxTokensCap
 		}
-		retryRes, retryText, retryFinish := r.intelGenerateSafe(systemPrompt, prompt, retryMax, temperature)
+		// 思考参数已被拒绝并回退过时，重试不再重复发送同一被拒参数。
+		retryLevel := thinkingLevel
+		if retryLevel != "" && !applied {
+			retryLevel = ""
+		}
+		retryRes, retryText, retryFinish, retryFallback, retryApplied, retryUsedMax := r.intelGenerateSafe(
+			systemPrompt, prompt, retryMax, temperature, retryLevel,
+		)
 		// 只在重试确实拿到不更短的输出时替换，避免第二次返回空内容把
 		// 第一次的可预览片段覆盖掉。
 		if retryRes.Err == nil && retryRes.statusOK() && len(retryText) >= len(text) {
-			res, text, finish = retryRes, retryText, retryFinish
-			retryNote = fmt.Sprintf("首次输出在 %d 上限被截断，已自动用 %d 重试", maxTokens, retryMax)
+			res, text, finish, applied = retryRes, retryText, retryFinish, retryApplied
+			truncNote := fmt.Sprintf("首次输出在 %d 上限被截断，已自动用 %d 重试", usedMax, retryUsedMax)
+			if retryFallback != "" {
+				truncNote += "；" + retryFallback
+			}
+			retryNote = appendFallback(note, truncNote)
 		}
 	}
-	return res, text, finish, retryNote
+	return res, text, finish, retryNote, applied
 }
 
 // intelGenerateSafe 在输出上限被上游拒绝时逐级回退。部分旧模型
 // （例如早期 Claude）单次输出上限只有 8K/4K，直接把默认的 16K 发过去
-// 会得到 400；回退后仍能完成生成。
-func (r *modelRun) intelGenerateSafe(systemPrompt, prompt string, maxTokens int, temperature float64) (httpResult, string, string) {
-	res, text, finish := r.intelGenerate(systemPrompt, prompt, maxTokens, temperature)
+// 会得到 400；回退后仍能完成生成。思考参数被上游拒绝时退回不指定等级。
+// 返回值最后一个字段是本次实际请求使用的输出上限（含请求体自动抬升）。
+func (r *modelRun) intelGenerateSafe(systemPrompt, prompt string, maxTokens int, temperature float64, thinkingLevel string) (httpResult, string, string, string, bool, int) {
+	res, text, finish, applied, usedMax := r.intelGenerate(systemPrompt, prompt, maxTokens, temperature, thinkingLevel)
 	for _, fallback := range []int{8192, 4096} {
 		if res.Status != 400 || maxTokens <= fallback || !tokenLimitRejected(res.Body) {
 			break
 		}
-		res, text, finish = r.intelGenerate(systemPrompt, prompt, fallback, temperature)
+		res, text, finish, applied, usedMax = r.intelGenerate(systemPrompt, prompt, fallback, temperature, thinkingLevel)
 	}
-	return res, text, finish
+	note := ""
+	if thinkingLevel != "" && applied && (res.Status == 400 || res.Status == 422) && intelThinkingParamRejected(res.Body) {
+		// 使用实际生效的输出上限重试，避免重新触发 max_tokens 过大的 400。
+		fallbackRes, fallbackText, fallbackFinish, fallbackApplied, fallbackMax := r.intelGenerate(
+			systemPrompt, prompt, usedMax, temperature, "",
+		)
+		if fallbackRes.Err == nil && fallbackRes.statusOK() {
+			note = fmt.Sprintf("思考等级 %s 被上游拒绝，已回退为不指定", thinkingLevel)
+			res, text, finish, applied, usedMax = fallbackRes, fallbackText, fallbackFinish, fallbackApplied, fallbackMax
+		}
+	}
+	if thinkingLevel != "" && !applied && note == "" && res.Err == nil && res.statusOK() {
+		note = fmt.Sprintf("当前模型不支持思考等级 %s，本次未发送思考参数", thinkingLevel)
+	}
+	return res, text, finish, note, applied, usedMax
 }
 
 // tokenLimitRejected 判断 400 是否由输出上限过大引起。
@@ -221,25 +252,35 @@ func tokenLimitRejected(body []byte) bool {
 	return false
 }
 
-// intelGenerate 按协议发送一次生成请求，并返回响应、正文与结束原因。
-func (r *modelRun) intelGenerate(systemPrompt, prompt string, maxTokens int, temperature float64) (httpResult, string, string) {
+// intelGenerate 按协议发送一次生成请求，并返回响应、正文、结束原因、
+// 本次请求是否实际写入了思考等级参数，以及请求体实际使用的输出上限。
+func (r *modelRun) intelGenerate(systemPrompt, prompt string, maxTokens int, temperature float64, thinkingLevel string) (httpResult, string, string, bool, int) {
 	switch r.protocolName {
 	case model.ProtocolClaude:
 		cfg := ChallengeConfig{MaxTokens: maxTokens, Temperature: &temperature}
 		messages := []any{map[string]any{"role": "user", "content": prompt}}
 		body := claudeBody(r.job.model, messages, systemPrompt, cfg, false, false, false)
+		applied := applyClaudeIntelThinking(body, r.job.model, thinkingLevel, maxTokens)
+		usedMax := maxTokens
+		if v, ok := body["max_tokens"].(int); ok && v > 0 {
+			usedMax = v
+		}
 		res := r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.timeout())
 		r.observe(res)
 		parsed := parseClaude(res.Body)
 		r.captureClaude(parsed)
-		return res, parsed.Text, parsed.StopReason
+		return res, parsed.Text, parsed.StopReason, applied, usedMax
 	case model.ProtocolGemini:
-		body := intelGeminiBody(r.job.model, systemPrompt, prompt, maxTokens, temperature)
+		body := intelGeminiBodyWithThinking(r.job.model, systemPrompt, prompt, maxTokens, temperature, thinkingLevel)
+		applied := false
+		if gen, ok := body["generationConfig"].(map[string]any); ok {
+			_, applied = gen["thinkingConfig"]
+		}
 		res := r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.timeout())
 		r.observe(res)
 		parsed := parseGemini(res.Body)
 		r.captureGemini(parsed)
-		return res, parsed.Text, parsed.FinishReason
+		return res, parsed.Text, parsed.FinishReason, applied, maxTokens
 	default:
 		cfg := ChallengeConfig{MaxTokens: maxTokens, Temperature: &temperature}
 		messages := []any{
@@ -247,19 +288,31 @@ func (r *modelRun) intelGenerate(systemPrompt, prompt string, maxTokens int, tem
 			map[string]any{"role": "user", "content": prompt},
 		}
 		body := openAIChatBody(r.job.model, messages, cfg, false, false, false)
+		applied := applyOpenAIIntelThinking(body, r.job.model, thinkingLevel)
+		usedMax := maxTokens
+		if v, ok := body["max_completion_tokens"].(int); ok && v > 0 {
+			usedMax = v
+		} else if v, ok := body["max_tokens"].(int); ok && v > 0 {
+			usedMax = v
+		}
 		res := r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.timeout())
 		r.observe(res)
 		parsed := parseOpenAIChat(res.Body)
 		r.captureOpenAI(parsed)
-		return res, parsed.Content, parsed.FinishReason
+		return res, parsed.Content, parsed.FinishReason, applied, usedMax
 	}
 }
 
 func intelGeminiBody(modelName, system, prompt string, maxTokens int, temperature float64) map[string]any {
+	return intelGeminiBodyWithThinking(modelName, system, prompt, maxTokens, temperature, "")
+}
+
+func intelGeminiBodyWithThinking(modelName, system, prompt string, maxTokens int, temperature float64, thinkingLevel string) map[string]any {
 	gen := map[string]any{"maxOutputTokens": maxTokens}
 	if geminiSupportsTemperature(modelName) {
 		gen["temperature"] = temperature
 	}
+	applyGeminiIntelThinking(gen, modelName, thinkingLevel)
 	return map[string]any{
 		"systemInstruction": map[string]any{
 			"parts": []any{map[string]any{"text": system}},

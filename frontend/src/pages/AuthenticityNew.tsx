@@ -232,6 +232,7 @@ export default function AuthenticityNew() {
           prompts: v.intelPrompts || undefined,
           mathTasks: v.intelMathTasks || undefined,
           maxTokens: Number(v.intelMaxTokens || 16384),
+          thinkingLevel: v.intelThinkingLevel || undefined,
         },
         advisor: checks.advisor ? {
           toolType: v.advToolType || undefined,
@@ -282,7 +283,7 @@ export default function AuthenticityNew() {
           maxRetries: 1, backoffMs: 800, maxBackoffMs: 5000,
           intelModes: ['svg', 'math'],
           intelPrompts: [intelPresets[0].value], intelMaxTokens: 16384,
-          intelMathTasks: ['count_3_5_9'],
+          intelMathTasks: ['count_3_5_9'], intelThinkingLevel: '',
           advAdvisorModel: 'claude-opus-5-5',
           advMaxUses: 3,
           advAdvisorMaxTokens: 4096,
@@ -473,6 +474,19 @@ export default function AuthenticityNew() {
                 <Col xs={12} lg={6}>
                   <Form.Item name="intelMaxTokens" label="输出上限（tokens）" style={{ marginBottom: 0 }}>
                     <InputNumber min={1024} max={32768} step={1024} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+                <Col xs={12} lg={6}>
+                  <Form.Item name="intelThinkingLevel" label="思考等级" style={{ marginBottom: 0 }}>
+                    <Select
+                      options={[
+                        { value: '', label: '默认（不指定）' },
+                        { value: 'low', label: 'low' },
+                        { value: 'medium', label: 'medium' },
+                        { value: 'high', label: 'high' },
+                        { value: 'max', label: 'max' },
+                      ]}
+                    />
                   </Form.Item>
                 </Col>
               </Row>

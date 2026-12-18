@@ -191,9 +191,10 @@ type intelMathScene struct {
 func (r *modelRun) runMathScene(index, total int, task intelMathTask) intelMathScene {
 	caseID := fmt.Sprintf("%s.%d", intelMathCaseID, index)
 	startedAt := time.Now().UnixMilli()
-	// 数学判定用温度 0，减少随机算术错误；与 SVG 生成共用输出上限。
-	res, text, finish, retryNote := r.intelGenerateWithRetry(
-		intelMathSystemPrompt, task.Prompt, r.cfg.Intelligence.MaxTokens, 0,
+	// 数学判定用温度 0，减少随机算术错误；与 SVG 生成共用输出上限与思考等级。
+	thinkingLevel := r.cfg.Intelligence.ThinkingLevel
+	res, text, finish, retryNote, thinkingApplied := r.intelGenerateWithRetry(
+		intelMathSystemPrompt, task.Prompt, r.cfg.Intelligence.MaxTokens, 0, thinkingLevel,
 	)
 	r.lastText = text
 	r.lastFinish = finish
@@ -220,6 +221,10 @@ func (r *modelRun) runMathScene(index, total int, task intelMathTask) intelMathS
 	}
 	if retryNote != "" {
 		meta["intelRetry"] = retryNote
+	}
+	if thinkingLevel != "" {
+		meta["intelThinkingLevel"] = thinkingLevel
+		meta["intelThinkingApplied"] = thinkingApplied
 	}
 	switch {
 	case res.Err != nil:
