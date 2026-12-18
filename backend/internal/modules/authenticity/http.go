@@ -19,6 +19,10 @@ import (
 
 const defaultAzureAPIVersion = "2024-10-21"
 
+// defaultAzureResponsesAPIVersion 是 Azure OpenAI Responses API 的默认版本；
+// 旧的 2024-10-21 仅支持 Chat Completions，用于 responses 端点会 404/400。
+const defaultAzureResponsesAPIVersion = "2025-04-01-preview"
+
 var rawClient = &http.Client{
 	Transport: &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
@@ -77,7 +81,11 @@ func resolveEndpoint(target model.TargetSecret, spec TargetSpec, protocolName mo
 	azure := isAzureEndpoint(root)
 	apiVersion := strings.TrimSpace(spec.APIVersion)
 	if apiVersion == "" {
-		apiVersion = defaultAzureAPIVersion
+		if azure && kind == "responses" {
+			apiVersion = defaultAzureResponsesAPIVersion
+		} else {
+			apiVersion = defaultAzureAPIVersion
+		}
 	}
 	escaped := url.PathEscape(modelName)
 	switch protocolName {

@@ -300,7 +300,11 @@ Base URL 支持带或不带 `/v1`、`/v1beta`、`/v1/chat/completions` 等后缀
    - 第 2 轮要求模型只输出 JSON，回显 `challenge` 与 `secret`，并给出 `a+b`。
    - 只有真正完成两轮工具调用并读取了随机工具结果才能答对，固定答案/缓存回放会失败。
 4. **工具调用检测**：在「设置 → 模型真实性 / 工具调用」统一配置自己的 MCP Server、headers、证明页和默认启用的协议；新建测试时直接跟随该配置，无需每次重填。未配置或上游不支持时记 `N/A`，不参与失败判定。
-5. **Gemini 思维签名真实性**（当前仅 Gemini）：先让模型调用 `check_flight(AA100)` 并拿到带 `thoughtSignature` 的 functionCall；再把真实签名回放一次，要求 200 且使用工具结果；最后用伪造签名 `xxxxxxxxxxxx` 回放，真实 Gemini 应返回 400。伪造签名仍返回 200 视为「签名未被上游校验」，结论至少为可疑。
+5. **思维签名真实性**（Gemini / Claude / GPT）：
+   - Gemini：先让模型调用 `check_flight(AA100)` 并拿到带 `thoughtSignature` 的 functionCall；再把真实签名回放一次，要求 200 且使用工具结果；最后用伪造签名 `xxxxxxxxxxxx` 回放，真实 Gemini 应返回 400。伪造签名仍返回 200 视为「签名未被上游校验」，结论至少为可疑。
+   - Claude：开启 thinking 并调用 `check_flight(AA100)`，提取 thinking block 的 signature；真实 signature 连同 tool_result 回放要求 200 且使用工具结果；篡改 signature 回放，真实 Claude 应返回 400。
+   - GPT（OpenAI 协议）：通过 Responses API（`store=false`、`include=["reasoning.encrypted_content"]`）拿到 reasoning item 的 `encrypted_content` 与 function_call；真实 encrypted_content 回放并附 `function_call_output` 要求 200 且使用工具结果；篡改 encrypted_content 回放，真实上游应返回 400。
+   - 模型不支持或未返回对应签名时记 N/A。
 6. **智力测试（SVG 动画，可选）**：让模型按固定系统提示词生成「XXXX 骑自行车」的 SVG 2D 动画 HTML。支持一次选择多个场景，每个场景独立请求并保存结果；报告只保留一条「生成结果可解析」检查，点「并排预览」可在同一弹窗中对照所有场景的动画、请求时间与提示词，动画质量和主题贴合度由使用者自行判断。测试会从回复中自动剥离 Markdown 围栏与前后解释，提取完整 HTML/SVG 并直接沙箱预览；`finish_reason` 为截断时自动加倍输出上限重试一次。默认关闭。
    - 请求参数按模型家族适配：Claude 5.x / Fable / Mythos / Opus 4.7+ 与 Gemini 3.x 不再发送 `temperature`；OpenAI 推理模型（o1/o3/o4、GPT-5 系列）使用 `max_completion_tokens`、省略 `temperature`，并把 `system` 消息改为 `developer` 角色。未识别的模型或中转若仍以 400/422 拒绝 `temperature`/`top_p`/`top_k`，会自动从请求体删除后重试一次。
    - 每个场景可单独下载完整 HTML 或独立 SVG；导出的 HTML 报告会嵌入全部场景预览并提供下载链接，JSON 报告包含 `intelligence` 场景数组（提示词、请求时间、HTML/SVG），CSV 增加 `intel_*` 列。

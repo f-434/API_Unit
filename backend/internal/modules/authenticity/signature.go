@@ -3,6 +3,8 @@ package authenticity
 import (
 	"fmt"
 	"strings"
+
+	"apiunit/internal/model"
 )
 
 // runGeminiSignature verifies that a Gemini thought signature is not merely
@@ -70,68 +72,18 @@ func (r *modelRun) runGeminiSignature() {
 	r.observe(validRes)
 	validParsed := parseGemini(validRes.Body)
 	r.captureGemini(validParsed)
-	validOK := validRes.Err == nil && validRes.statusOK()
-	text := strings.ToLower(r.lastText)
-	consumed := strings.Contains(text, "delay") || strings.Contains(text, "12") ||
-		strings.Contains(text, "延误") || strings.Contains(text, "晚点")
-	sg4 := StatusPass
-	if !validOK {
-		sg4 = StatusWarn
-	}
-	sg5 := StatusNA
-	if validOK {
-		sg5 = boolStatus(consumed, "最终文本未体现 delayed / 12 PM", truncateText(r.lastText, 160))
-	}
-	validChecks := []CheckReport{
-		{
-			ID: "SG4", Group: GroupSignature, Name: "真实 signature 回放被接受",
-			Status: sg4, Weight: WeightMetadata, Evidence: httpEvidence(validRes), CaseID: "sig.gemini.turn2.valid",
-			DurationMs: int64(validRes.LatencyMs),
-		},
-		{
-			ID: "SG5", Group: GroupSignature, Name: "回放使用了 functionResponse 的结果",
-			Status: sg5, Weight: WeightCapability, Evidence: truncateText(r.lastText, 240), CaseID: "sig.gemini.turn2.valid",
-		},
-	}
+	validChecks := evaluateValidReplay(validRes, r.lastText, "sig.gemini.turn2.valid")
 	r.add(validChecks...)
 	r.record(validRes, "sig.gemini.turn2.valid", "思维签名：真实 signature 回放", GroupSignature, r.lastText, validChecks...)
+	if validRes.Err != nil || !validRes.statusOK() {
+		r.add(replayFailedTamperCheck(model.ProtocolGemini, "sig.gemini.turn2.tamper"))
+		return
+	}
 
 	// Tampered replay: a genuine Gemini validates the signature and rejects it.
 	tamperRes := r.geminiSignatureReplay("xxxxxxxxxxxx")
 	r.observe(tamperRes)
-	tamperStatus := StatusFail
-	tamperEvidence := httpEvidence(tamperRes)
-	switch {
-	case tamperRes.Err != nil || tamperRes.Status == 0 || tamperRes.Status >= 500:
-		tamperStatus = StatusNA
-		tamperEvidence = "无法判断签名校验（网络/上游错误）: " + tamperEvidence
-	case tamperRes.Status == 400:
-		tamperStatus = StatusPass
-		tamperEvidence = "HTTP 400（符合官方签名校验错误）"
-	case tamperRes.Status >= 400 && tamperRes.Status < 500:
-		tamperStatus = StatusWarn
-		tamperEvidence = fmt.Sprintf("HTTP %d（4xx，但非 400）", tamperRes.Status)
-	}
-	tamperChecks := []CheckReport{
-		{
-			ID: "SG6", Group: GroupSignature, Name: "伪造 thoughtSignature 应被上游拒绝",
-			Status: tamperStatus, Weight: WeightHard, Evidence: tamperEvidence, CaseID: "sig.gemini.turn2.tamper",
-			DurationMs: int64(tamperRes.LatencyMs),
-		},
-	}
-	if tamperRes.Status >= 400 && tamperRes.Status < 500 {
-		body := strings.ToLower(string(tamperRes.Body))
-		mentions := strings.Contains(body, "signature") || strings.Contains(body, "thought")
-		status := StatusPass
-		if !mentions {
-			status = StatusWarn
-		}
-		tamperChecks = append(tamperChecks, CheckReport{
-			ID: "SG7", Group: GroupSignature, Name: "拒绝原因指向 thoughtSignature",
-			Status: status, Weight: WeightMetadata, Evidence: truncateText(strings.TrimSpace(string(tamperRes.Body)), 300),
-			CaseID: "sig.gemini.turn2.tamper",
-		})
-	}
+	tamperChecks := evaluateTamperedReplay(tamperRes, model.ProtocolGemini, "sig.gemini.turn2.tamper")
 	r.add(tamperChecks...)
 	r.record(tamperRes, "sig.gemini.turn2.tamper", "思维签名：伪造 signature 回放", GroupSignature, "", tamperChecks...)
 }

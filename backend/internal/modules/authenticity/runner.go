@@ -135,9 +135,16 @@ func runModel(ctx context.Context, sess *engine.Session, st *store.Store, cfg *C
 		r.stage("本地分词器对比")
 		r.runTokenizer()
 	}
-	if cfg.Checks.Signature && r.protocolName == model.ProtocolGemini {
+	if cfg.Checks.Signature {
 		r.stage("思维签名真实性")
-		r.runGeminiSignature()
+		switch r.protocolName {
+		case model.ProtocolGemini:
+			r.runGeminiSignature()
+		case model.ProtocolClaude:
+			r.runClaudeSignature()
+		default:
+			r.runOpenAISignature()
+		}
 	}
 	if cfg.Checks.Intelligence {
 		r.stage("智力测试")

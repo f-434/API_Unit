@@ -373,7 +373,7 @@ export default function AuthenticityNew() {
             <CheckModule id="source" label="响应来源" checked={checks.source} onChange={v => setCheck('source', v)} />
             <CheckModule id="identity" label="模型身份特征" checked={checks.identity} onChange={v => setCheck('identity', v)} />
             <CheckModule id="consistency" label="数据一致性" checked={checks.consistency} onChange={v => setCheck('consistency', v)} />
-            <CheckModule id="signature" label="思维签名真实性（Gemini）" checked={checks.signature} onChange={v => setCheck('signature', v)} />
+            <CheckModule id="signature" label="思维签名真实性（Gemini / Claude / GPT）" checked={checks.signature} onChange={v => setCheck('signature', v)} />
             <CheckModule id="advisor" label="Claude Advisor Tool（仅 Claude）" checked={checks.advisor} onChange={v => setCheck('advisor', v)}>
               <Row gutter={[12, 12]} align="top">
                 <Col xs={24} lg={8}>
