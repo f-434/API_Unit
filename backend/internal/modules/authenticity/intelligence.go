@@ -183,9 +183,9 @@ func intelligencePrompts(cfg IntelligenceConfig) []string {
 // intelGenerateWithRetry 在输出被截断时用更高的输出上限重试一次，
 // 并返回本次采用的结果、重试说明与实际是否应用了思考等级。
 func (r *modelRun) intelGenerateWithRetry(systemPrompt, prompt string, maxTokens int, temperature float64, thinkingLevel string) (httpResult, string, string, string, bool) {
-	res, text, finish, note, applied, usedMax := r.intelGenerateSafe(systemPrompt, prompt, maxTokens, temperature, thinkingLevel)
+	res, text, finish, note, applied, usedMax, hitCeiling := r.intelGenerateSafe(systemPrompt, prompt, maxTokens, temperature, thinkingLevel)
 	retryNote := note
-	if finishTruncated(finish) && usedMax > 0 && usedMax < intelMaxTokensCap {
+	if finishTruncated(finish) && !hitCeiling && usedMax > 0 && usedMax < intelMaxTokensCap {
 		retryMax := usedMax * 2
 		if retryMax > intelMaxTokensCap {
 			retryMax = intelMaxTokensCap
@@ -195,7 +195,7 @@ func (r *modelRun) intelGenerateWithRetry(systemPrompt, prompt string, maxTokens
 		if retryLevel != "" && !applied {
 			retryLevel = ""
 		}
-		retryRes, retryText, retryFinish, retryFallback, retryApplied, retryUsedMax := r.intelGenerateSafe(
+		retryRes, retryText, retryFinish, retryFallback, retryApplied, retryUsedMax, _ := r.intelGenerateSafe(
 			systemPrompt, prompt, retryMax, temperature, retryLevel,
 		)
 		// 只在重试确实拿到不更短的输出时替换，避免第二次返回空内容把
@@ -215,20 +215,28 @@ func (r *modelRun) intelGenerateWithRetry(systemPrompt, prompt string, maxTokens
 // intelGenerateSafe 在输出上限被上游拒绝时逐级回退。部分旧模型
 // （例如早期 Claude）单次输出上限只有 8K/4K，直接把默认的 16K 发过去
 // 会得到 400；回退后仍能完成生成。思考参数被上游拒绝时退回不指定等级。
-// 返回值最后一个字段是本次实际请求使用的输出上限（含请求体自动抬升）。
-func (r *modelRun) intelGenerateSafe(systemPrompt, prompt string, maxTokens int, temperature float64, thinkingLevel string) (httpResult, string, string, string, bool, int) {
-	res, text, finish, applied, usedMax := r.intelGenerate(systemPrompt, prompt, maxTokens, temperature, thinkingLevel)
+// 返回值：响应/正文/结束原因/说明/是否应用思考等级/实际请求上限/是否触发过上限回退。
+func (r *modelRun) intelGenerateSafe(systemPrompt, prompt string, maxTokens int, temperature float64, thinkingLevel string) (httpResult, string, string, string, bool, int, bool) {
+	attemptMax := maxTokens
+	res, text, finish, applied, usedMax := r.intelGenerate(systemPrompt, prompt, attemptMax, temperature, thinkingLevel)
+	hitCeiling := false
 	for _, fallback := range []int{8192, 4096} {
-		if res.Status != 400 || maxTokens <= fallback || !tokenLimitRejected(res.Body) {
+		if res.Status != 400 || !tokenLimitRejected(res.Body) {
 			break
 		}
-		res, text, finish, applied, usedMax = r.intelGenerate(systemPrompt, prompt, fallback, temperature, thinkingLevel)
+		if fallback >= attemptMax {
+			continue
+		}
+		attemptMax = fallback
+		hitCeiling = true
+		res, text, finish, applied, usedMax = r.intelGenerate(systemPrompt, prompt, attemptMax, temperature, thinkingLevel)
 	}
 	note := ""
 	if thinkingLevel != "" && applied && (res.Status == 400 || res.Status == 422) && intelThinkingParamRejected(res.Body) {
-		// 使用实际生效的输出上限重试，避免重新触发 max_tokens 过大的 400。
+		// 回退时使用调用方原始/已验证的 attemptMax，避免把思考模式自动抬高的
+		// max_tokens 带入非思考重试。
 		fallbackRes, fallbackText, fallbackFinish, fallbackApplied, fallbackMax := r.intelGenerate(
-			systemPrompt, prompt, usedMax, temperature, "",
+			systemPrompt, prompt, attemptMax, temperature, "",
 		)
 		if fallbackRes.Err == nil && fallbackRes.statusOK() {
 			note = fmt.Sprintf("思考等级 %s 被上游拒绝，已回退为不指定", thinkingLevel)
@@ -238,7 +246,7 @@ func (r *modelRun) intelGenerateSafe(systemPrompt, prompt string, maxTokens int,
 	if thinkingLevel != "" && !applied && note == "" && res.Err == nil && res.statusOK() {
 		note = fmt.Sprintf("当前模型不支持思考等级 %s，本次未发送思考参数", thinkingLevel)
 	}
-	return res, text, finish, note, applied, usedMax
+	return res, text, finish, note, applied, usedMax, hitCeiling
 }
 
 // tokenLimitRejected 判断 400 是否由输出上限过大引起。

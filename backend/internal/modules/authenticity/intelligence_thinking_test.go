@@ -185,7 +185,7 @@ func TestIntelThinkingRejectedFallsBack(t *testing.T) {
 		headers:      map[string]string{"Content-Type": "application/json"},
 		job:          job{model: "claude-sonnet-4-5"},
 	}
-	res, text, _, note, applied, _ := r.intelGenerateSafe("sys", "prompt", 2048, temp, "high")
+	res, text, _, note, applied, _, _ := r.intelGenerateSafe("sys", "prompt", 2048, temp, "high")
 	if calls != 2 || !firstHadThinking {
 		t.Fatalf("calls=%d firstHadThinking=%v, 应带 thinking 请求一次后回退重试", calls, firstHadThinking)
 	}
