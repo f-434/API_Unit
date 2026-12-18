@@ -180,6 +180,13 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
     { path: 'intelligence.prompts', label: 'SVG 场景', type: 'tags', defaultValue: ['一名宇航员'], advanced: true, span: 8 },
     { path: 'intelligence.mathTasks', label: '数学题 ID', type: 'tags', defaultValue: ['count_3_5_9'], advanced: true, span: 8 },
     { path: 'intelligence.maxTokens', label: '智力输出上限', type: 'number', min: 1024, max: 32768, step: 1024, defaultValue: 16384, advanced: true, span: 4 },
+    { path: 'intelligence.thinkingLevel', label: '思考等级', type: 'select', defaultValue: '', advanced: true, span: 4, options: [
+      { value: '', label: '默认（不指定）' },
+      { value: 'low', label: 'low' },
+      { value: 'medium', label: 'medium' },
+      { value: 'high', label: 'high' },
+      { value: 'max', label: 'max' },
+    ] },
     { path: 'advisor.advisorModel', label: 'Advisor 模型', type: 'text', defaultValue: 'claude-opus-5-5', advanced: true, span: 6 },
     { path: 'advisor.maxUses', label: 'Advisor max_uses', type: 'number', min: 1, max: 20, defaultValue: 3, advanced: true, span: 4 },
     { path: 'advisor.maxTokens', label: 'Advisor 主模型 max_tokens', type: 'number', min: 1024, max: 32768, step: 1024, defaultValue: 16000, advanced: true, span: 4 },

@@ -215,6 +215,11 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 	if *c.Intelligence.Temperature < 0 || *c.Intelligence.Temperature > 2 {
 		return nil, fmt.Errorf("智力测试 temperature 必须在 0-2 之间")
 	}
+	level, err := normalizeIntelThinkingLevel(c.Intelligence.ThinkingLevel)
+	if err != nil {
+		return nil, err
+	}
+	c.Intelligence.ThinkingLevel = level
 
 	if c.Checks.Advisor {
 		if err := normalizeAdvisorConfig(&c.Advisor); err != nil {
@@ -473,6 +478,9 @@ func notes(cfg *Config) []string {
 		}
 		if hasIntelMode(cfg.Intelligence.Modes, intelModeMath) {
 			out = append(out, "智力测试（数学逻辑）逐题校验模型输出的最终整数是否与内置题库答案一致；报告中的 IT2 汇总正确题数，单题原始输出保存在明细中。")
+		}
+		if cfg.Intelligence.ThinkingLevel != "" {
+			out = append(out, "智力测试思考等级："+cfg.Intelligence.ThinkingLevel+"（按协议映射为 Claude thinking/effort、OpenAI reasoning_effort、Gemini thinkingLevel/thinkingBudget；上游不支持时自动回退为不指定并在证据中记录）。")
 		}
 	}
 	if cfg.Checks.Signature {

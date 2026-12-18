@@ -144,6 +144,9 @@ type IntelligenceConfig struct {
 	MathTasks   []string `json:"mathTasks,omitempty"`
 	MaxTokens   int      `json:"maxTokens,omitempty"`
 	Temperature *float64 `json:"temperature,omitempty"`
+	// ThinkingLevel 统一思考等级："" 不指定（模型默认）| low | medium | high | max。
+	// 各协议在 intelligence_thinking.go 中映射为对应的 thinking / reasoning 参数。
+	ThinkingLevel string `json:"thinkingLevel,omitempty"`
 }
 
 type ChallengeConfig struct {
