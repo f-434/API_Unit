@@ -585,6 +585,8 @@ func isOpenAIReasoningName(name string) bool {
 
 func claudeAdaptive(name string) bool {
 	n := normalizeModel(name)
+	// 兼容 opus-5.5 / opus-4.8 这类用点号的中转模型名。
+	n = strings.ReplaceAll(n, ".", "-")
 	for _, part := range []string{"fable", "mythos", "opus-5", "sonnet-5", "haiku-5", "opus-4-6", "opus-4-7", "opus-4-8", "sonnet-4-6"} {
 		if strings.Contains(n, part) {
 			return true

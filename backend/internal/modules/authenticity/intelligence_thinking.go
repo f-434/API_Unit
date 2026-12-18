@@ -115,7 +115,7 @@ func applyGeminiIntelThinking(gen map[string]any, modelName, level string) bool 
 		return false
 	}
 	major := geminiMajor(modelName)
-	if major >= 3 || major == 0 {
+	if major >= 3 {
 		lv := "HIGH"
 		switch level {
 		case intelThinkLow:

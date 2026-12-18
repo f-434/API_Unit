@@ -131,7 +131,7 @@ func BuildRunConfig(st *store.Store, manager *engine.Manager, kind model.RunKind
 			"targets":   singleTargetList(target.TargetID, coreModels(models), label),
 			"attackIds": ids, "repetitions": 1, "concurrency": 2, "timeoutMs": 120000,
 			"maxOutputTokens": 512, "temperature": 0.7, "stream": false,
-			"judge": map[string]any{"mode": "rule", "targetId": "", "model": "", "maxTokens": 400, "timeoutMs": 60000, "rubric": ""},
+			"judge": map[string]any{"mode": "hybrid", "targetId": "", "model": "", "maxTokens": 400, "timeoutMs": 60000, "rubric": ""},
 			"retry": retry,
 		}
 	case model.KindClaudeSignature:

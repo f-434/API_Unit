@@ -12,7 +12,7 @@ import { api } from '../api'
 import { PageHeader } from '../components/common'
 import { ModelMultiSelect, TargetSelect, useTargets } from '../components/TargetModel'
 import { fmtDuration, fmtTime, kindLabel } from '../format'
-import { ScheduleModuleConfig, type ModuleConfigContext } from '../components/ScheduleModuleConfigs'
+import { ScheduleModuleConfig, pruneHiddenFields, type ModuleConfigContext } from '../components/ScheduleModuleConfigs'
 import type { Kind, ScheduledTask } from '../types'
 
 interface TargetRow {
@@ -21,6 +21,15 @@ interface TargetRow {
 }
 
 const emptyRow = (): TargetRow => ({ targetId: '', models: [] })
+
+/** 与手动新建页保持一致的“工具调用是否已配置”判断。 */
+function isAuthenticityHostedReady(settings: any): boolean {
+  if (!settings) return false
+  return !!(
+    settings?.mcp?.serverUrl?.trim() || settings?.proof?.baseUrl?.trim() || settings?.proof?.domain?.trim() ||
+    (settings?.profile === 't1y-legacy' && settings?.legacy?.domain?.trim())
+  )
+}
 
 const CRON_PRESETS = [
   { value: '0 9 * * *', label: '每天 09:00' },
@@ -90,21 +99,29 @@ export default function Schedules() {
     moduleOptions.find(m => m.value === kind)?.label || kindLabel(kind)
   const configCtx: ModuleConfigContext = useMemo(() => {
     const hosted = authConfig?.settings
-    const hostedReady = !!(
-      hosted?.mcp?.serverUrl?.trim() || hosted?.proof?.baseUrl?.trim() || hosted?.proof?.domain?.trim() ||
-      (hosted?.profile === 't1y-legacy' && hosted?.legacy?.domain?.trim())
-    )
+    const hostedReady = isAuthenticityHostedReady(hosted)
+    const adv: Record<string, any> = (authConfig?.advisorDefaults || {}) as Record<string, any>
+    const authenticityDefaults: Record<string, any> = {
+      'hosted.enabled': !!(hosted?.defaultEnabled && hostedReady),
+    }
+    // Advisor 默认项按 advisor.<字段名> 动态映射，新增后端字段无需再改前端映射表。
+    for (const [key, value] of Object.entries(adv)) {
+      if (value !== undefined && value !== null && value !== '') {
+        authenticityDefaults[`advisor.${key}`] = value
+      }
+    }
     return {
       prompts: promptData?.items || [],
       attacks: attackData?.items || [],
       tokenizerStrategies: meta?.tokenizerStrategies || [],
-      // 定时任务默认值与手动新建页保持一致：跟随设置页里的默认启用 / 在线验签 Key。
+      targets: targets.map(t => ({ id: t.id, name: t.name })),
+      // 定时任务默认值与手动新建页保持一致：跟随设置页里的默认启用 / 在线验签 Key / Advisor 默认参数。
       moduleDefaults: {
-        authenticity: { 'hosted.enabled': !!(hosted?.defaultEnabled && hostedReady) },
+        authenticity: authenticityDefaults,
         image_detection: { 'signature.online': !!imageConfig?.settings?.hasKey },
       },
     }
-  }, [promptData, attackData, meta, authConfig, imageConfig])
+  }, [promptData, attackData, meta, targets, authConfig, imageConfig])
 
   const targetName = (targetId: string, fallback?: string) =>
     targets.find(t => t.id === targetId)?.name || fallback || targetId
@@ -158,13 +175,21 @@ export default function Schedules() {
     if (!(v.modules || []).length) return message.error('请至少勾选一个测试内容')
     if ((v.modules || []).includes('authenticity') && authConfigLoading) return message.error('模型真实性配置加载中，请稍后重试')
     if ((v.modules || []).includes('image_detection') && imageConfigLoading) return message.error('生图检测配置加载中，请稍后重试')
+    if ((v.modules || []).includes('authenticity') &&
+      moduleConfigs.authenticity?.hosted?.enabled === true &&
+      !isAuthenticityHostedReady(authConfig?.settings)) {
+      return message.error('已启用工具调用，但设置中尚未配置 MCP / 证明页，请先到“设置 → 模型真实性 / 工具调用”完成配置')
+    }
     for (const kind of v.modules as string[]) {
       if (moduleErrors[kind]) return message.error(`${moduleTitle(kind)}：${moduleErrors[kind]}`)
     }
     const configsPayload: Record<string, any> = {}
     for (const kind of v.modules as string[]) {
       const cfg = moduleConfigs[kind]
-      if (cfg && typeof cfg === 'object' && Object.keys(cfg).length > 0) configsPayload[kind] = cfg
+      if (cfg && typeof cfg === 'object' && Object.keys(cfg).length > 0) {
+        const cleaned = pruneHiddenFields(kind, cfg, configCtx)
+        if (cleaned && Object.keys(cleaned).length > 0) configsPayload[kind] = cleaned
+      }
     }
     const payload = {
       name: v.name,
