@@ -241,7 +241,7 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 		if err != nil {
 			return nil, fmt.Errorf("读取 MCP / 证明页配置失败: %w", err)
 		}
-		if strings.TrimSpace(settings.MCP.ServerURL) == "" && strings.TrimSpace(settings.Proof.BaseURL) == "" {
+		if !hostedConfigured(settings) {
 			return nil, fmt.Errorf("已启用工具调用，但尚未配置 MCP 地址或证明页地址")
 		}
 	}

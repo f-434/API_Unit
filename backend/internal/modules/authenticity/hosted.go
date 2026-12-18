@@ -3,6 +3,7 @@ package authenticity
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -18,7 +19,7 @@ func (r *modelRun) runHosted() {
 		if v, ok := r.cfg.Hosted.Providers[string(r.protocolName)]; ok && !v {
 			r.add(CheckReport{
 				ID: "H0", Group: GroupHosted, Name: "工具调用检测已启用",
-				Status: StatusNA, Weight: WeightSoft, Evidence: "当前协议未勾选工具调用",
+				Status: StatusNA, Weight: WeightSoft, Evidence: fmt.Sprintf("当前协议（%s）未勾选工具调用，请到设置 → 模型真实性 / 工具调用 → 适用协议 中启用", r.protocolName),
 			})
 			return
 		}
@@ -56,7 +57,7 @@ func (r *modelRun) hostedGenericOpenAI() {
 		return
 	}
 	headers := authHeaders(r.job.target, r.job.spec, model.ProtocolOpenAI, endpoint)
-	domain := strings.TrimSpace(r.hosted.Proof.Domain)
+	domain := r.proofDomain(false)
 	mcpHeaders := make(map[string]string, len(r.hosted.MCP.Headers)+2)
 	for k, v := range r.hosted.MCP.Headers {
 		mcpHeaders[k] = v
@@ -149,10 +150,7 @@ func (r *modelRun) hostedLegacyOpenAI() {
 		return
 	}
 	headers := authHeaders(r.job.target, r.job.spec, model.ProtocolOpenAI, endpoint)
-	domain := strings.TrimSpace(r.hosted.Proof.Domain)
-	if domain == "" {
-		domain = strings.TrimSpace(r.hosted.Legacy.Domain)
-	}
+	domain := r.proofDomain(true)
 	tools := []any{map[string]any{
 		"type":               "mcp",
 		"server_label":       r.hosted.MCP.ServerLabel,
@@ -201,6 +199,7 @@ func (r *modelRun) hostedLegacyOpenAI() {
 			record = decodeObject([]byte(s))
 		}
 	}
+	keywordOK, keywordEvidence := legacyKeywordResult(r.lastText, r.hosted.Legacy.Keyword)
 	checks := []CheckReport{
 		hostedHTTPCheck("H1", "工具调用请求返回 HTTP 200", res),
 		{
@@ -210,7 +209,7 @@ func (r *modelRun) hostedLegacyOpenAI() {
 		},
 		{
 			ID: "H3", Group: GroupHosted, Name: "最终结果包含关键字",
-			Status: boolStatus(containsFold(r.lastText, r.hosted.Legacy.Keyword), "未包含 "+r.hosted.Legacy.Keyword, "包含 "+r.hosted.Legacy.Keyword),
+			Status: boolStatus(keywordOK, keywordEvidence, keywordEvidence),
 			Weight: WeightSoft, Evidence: truncateText(r.lastText, 240), CaseID: "hosted.openai.legacy",
 		},
 		{
@@ -241,9 +240,10 @@ func (r *modelRun) hostedLegacyOpenAI() {
 }
 
 func (r *modelRun) hostedGenericClaude() {
-	domain := strings.TrimSpace(r.hosted.Proof.Domain)
+	domain := r.proofDomain(false)
 	if domain == "" {
-		r.add(CheckReport{ID: "H0", Group: GroupHosted, Name: "证明页已配置", Status: StatusNA, Weight: WeightSoft, Evidence: "未配置 proof domain"})
+		r.add(CheckReport{ID: "H0", Group: GroupHosted, Name: "证明页已配置", Status: StatusNA, Weight: WeightSoft,
+			Evidence: "未配置 proof.domain 或 proof.baseUrl（Claude 使用 web_search 命中证明页，不使用 MCP serverUrl）"})
 		return
 	}
 	prompt := fmt.Sprintf("请使用 web_search 搜索并读取 %s 的证明页，提取其中的 secret。最终只输出 JSON：%s",
@@ -295,12 +295,10 @@ func (r *modelRun) hostedGenericClaude() {
 }
 
 func (r *modelRun) hostedLegacyClaude() {
-	domain := strings.TrimSpace(r.hosted.Proof.Domain)
+	domain := r.proofDomain(true)
 	if domain == "" {
-		domain = strings.TrimSpace(r.hosted.Legacy.Domain)
-	}
-	if domain == "" {
-		r.add(CheckReport{ID: "H0", Group: GroupHosted, Name: "证明域名已配置", Status: StatusNA, Weight: WeightSoft, Evidence: "未配置 proof/legacy domain"})
+		r.add(CheckReport{ID: "H0", Group: GroupHosted, Name: "证明域名已配置", Status: StatusNA, Weight: WeightSoft,
+			Evidence: "未配置 proof.domain / proof.baseUrl / legacy.domain（Claude 使用 web_search 命中证明页，不使用 MCP serverUrl）"})
 		return
 	}
 	prompt := fmt.Sprintf("请使用 web_search 搜索 %s 的主站内容，并使用 xlsx Skill 创建一个 Excel 文件；最终回答中必须包含 %s。",
@@ -337,6 +335,7 @@ func (r *modelRun) hostedLegacyClaude() {
 	r.captureClaude(parsed)
 	search, encrypted, urls := claudeSearchInfo(res.Body)
 	containerOK, skillOK, codeOK := claudeSkillInfo(res.Body)
+	keywordOK, keywordEvidence := legacyKeywordResult(r.lastText, r.hosted.Legacy.Keyword)
 	checks := []CheckReport{
 		hostedHTTPCheck("H1", "工具调用请求返回 HTTP 200", res),
 		{
@@ -357,7 +356,7 @@ func (r *modelRun) hostedLegacyClaude() {
 		},
 		{
 			ID: "H5", Group: GroupHosted, Name: "最终结果包含关键字",
-			Status: boolStatus(containsFold(r.lastText, r.hosted.Legacy.Keyword), "未包含 "+r.hosted.Legacy.Keyword, "包含 "+r.hosted.Legacy.Keyword),
+			Status: boolStatus(keywordOK, keywordEvidence, keywordEvidence),
 			Weight: WeightSoft, Evidence: truncateText(r.lastText, 240), CaseID: "hosted.claude.legacy",
 		},
 		{
@@ -376,99 +375,220 @@ func (r *modelRun) hostedLegacyClaude() {
 }
 
 func (r *modelRun) hostedGenericGemini() {
-	domain := strings.TrimSpace(r.hosted.Proof.Domain)
+	domain := r.proofDomain(false)
 	if domain == "" {
-		r.add(CheckReport{ID: "H0", Group: GroupHosted, Name: "证明页已配置", Status: StatusNA, Weight: WeightSoft, Evidence: "未配置 proof domain"})
+		r.add(CheckReport{ID: "H0", Group: GroupHosted, Name: "证明页已配置", Status: StatusNA, Weight: WeightSoft,
+			Evidence: "未配置 proof.domain 或 proof.baseUrl（Gemini 使用 google_search 命中证明页，不使用 MCP serverUrl）"})
 		return
 	}
-	prompt := fmt.Sprintf("请使用 google_search 搜索 %s 的证明页，提取 secret。最终只输出 JSON：%s",
+	prompt := fmt.Sprintf("必须实际调用 google_search 工具搜索 %s 的证明页，禁止凭已有知识或记忆直接回答；从搜索结果中提取 secret。最终只输出 JSON：%s",
 		r.proofTarget(domain), fmt.Sprintf(`{"challenge":%q,"secret":"<证明页中的 secret>"}`, r.challenge.Nonce))
-	gen := map[string]any{"maxOutputTokens": 1024}
-	if geminiSupportsTemperature(r.job.model) {
-		gen["temperature"] = 0
-	}
-	body := map[string]any{
-		"contents": []any{map[string]any{
-			"role":  "user",
-			"parts": []any{map[string]any{"text": prompt}},
-		}},
-		"tools":            []any{map[string]any{"googleSearch": map[string]any{}}},
-		"generationConfig": gen,
-	}
-	res := r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.hostedTimeout())
+	body := r.geminiHostedBody(prompt)
+	res, parsed, retried := r.geminiHostedRequest(body)
 	r.observe(res)
-	parsed := parseGemini(res.Body)
 	r.captureGemini(parsed)
 	grounded := len(parsed.Grounding) > 0 || len(parsed.WebQueries) > 0
+	skip, skipEvidence := hostedUpstreamUnavailable(res)
+	evidence := fmt.Sprintf("queries=%v grounding=%d", parsed.WebQueries, len(parsed.Grounding))
+	if retried {
+		evidence = "未检测到联网搜索，已用强化提示重试一次；" + evidence
+	}
+	if parsed.FinishReason == "MAX_TOKENS" {
+		evidence += "；finishReason=MAX_TOKENS（输出被截断）"
+	}
+	h2 := CheckReport{
+		ID: "H2", Group: GroupHosted, Name: "grounding 表明实际联网搜索",
+		Status: boolStatus(grounded, "未检测到 groundingMetadata", "检测到 groundingMetadata"),
+		Weight: WeightHard, Evidence: evidence, CaseID: "hosted.gemini",
+	}
+	h3 := CheckReport{
+		ID: "H3", Group: GroupHosted, Name: "搜索结果命中证明域名",
+		Status: boolStatus(strings.Contains(string(res.Body), domain), "未找到 "+domain, "命中 "+domain),
+		Weight: WeightSoft, Evidence: "domain=" + domain, CaseID: "hosted.gemini",
+	}
+	h4Evidence := truncateText(r.lastText, 240)
+	if parsed.FinishReason == "MAX_TOKENS" {
+		h4Evidence = "finishReason=MAX_TOKENS（输出被截断）；" + h4Evidence
+	}
+	h4 := CheckReport{
+		ID: "H4", Group: GroupHosted, Name: "最终答案回显本次挑战码",
+		Status: boolStatus(strings.Contains(r.lastText, r.challenge.Nonce), "最终文本未回显 challenge", "最终文本回显 challenge"),
+		Weight: WeightHard, Evidence: h4Evidence, CaseID: "hosted.gemini",
+	}
+	if skip {
+		markHostedSkipped(skipEvidence, &h2, &h3, &h4)
+	}
 	checks := []CheckReport{
 		hostedHTTPCheck("H1", "工具调用请求返回 HTTP 200", res),
-		{
-			ID: "H2", Group: GroupHosted, Name: "grounding 表明实际联网搜索",
-			Status: boolStatus(grounded, "未检测到 groundingMetadata", "检测到 groundingMetadata"),
-			Weight: WeightHard, Evidence: fmt.Sprintf("queries=%v grounding=%d", parsed.WebQueries, len(parsed.Grounding)), CaseID: "hosted.gemini",
-		},
-		{
-			ID: "H3", Group: GroupHosted, Name: "搜索结果命中证明域名",
-			Status: boolStatus(strings.Contains(string(res.Body), domain), "未找到 "+domain, "命中 "+domain),
-			Weight: WeightSoft, Evidence: "domain=" + domain, CaseID: "hosted.gemini",
-		},
-		{
-			ID: "H4", Group: GroupHosted, Name: "最终答案回显本次挑战码",
-			Status: boolStatus(strings.Contains(r.lastText, r.challenge.Nonce), "最终文本未回显 challenge", "最终文本回显 challenge"),
-			Weight: WeightHard, Evidence: truncateText(r.lastText, 240), CaseID: "hosted.gemini",
-		},
+		h2, h3, h4,
 	}
 	r.add(checks...)
 	r.record(res, "hosted.gemini", "工具调用：Gemini google_search", GroupHosted, r.lastText, checks...)
 }
 
 func (r *modelRun) hostedLegacyGemini() {
-	domain := strings.TrimSpace(r.hosted.Proof.Domain)
+	domain := r.proofDomain(true)
 	if domain == "" {
-		domain = strings.TrimSpace(r.hosted.Legacy.Domain)
-	}
-	if domain == "" {
-		r.add(CheckReport{ID: "H0", Group: GroupHosted, Name: "证明域名已配置", Status: StatusNA, Weight: WeightSoft, Evidence: "未配置 proof/legacy domain"})
+		r.add(CheckReport{ID: "H0", Group: GroupHosted, Name: "证明域名已配置", Status: StatusNA, Weight: WeightSoft,
+			Evidence: "未配置 proof.domain / proof.baseUrl / legacy.domain（Gemini 使用 google_search 命中证明页，不使用 MCP serverUrl）"})
 		return
 	}
-	prompt := fmt.Sprintf("请使用 google_search 搜索 %s 的主站内容，最终回答中必须包含 %s。", domain, r.hosted.Legacy.Keyword)
-	gen := map[string]any{"maxOutputTokens": 1024}
-	if geminiSupportsTemperature(r.job.model) {
+	prompt := fmt.Sprintf("必须实际调用 google_search 工具搜索 %s 的主站内容，禁止凭已有知识或记忆直接回答；最终回答中必须包含 %s。",
+		domain, r.hosted.Legacy.Keyword)
+	body := r.geminiHostedBody(prompt)
+	res, parsed, retried := r.geminiHostedRequest(body)
+	r.observe(res)
+	r.captureGemini(parsed)
+	grounded := len(parsed.Grounding) > 0 || len(parsed.WebQueries) > 0
+	skip, skipEvidence := hostedUpstreamUnavailable(res)
+	evidence := fmt.Sprintf("queries=%v", parsed.WebQueries)
+	if retried {
+		evidence = "未检测到联网搜索，已用强化提示重试一次；" + evidence
+	}
+	if parsed.FinishReason == "MAX_TOKENS" {
+		evidence += "；finishReason=MAX_TOKENS（输出被截断）"
+	}
+	h2 := CheckReport{
+		ID: "H2", Group: GroupHosted, Name: "grounding 表明实际联网搜索",
+		Status: boolStatus(grounded, "未检测到 groundingMetadata", "检测到 groundingMetadata"),
+		Weight: WeightHard, Evidence: evidence, CaseID: "hosted.gemini.legacy",
+	}
+	h3 := CheckReport{
+		ID: "H3", Group: GroupHosted, Name: "搜索结果命中证明域名",
+		Status: boolStatus(strings.Contains(string(res.Body), domain), "未找到 "+domain, "命中 "+domain),
+		Weight: WeightSoft, Evidence: "domain=" + domain, CaseID: "hosted.gemini.legacy",
+	}
+	keywordOK, keywordEvidence := legacyKeywordResult(r.lastText, r.hosted.Legacy.Keyword)
+	h4Evidence := keywordEvidence + "；" + truncateText(r.lastText, 240)
+	if parsed.FinishReason == "MAX_TOKENS" {
+		h4Evidence = "finishReason=MAX_TOKENS（输出被截断）；" + h4Evidence
+	}
+	h4 := CheckReport{
+		ID: "H4", Group: GroupHosted, Name: "最终结果包含关键字",
+		Status: boolStatus(keywordOK, keywordEvidence, keywordEvidence),
+		Weight: WeightSoft, Evidence: h4Evidence, CaseID: "hosted.gemini.legacy",
+	}
+	if skip {
+		markHostedSkipped(skipEvidence, &h2, &h3, &h4)
+	}
+	checks := []CheckReport{
+		hostedHTTPCheck("H1", "工具调用请求返回 HTTP 200", res),
+		h2, h3, h4,
+	}
+	r.add(checks...)
+	r.record(res, "hosted.gemini.legacy", "工具调用：Gemini 兼容 google_search", GroupHosted, r.lastText, checks...)
+}
+
+// geminiHostedGenerationConfig 为 Gemini 工具调用生成配置。思考模型会
+// 占用输出预算，所以把上限提高到 4096；Gemini 2.5 Flash 系列显式关闭思考。
+func geminiHostedGenerationConfig(modelName string) map[string]any {
+	gen := map[string]any{"maxOutputTokens": 4096}
+	if geminiSupportsTemperature(modelName) {
 		gen["temperature"] = 0
 	}
-	body := map[string]any{
+	if strings.HasPrefix(normalizeModel(modelName), "gemini-2.5-flash") {
+		gen["thinkingConfig"] = map[string]any{"thinkingBudget": 0}
+	}
+	return gen
+}
+
+func (r *modelRun) geminiHostedBody(prompt string) map[string]any {
+	return map[string]any{
 		"contents": []any{map[string]any{
 			"role":  "user",
 			"parts": []any{map[string]any{"text": prompt}},
 		}},
 		"tools":            []any{map[string]any{"googleSearch": map[string]any{}}},
-		"generationConfig": gen,
+		"generationConfig": geminiHostedGenerationConfig(r.job.model),
 	}
+}
+
+// geminiHostedRequest 在响应成功但没有 groundingMetadata 时，用强化提示
+// 重试一次。googleSearch 是内置工具，无法通过 toolConfig 强制调用。
+func (r *modelRun) geminiHostedRequest(body map[string]any) (httpResult, geminiResult, bool) {
 	res := r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.hostedTimeout())
-	r.observe(res)
 	parsed := parseGemini(res.Body)
-	r.captureGemini(parsed)
-	grounded := len(parsed.Grounding) > 0 || len(parsed.WebQueries) > 0
-	checks := []CheckReport{
-		hostedHTTPCheck("H1", "工具调用请求返回 HTTP 200", res),
-		{
-			ID: "H2", Group: GroupHosted, Name: "grounding 表明实际联网搜索",
-			Status: boolStatus(grounded, "未检测到 groundingMetadata", "检测到 groundingMetadata"),
-			Weight: WeightHard, Evidence: fmt.Sprintf("queries=%v", parsed.WebQueries), CaseID: "hosted.gemini.legacy",
-		},
-		{
-			ID: "H3", Group: GroupHosted, Name: "搜索结果命中证明域名",
-			Status: boolStatus(strings.Contains(string(res.Body), domain), "未找到 "+domain, "命中 "+domain),
-			Weight: WeightSoft, Evidence: "domain=" + domain, CaseID: "hosted.gemini.legacy",
-		},
-		{
-			ID: "H4", Group: GroupHosted, Name: "最终结果包含关键字",
-			Status: boolStatus(containsFold(r.lastText, r.hosted.Legacy.Keyword), "未包含 "+r.hosted.Legacy.Keyword, "包含 "+r.hosted.Legacy.Keyword),
-			Weight: WeightSoft, Evidence: truncateText(r.lastText, 240), CaseID: "hosted.gemini.legacy",
-		},
+	retried := false
+	if res.Err == nil && res.statusOK() && len(parsed.Grounding) == 0 && len(parsed.WebQueries) == 0 {
+		retried = true
+		appendGeminiHostedRetryHint(body)
+		res = r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.hostedTimeout())
+		parsed = parseGemini(res.Body)
 	}
-	r.add(checks...)
-	r.record(res, "hosted.gemini.legacy", "工具调用：Gemini 兼容 google_search", GroupHosted, r.lastText, checks...)
+	return res, parsed, retried
+}
+
+func appendGeminiHostedRetryHint(body map[string]any) {
+	contents, ok := body["contents"].([]any)
+	if !ok || len(contents) == 0 {
+		return
+	}
+	first, ok := contents[0].(map[string]any)
+	if !ok {
+		return
+	}
+	parts, ok := first["parts"].([]any)
+	if !ok || len(parts) == 0 {
+		return
+	}
+	part, ok := parts[0].(map[string]any)
+	if !ok {
+		return
+	}
+	text, _ := part["text"].(string)
+	part["text"] = text + "\n上一次回答未检测到 google_search 调用。本次必须实际发起 google_search 联网搜索，禁止凭已有知识回答。"
+}
+
+// hostedUpstreamUnavailable 判断工具调用请求是否因鉴权、限流或上游故障
+// 没能执行，此时后续 H2-H4 应记 N/A 而不是判为工具调用失败。
+func hostedUpstreamUnavailable(res httpResult) (bool, string) {
+	if res.Err != nil {
+		return true, "网络错误，未执行工具调用判定: " + res.Err.Error()
+	}
+	if res.Status == 400 && isAuthFailureBody(res.Body) {
+		return true, "上游鉴权失败（HTTP 400），未执行工具调用判定"
+	}
+	if res.Status == 401 || res.Status == 403 || res.Status == 404 || res.Status == 429 || res.Status >= 500 {
+		return true, fmt.Sprintf("上游返回 HTTP %d，未执行工具调用判定", res.Status)
+	}
+	return false, ""
+}
+
+// legacyKeywordResult 判定旧契约的关键字回显。关键字为空时不能判通过，
+// 否则空输出也会被 containsFold 匹配成 PASS。
+func legacyKeywordResult(text, keyword string) (bool, string) {
+	kw := strings.TrimSpace(keyword)
+	if kw == "" {
+		return false, "未配置 legacy 关键字"
+	}
+	if containsFold(text, kw) {
+		return true, "包含 " + kw
+	}
+	return false, "未包含 " + kw
+}
+
+// isAuthFailureBody 识别 Gemini 等上游把鉴权错误包装成 HTTP 400 的响应。
+func isAuthFailureBody(body []byte) bool {
+	s := strings.ToLower(string(body))
+	for _, phrase := range []string{
+		"api_key_invalid", "api key not valid", "invalid api key", "invalid_api_key",
+		"unauthenticated", "invalid authentication", "authentication_error", "permission_denied",
+	} {
+		if strings.Contains(s, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+func markHostedSkipped(evidence string, checks ...*CheckReport) {
+	for _, c := range checks {
+		if c == nil {
+			continue
+		}
+		c.Status = StatusNA
+		c.Evidence = evidence
+	}
 }
 
 func (r *modelRun) hostedTimeout() time.Duration {
@@ -489,9 +609,7 @@ func (r *modelRun) captureResponses(res responsesResult) {
 	if res.Status != "" {
 		r.lastFinish = res.Status
 	}
-	if res.OutputText != "" {
-		r.lastText = res.OutputText
-	}
+	r.lastText = res.OutputText
 	if res.Usage.Reported {
 		r.lastUsage = res.Usage
 	}
@@ -534,6 +652,22 @@ func (r *modelRun) proofTarget(domain string) string {
 		return u
 	}
 	return domain
+}
+
+// proofDomain 返回用于联网搜索命中判断的证明域名。显式配置 domain 时优先
+// 使用；未配置时从 Proof.BaseURL（或旧契约的 Legacy.Domain）推导，避免只
+// 填了证明页地址却整组检查都不执行。
+func (r *modelRun) proofDomain(legacy bool) string {
+	d := strings.TrimSpace(r.hosted.Proof.Domain)
+	if d == "" && legacy {
+		d = strings.TrimSpace(r.hosted.Legacy.Domain)
+	}
+	if d == "" {
+		if u, err := url.Parse(strings.TrimSpace(r.hosted.Proof.BaseURL)); err == nil {
+			d = strings.TrimSpace(u.Hostname())
+		}
+	}
+	return d
 }
 
 func claudeWebSearchType(modelName string) string {
