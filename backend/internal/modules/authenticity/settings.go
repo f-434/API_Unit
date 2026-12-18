@@ -35,6 +35,18 @@ func defaultHostedSettings() HostedSettings {
 	}
 }
 
+// hostedConfigured 判断工具调用所需的外部地址是否已配置。前后端和定时任务
+// 都必须用同一套标准，避免设置页显示已配置但校验/调度直接跳过。
+func hostedConfigured(h HostedSettings) bool {
+	if strings.TrimSpace(h.MCP.ServerURL) != "" ||
+		strings.TrimSpace(h.Proof.BaseURL) != "" ||
+		strings.TrimSpace(h.Proof.Domain) != "" {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(h.Profile), hostedProfileLegacy) &&
+		strings.TrimSpace(h.Legacy.Domain) != ""
+}
+
 func loadHostedSettings(st *store.Store) (HostedSettings, error) {
 	out := defaultHostedSettings()
 	if st == nil {

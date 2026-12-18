@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  AutoComplete, Button, Checkbox, Col, Form, Input, Modal, Popconfirm, Row, Space, Switch, Tag, Tooltip, message,
+  AutoComplete, Button, Checkbox, Col, Form, Input, Modal, Popconfirm, Row, Space, Spin, Switch, Tag, Tooltip, message,
 } from 'antd'
 import {
   ClockCircleOutlined, DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, StopOutlined, ThunderboltOutlined,
@@ -64,6 +64,8 @@ export default function Schedules() {
   const { data: meta } = useQuery({ queryKey: ['meta'], queryFn: api.meta })
   const { data: promptData } = useQuery({ queryKey: ['prompts'], queryFn: api.prompts })
   const { data: attackData } = useQuery({ queryKey: ['attacks'], queryFn: api.attacks })
+  const { data: authConfig, isLoading: authConfigLoading } = useQuery({ queryKey: ['authenticityConfig'], queryFn: api.authenticityConfig })
+  const { data: imageConfig, isLoading: imageConfigLoading } = useQuery({ queryKey: ['imageDetectionConfig'], queryFn: api.imageDetectionConfig })
   const [form] = Form.useForm()
   const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState<ScheduledTask>()
@@ -86,11 +88,23 @@ export default function Schedules() {
   )
   const moduleTitle = (kind: string) =>
     moduleOptions.find(m => m.value === kind)?.label || kindLabel(kind)
-  const configCtx: ModuleConfigContext = useMemo(() => ({
-    prompts: promptData?.items || [],
-    attacks: attackData?.items || [],
-    tokenizerStrategies: meta?.tokenizerStrategies || [],
-  }), [promptData, attackData, meta])
+  const configCtx: ModuleConfigContext = useMemo(() => {
+    const hosted = authConfig?.settings
+    const hostedReady = !!(
+      hosted?.mcp?.serverUrl?.trim() || hosted?.proof?.baseUrl?.trim() || hosted?.proof?.domain?.trim() ||
+      (hosted?.profile === 't1y-legacy' && hosted?.legacy?.domain?.trim())
+    )
+    return {
+      prompts: promptData?.items || [],
+      attacks: attackData?.items || [],
+      tokenizerStrategies: meta?.tokenizerStrategies || [],
+      // 定时任务默认值与手动新建页保持一致：跟随设置页里的默认启用 / 在线验签 Key。
+      moduleDefaults: {
+        authenticity: { 'hosted.enabled': !!(hosted?.defaultEnabled && hostedReady) },
+        image_detection: { 'signature.online': !!imageConfig?.settings?.hasKey },
+      },
+    }
+  }, [promptData, attackData, meta, authConfig, imageConfig])
 
   const targetName = (targetId: string, fallback?: string) =>
     targets.find(t => t.id === targetId)?.name || fallback || targetId
@@ -142,6 +156,8 @@ export default function Schedules() {
     }
     if (!valid.length) return message.error('请至少选择一个目标渠道和模型')
     if (!(v.modules || []).length) return message.error('请至少勾选一个测试内容')
+    if ((v.modules || []).includes('authenticity') && authConfigLoading) return message.error('模型真实性配置加载中，请稍后重试')
+    if ((v.modules || []).includes('image_detection') && imageConfigLoading) return message.error('生图检测配置加载中，请稍后重试')
     for (const kind of v.modules as string[]) {
       if (moduleErrors[kind]) return message.error(`${moduleTitle(kind)}：${moduleErrors[kind]}`)
     }
@@ -425,22 +441,34 @@ export default function Schedules() {
           {selectedModules.length > 0 && (
             <div style={{ marginTop: 12 }}>
               <div className="field-label" style={{ marginBottom: 6 }}>模块配置</div>
-              {selectedModules.map(kind => (
-                <ScheduleModuleConfig
-                  key={`${editing?.id || 'new'}:${kind}`}
-                  kind={kind}
-                  title={moduleTitle(kind)}
-                  value={moduleConfigs[kind]}
-                  ctx={configCtx}
-                  onChange={next => setModuleConfigs(prev => ({ ...prev, [kind]: next }))}
-                  onError={msg => setModuleErrors(prev => {
-                    const next = { ...prev }
-                    if (msg) next[kind] = msg
-                    else delete next[kind]
-                    return next
-                  })}
-                />
-              ))}
+              {selectedModules.map(kind => {
+                const configLoading = (kind === 'authenticity' && authConfigLoading) ||
+                  (kind === 'image_detection' && imageConfigLoading)
+                if (configLoading) {
+                  return (
+                    <div className="case-card" key={`${editing?.id || 'new'}:${kind}`} style={{ marginBottom: 8 }}>
+                      <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>{moduleTitle(kind)}</div>
+                      <Space size={6}><Spin size="small" /><span className="muted">读取设置默认值…</span></Space>
+                    </div>
+                  )
+                }
+                return (
+                  <ScheduleModuleConfig
+                    key={`${editing?.id || 'new'}:${kind}`}
+                    kind={kind}
+                    title={moduleTitle(kind)}
+                    value={moduleConfigs[kind]}
+                    ctx={configCtx}
+                    onChange={next => setModuleConfigs(prev => ({ ...prev, [kind]: next }))}
+                    onError={msg => setModuleErrors(prev => {
+                      const next = { ...prev }
+                      if (msg) next[kind] = msg
+                      else delete next[kind]
+                      return next
+                    })}
+                  />
+                )
+              })}
             </div>
           )}
         </Form>

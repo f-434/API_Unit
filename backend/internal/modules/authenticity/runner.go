@@ -147,7 +147,7 @@ func runModel(ctx context.Context, sess *engine.Session, st *store.Store, cfg *C
 		r.stage("Claude Advisor Tool")
 		r.runAdvisorCheck()
 	}
-	if cfg.Hosted.Enabled && (r.hosted.MCP.ServerURL != "" || r.hosted.Proof.BaseURL != "") {
+	if cfg.Hosted.Enabled && hostedConfigured(r.hosted) {
 		r.stage("工具调用（MCP / 证明页）")
 		r.runHosted()
 	} else if cfg.Hosted.Enabled {
@@ -678,9 +678,8 @@ func (r *modelRun) captureOpenAI(res openAIChatResult) {
 	if res.FinishReason != "" {
 		r.lastFinish = res.FinishReason
 	}
-	if res.Content != "" {
-		r.lastText = res.Content
-	}
+	// 每次解析到响应都覆盖正文，避免上游返回空正文时沿用上一阶段的文本。
+	r.lastText = res.Content
 	if res.Reasoning != "" {
 		r.lastReason = res.Reasoning
 	}
@@ -699,9 +698,7 @@ func (r *modelRun) captureClaude(res claudeResult) {
 	if res.StopReason != "" {
 		r.lastFinish = res.StopReason
 	}
-	if res.Text != "" {
-		r.lastText = res.Text
-	}
+	r.lastText = res.Text
 	if res.Usage.Reported {
 		r.lastUsage = res.Usage
 	}
@@ -719,9 +716,7 @@ func (r *modelRun) captureGemini(res geminiResult) {
 	if res.FinishReason != "" {
 		r.lastFinish = res.FinishReason
 	}
-	if res.Text != "" {
-		r.lastText = res.Text
-	}
+	r.lastText = res.Text
 	if res.Usage.Reported {
 		r.lastUsage = res.Usage
 	}

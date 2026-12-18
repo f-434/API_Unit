@@ -31,6 +31,8 @@ export interface ModuleConfigContext {
   prompts: Prompt[]
   attacks: Attack[]
   tokenizerStrategies: { id: string; label: string }[]
+  /** 按模块 kind 提供依赖设置页的动态默认值，例如“默认启用工具调用”。 */
+  moduleDefaults?: Record<string, Record<string, any>>
 }
 
 const THINKING_OPTIONS = [
@@ -270,9 +272,10 @@ function LinesField({ value, onChange }: { value?: string[]; onChange: (v: strin
   )
 }
 
-function renderField(field: FieldDef, value: any, ctx: ModuleConfigContext, onChange: (v: any) => void) {
+function renderField(field: FieldDef, value: any, ctx: ModuleConfigContext, defaults: Record<string, any> | undefined, onChange: (v: any) => void) {
   const raw = getPath(value || {}, field.path)
-  const current = raw === undefined ? field.defaultValue : raw
+  const dynamic = defaults?.[field.path]
+  const current = raw === undefined ? (dynamic !== undefined ? dynamic : field.defaultValue) : raw
   const options = resolveOptions(field, ctx)
   switch (field.type) {
     case 'number':
@@ -346,10 +349,11 @@ function renderField(field: FieldDef, value: any, ctx: ModuleConfigContext, onCh
   }
 }
 
-function FieldGrid({ fields, value, ctx, onChange }: {
+function FieldGrid({ fields, value, ctx, defaults, onChange }: {
   fields: FieldDef[]
   value: any
   ctx: ModuleConfigContext
+  defaults?: Record<string, any>
   onChange: (v: any) => void
 }) {
   return (
@@ -357,7 +361,7 @@ function FieldGrid({ fields, value, ctx, onChange }: {
       {fields.map(f => (
         <Col key={f.path} xs={24} lg={f.span || 6}>
           <div className="field-label">{f.label}</div>
-          {renderField(f, value, ctx, v => onChange(setPath(value || {}, f.path, v)))}
+          {renderField(f, value, ctx, defaults, v => onChange(setPath(value || {}, f.path, v)))}
         </Col>
       ))}
     </Row>
@@ -472,6 +476,7 @@ export function ScheduleModuleConfig({
   }
   const basic = fields.filter(f => !f.advanced)
   const advanced = fields.filter(f => f.advanced)
+  const defaults = ctx.moduleDefaults?.[kind]
   return (
     <div className="case-card" style={{ marginBottom: 8 }}>
       <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>{title}</div>
@@ -481,7 +486,7 @@ export function ScheduleModuleConfig({
           <RequestDiffCasesField value={(value || {}).cases} onChange={v => onChange({ ...(value || {}), cases: v })} onError={onError} />
         </div>
       )}
-      <FieldGrid fields={basic} value={value || {}} ctx={ctx} onChange={onChange} />
+      <FieldGrid fields={basic} value={value || {}} ctx={ctx} defaults={defaults} onChange={onChange} />
       {advanced.length > 0 && (
         <Collapse
           ghost
@@ -491,7 +496,7 @@ export function ScheduleModuleConfig({
             key: 'advanced',
             label: '高级配置',
             forceRender: true,
-            children: <FieldGrid fields={advanced} value={value || {}} ctx={ctx} onChange={onChange} />,
+            children: <FieldGrid fields={advanced} value={value || {}} ctx={ctx} defaults={defaults} onChange={onChange} />,
           }]}
         />
       )}

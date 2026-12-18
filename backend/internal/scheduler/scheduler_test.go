@@ -105,9 +105,13 @@ func TestBuildRunConfigsValidate(t *testing.T) {
 		model.KindImageDetection:  imagedetection.New(st, imgDir),
 		model.KindClaudeSignature: claudesignature.New(st),
 	}
+	manager := engine.NewManager(st, nil, nil, 1)
+	for _, mod := range modules {
+		manager.Register(mod)
+	}
 	target := model.ScheduleTaskTarget{TargetID: targetID, Models: []string{"gpt-4o-test"}}
 	for kind, mod := range modules {
-		raw, err := BuildRunConfig(st, nil, kind, target, nil)
+		raw, err := BuildRunConfig(st, manager, kind, target, nil)
 		if err != nil {
 			t.Fatalf("%s build config: %v", kind, err)
 		}
@@ -116,7 +120,7 @@ func TestBuildRunConfigsValidate(t *testing.T) {
 		}
 	}
 	// 模块参数覆盖会深度合并到默认配置，未覆盖字段保持默认值。
-	merged, err := BuildRunConfig(st, nil, model.KindStress, target, map[string]any{
+	merged, err := BuildRunConfig(st, manager, model.KindStress, target, map[string]any{
 		"request": map[string]any{"prompt": "自定义提示词", "maxTokens": float64(123)},
 		"load":    map[string]any{"totalRequests": float64(9)},
 	})
@@ -131,6 +135,26 @@ func TestBuildRunConfigsValidate(t *testing.T) {
 	load := cfg["load"].(map[string]any)
 	if req["prompt"] != "自定义提示词" || req["maxTokens"] != float64(123) || load["totalRequests"] != float64(9) || load["concurrency"] != float64(2) {
 		t.Fatalf("merged config = %v", cfg)
+	}
+	// 嵌套字段名为 targetId 时也必须允许覆盖（顶层 targetId 仍然忽略）。
+	nested, err := BuildRunConfig(st, manager, model.KindInjection, target, map[string]any{
+		"judge": map[string]any{"mode": "llm", "targetId": "t_judge", "model": "judge-model"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inj struct {
+		Judge struct {
+			Mode     string `json:"mode"`
+			TargetID string `json:"targetId"`
+			Model    string `json:"model"`
+		} `json:"judge"`
+	}
+	if err := json.Unmarshal(nested, &inj); err != nil {
+		t.Fatal(err)
+	}
+	if inj.Judge.TargetID != "t_judge" || inj.Judge.Mode != "llm" || inj.Judge.Model != "judge-model" {
+		t.Fatalf("nested judge override lost: %s", nested)
 	}
 }
 
@@ -203,7 +227,7 @@ func TestBuildTaskEmailAndBrief(t *testing.T) {
 	if strings.Contains(cacheBrief, "10000") || !strings.Contains(cacheBrief, "命中率 100.0%") {
 		t.Fatalf("cache brief=%q", cacheBrief)
 	}
-	if inferImageModelKind("gemini-2.5-flash-image") != "chat" || inferImageModelKind("dall-e-3") != "images" {
+	if imagedetection.InferImageModelKind("gemini-2.5-flash-image") != "chat" || imagedetection.InferImageModelKind("dall-e-3") != "images" {
 		t.Fatal("image model kind inference mismatch")
 	}
 	if got := scheduleOverallStatus([]model.ScheduleRunResult{{Status: string(model.StatusStopped)}}); got != "stopped" {

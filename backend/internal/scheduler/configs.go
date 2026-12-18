@@ -134,38 +134,6 @@ func BuildRunConfig(st *store.Store, manager *engine.Manager, kind model.RunKind
 			"judge": map[string]any{"mode": "rule", "targetId": "", "model": "", "maxTokens": 400, "timeoutMs": 60000, "rubric": ""},
 			"retry": retry,
 		}
-	case model.KindAuthenticity:
-		cfg = map[string]any{
-			"targets": []any{map[string]any{
-				"targetId": target.TargetID, "models": models, "protocol": "auto",
-				"authMode": "api-key", "apiStyle": "chat", "label": label,
-			}},
-			"concurrency": 2, "repetitions": 1, "timeoutMs": 180000,
-			"checks": map[string]any{
-				"fingerprint": true, "source": true, "capability": false, "identity": true,
-				"consistency": true, "signature": true, "tokenizer": false,
-				"intelligence": false, "advisor": false,
-			},
-			"hosted": map[string]any{"enabled": false},
-			"retry":  retry,
-		}
-	case model.KindImageDetection:
-		imgModels := make([]any, 0, len(models))
-		for _, m := range models {
-			imgModels = append(imgModels, map[string]any{
-				"name": m, "kind": inferImageModelKind(m), "size": "auto",
-			})
-		}
-		cfg = map[string]any{
-			"targets": []any{map[string]any{
-				"targetId": target.TargetID, "models": imgModels, "protocol": "openai", "label": label,
-			}},
-			"concurrency": 2, "timeoutMs": 600000, "retry": retry,
-			// 图片模型跑 generation_auto，聊天生图模型跑 chat_generation，互不影响。
-			"phases":       []string{"generation_auto", "chat_generation"},
-			"outputFormat": "png",
-			"signature":    map[string]any{"local": true, "online": false},
-		}
 	case model.KindClaudeSignature:
 		cfg = map[string]any{
 			"targets": []any{map[string]any{
@@ -194,14 +162,20 @@ func BuildRunConfig(st *store.Store, manager *engine.Manager, kind model.RunKind
 }
 
 // mergeOverride 深度合并用户覆盖参数；目标与模型仍由定时任务的目标选择控制。
+// 只在顶层忽略 targets/targetId/models，嵌套字段（例如 injection 的
+// judge.targetId）必须允许覆盖。
 func mergeOverride(base, override map[string]any) {
+	mergeOverrideLevel(base, override, true)
+}
+
+func mergeOverrideLevel(base, override map[string]any, top bool) {
 	for k, v := range override {
-		if k == "targets" || k == "targetId" || k == "models" {
+		if top && (k == "targets" || k == "targetId" || k == "models") {
 			continue
 		}
 		if vm, ok := v.(map[string]any); ok {
 			if bm, ok := base[k].(map[string]any); ok {
-				mergeOverride(bm, vm)
+				mergeOverrideLevel(bm, vm, false)
 				continue
 			}
 		}
@@ -219,25 +193,6 @@ func modelSpecs(models []string) []any {
 
 func coreModels(models []string) []string {
 	return append([]string(nil), models...)
-}
-
-// inferImageModelKind 根据模型名推断生图接口类型；部分模型走聊天接口生成图片。
-func inferImageModelKind(modelName string) string {
-	s := strings.ToLower(strings.TrimSpace(modelName))
-	for _, kw := range []string{"dall-e", "gpt-image", "imagen", "flux", "seedream", "ideogram", "midjourney"} {
-		if strings.Contains(s, kw) {
-			return "images"
-		}
-	}
-	if strings.Contains(s, "gemini") && strings.Contains(s, "image") {
-		return "chat"
-	}
-	if strings.Contains(s, "gpt-4o-image") || strings.Contains(s, "gpt-4.1-image") ||
-		strings.HasSuffix(s, "-image") || strings.HasSuffix(s, "-image-preview") ||
-		strings.Contains(s, "-image-preview") {
-		return "chat"
-	}
-	return "images"
 }
 
 // singleTargetList 生成 token_audit/injection/request_diff/cache_hit 共用的
