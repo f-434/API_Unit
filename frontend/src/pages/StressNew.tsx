@@ -8,6 +8,7 @@ import { PlayCircleOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { PageHeader, SummaryLine } from '../components/common'
 import { ModelMultiSelect, TargetSelect, useTargets } from '../components/TargetModel'
+import { buildRetryConfig } from '../retry'
 
 export default function StressNew() {
   const navigate = useNavigate()
@@ -54,14 +55,7 @@ export default function StressNew() {
           rampStepSec: v.rampStepSec,
           rpsLimit: v.rpsLimit || 0,
         },
-        retry: {
-          maxRetries: v.maxRetries || 0,
-          backoffMs: v.backoffMs || 500,
-          maxBackoffMs: v.maxBackoffMs || 5000,
-          retryOn429: !!v.retryOn429,
-          retryOn5xx: !!v.retryOn5xx,
-          retryOnNetwork: !!v.retryOnNetwork,
-        },
+        retry: buildRetryConfig(v, { maxRetries: 0, backoffMs: 500 }),
         timeoutMs: Number(v.timeoutSec || 120) * 1000,
         parallelModels: !!v.parallelModels,
         captureBodies: !!v.captureBodies,
@@ -85,6 +79,7 @@ export default function StressNew() {
         form={form}
         layout="vertical"
         onFinish={submit}
+        onValuesChange={(changed) => { if ('targetId' in changed) form.setFieldsValue({ models: [] }) }}
         initialValues={{
           models: [], promptIds: [], systemPrompt: '', prompt: '请用三句话介绍你自己。',
           maxTokens: 256, temperature: 0.7, topP: null, stream: true, timeoutSec: 120,

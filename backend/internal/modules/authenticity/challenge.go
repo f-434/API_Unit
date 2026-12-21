@@ -16,6 +16,8 @@ type toolCallInfo struct {
 	Args     map[string]any
 	Round1   any
 	RawBlock any
+	// Calls 保存第 1 轮返回的全部工具调用；第 2 轮必须为每个调用都返回结果。
+	Calls []toolCallInfo
 }
 
 func (r *modelRun) runChallenge() {
@@ -68,7 +70,7 @@ func (r *modelRun) runChallenge() {
 	checks1 = append(checks1,
 		CheckReport{
 			ID: "P3-1", Group: GroupCapability, Name: "第 1 轮发出工具调用",
-			Status: boolStatus(toolEmitted, "未产生工具调用", fmt.Sprintf("工具调用 %d 个", 1)),
+			Status: boolStatus(toolEmitted, "未产生工具调用", fmt.Sprintf("工具调用 %d 个", len(toolCalls(tool)))),
 			Weight: WeightCapability, Evidence: evidenceForTool(tool, parsedOK, fallback), CaseID: "cap.turn1",
 		},
 		CheckReport{
@@ -241,41 +243,59 @@ func (r *modelRun) challengeOpenAIRound1(system, prompt string, thinking bool) (
 	if len(parsed.ToolCalls) == 0 {
 		return toolCallInfo{}, res, parsed.Raw != nil, fallback
 	}
-	call := parsed.ToolCalls[0]
-	if strings.TrimSpace(call.ID) == "" {
-		call.ID = "call_proof"
+	calls := make([]toolCallInfo, 0, len(parsed.ToolCalls))
+	for i, call := range parsed.ToolCalls {
+		id := strings.TrimSpace(call.ID)
+		if id == "" {
+			if i == 0 {
+				id = "call_proof"
+			} else {
+				id = fmt.Sprintf("call_proof_%d", i+1)
+			}
+		}
+		args := parseArgs(call.Arguments)
+		calls = append(calls, toolCallInfo{
+			ID: id, Name: call.Name, ArgsRaw: call.Arguments, Args: args, Round1: call,
+		})
 	}
-	args := parseArgs(call.Arguments)
-	return toolCallInfo{ID: call.ID, Name: call.Name, ArgsRaw: call.Arguments, Args: args, Round1: call}, res, parsed.Raw != nil, fallback
+	first := calls[0]
+	first.Calls = calls
+	return first, res, parsed.Raw != nil, fallback
 }
 
 func (r *modelRun) challengeOpenAIRound2(system, round1, round2 string, tool toolCallInfo, result map[string]any) httpResult {
 	rawResult, _ := json.Marshal(result)
-	args := tool.ArgsRaw
-	if strings.TrimSpace(args) == "" {
-		args = jsonPretty(tool.Args)
-	}
+	calls := toolCalls(tool)
+	assistantCalls := make([]any, 0, len(calls))
+	protoCalls := make([]protocol.ToolCall, 0, len(calls))
 	messages := []any{
 		map[string]any{"role": "system", "content": system},
 		map[string]any{"role": "user", "content": round1},
-		map[string]any{
-			"role":    "assistant",
-			"content": "",
-			"tool_calls": []any{map[string]any{
-				"id": tool.ID, "type": "function",
-				"function": map[string]any{"name": tool.Name, "arguments": args},
-			}},
-		},
-		map[string]any{"role": "tool", "tool_call_id": tool.ID, "content": string(rawResult)},
-		map[string]any{"role": "user", "content": round2},
 	}
-	r.lastMessages = []protocol.ChatMessage{
+	lastMessages := []protocol.ChatMessage{
 		{Role: "system", Content: system},
 		{Role: "user", Content: round1},
-		{Role: "assistant", ToolCalls: []protocol.ToolCall{{ID: tool.ID, Name: tool.Name, Arguments: args}}},
-		{Role: "tool", ToolCallID: tool.ID, Content: string(rawResult)},
-		{Role: "user", Content: round2},
 	}
+	for _, c := range calls {
+		args := c.ArgsRaw
+		if strings.TrimSpace(args) == "" {
+			args = jsonPretty(c.Args)
+		}
+		assistantCalls = append(assistantCalls, map[string]any{
+			"id": c.ID, "type": "function",
+			"function": map[string]any{"name": c.Name, "arguments": args},
+		})
+		protoCalls = append(protoCalls, protocol.ToolCall{ID: c.ID, Name: c.Name, Arguments: args})
+	}
+	messages = append(messages, map[string]any{"role": "assistant", "content": "", "tool_calls": assistantCalls})
+	lastMessages = append(lastMessages, protocol.ChatMessage{Role: "assistant", ToolCalls: protoCalls})
+	for _, c := range calls {
+		messages = append(messages, map[string]any{"role": "tool", "tool_call_id": c.ID, "content": string(rawResult)})
+		lastMessages = append(lastMessages, protocol.ChatMessage{Role: "tool", ToolCallID: c.ID, Content: string(rawResult)})
+	}
+	messages = append(messages, map[string]any{"role": "user", "content": round2})
+	lastMessages = append(lastMessages, protocol.ChatMessage{Role: "user", Content: round2})
+	r.lastMessages = lastMessages
 	res := r.postWithRetry(r.ctx, r.endpoint, r.headers, openAIChatBody(r.job.model, messages, r.cfg.Challenge, false, false, false), r.timeout())
 	r.observe(res)
 	r.captureOpenAI(parseOpenAIChat(res.Body))
@@ -306,42 +326,63 @@ func (r *modelRun) challengeClaudeRound1(system, prompt string, thinking bool) (
 	if len(parsed.ToolUses) == 0 {
 		return toolCallInfo{}, res, parsed.Raw != nil, fallback
 	}
-	use := parsed.ToolUses[0]
-	if strings.TrimSpace(use.ID) == "" {
-		use.ID = "toolu_proof"
+	calls := make([]toolCallInfo, 0, len(parsed.ToolUses))
+	for i, use := range parsed.ToolUses {
+		id := strings.TrimSpace(use.ID)
+		if id == "" {
+			if i == 0 {
+				id = "toolu_proof"
+			} else {
+				id = fmt.Sprintf("toolu_proof_%d", i+1)
+			}
+		}
+		args := parseArgsValue(use.Input)
+		raw, _ := json.Marshal(use.Input)
+		calls = append(calls, toolCallInfo{
+			ID: id, Name: use.Name, ArgsRaw: string(raw), Args: args,
+			Round1: use, RawBlock: parsed.Content,
+		})
 	}
-	args := parseArgsValue(use.Input)
-	raw, _ := json.Marshal(use.Input)
-	return toolCallInfo{
-		ID: use.ID, Name: use.Name, ArgsRaw: string(raw), Args: args,
-		Round1: use, RawBlock: parsed.Content,
-	}, res, parsed.Raw != nil, fallback
+	first := calls[0]
+	first.Calls = calls
+	return first, res, parsed.Raw != nil, fallback
 }
 
 func (r *modelRun) challengeClaudeRound2(system, round1, round2 string, tool toolCallInfo, result map[string]any) httpResult {
 	rawResult, _ := json.Marshal(result)
+	calls := toolCalls(tool)
 	assistant := tool.RawBlock
 	if assistant == nil {
-		assistant = []any{map[string]any{
-			"type": "tool_use", "id": tool.ID, "name": tool.Name,
-			"input": tool.Args,
-		}}
+		blocks := make([]any, 0, len(calls))
+		for _, c := range calls {
+			blocks = append(blocks, map[string]any{
+				"type": "tool_use", "id": c.ID, "name": c.Name, "input": c.Args,
+			})
+		}
+		assistant = blocks
 	}
+	toolResults := make([]any, 0, len(calls)+1)
+	protoCalls := make([]protocol.ToolCall, 0, len(calls))
+	lastMessages := []protocol.ChatMessage{
+		{Role: "system", Content: system},
+		{Role: "user", Content: round1},
+	}
+	for _, c := range calls {
+		toolResults = append(toolResults, map[string]any{
+			"type": "tool_result", "tool_use_id": c.ID, "content": string(rawResult),
+		})
+		protoCalls = append(protoCalls, protocol.ToolCall{ID: c.ID, Name: c.Name, Arguments: jsonPretty(c.Args)})
+		lastMessages = append(lastMessages, protocol.ChatMessage{Role: "tool", ToolCallID: c.ID, Content: string(rawResult)})
+	}
+	toolResults = append(toolResults, map[string]any{"type": "text", "text": round2})
 	messages := []any{
 		map[string]any{"role": "user", "content": round1},
 		map[string]any{"role": "assistant", "content": assistant},
-		map[string]any{"role": "user", "content": []any{
-			map[string]any{"type": "tool_result", "tool_use_id": tool.ID, "content": string(rawResult)},
-			map[string]any{"type": "text", "text": round2},
-		}},
+		map[string]any{"role": "user", "content": toolResults},
 	}
-	r.lastMessages = []protocol.ChatMessage{
-		{Role: "system", Content: system},
-		{Role: "user", Content: round1},
-		{Role: "assistant", ToolCalls: []protocol.ToolCall{{ID: tool.ID, Name: tool.Name, Arguments: jsonPretty(tool.Args)}}},
-		{Role: "tool", ToolCallID: tool.ID, Content: string(rawResult)},
-		{Role: "user", Content: round2},
-	}
+	lastMessages = append([]protocol.ChatMessage{lastMessages[0], lastMessages[1], {Role: "assistant", ToolCalls: protoCalls}}, lastMessages[2:]...)
+	lastMessages = append(lastMessages, protocol.ChatMessage{Role: "user", Content: round2})
+	r.lastMessages = lastMessages
 	res := r.postWithRetry(r.ctx, r.endpoint, r.headers, claudeBody(r.job.model, messages, system, r.cfg.Challenge, false, false, false), r.timeout())
 	r.observe(res)
 	r.captureClaude(parseClaude(res.Body))
@@ -376,36 +417,66 @@ func (r *modelRun) challengeGeminiRound1(system, prompt string, thinking bool) (
 	if len(parsed.FunctionCalls) == 0 {
 		return toolCallInfo{}, res, parsed.Raw != nil, fallback
 	}
-	call := parsed.FunctionCalls[0]
-	args := parseArgsValue(call.Args)
-	raw, _ := json.Marshal(call.Args)
-	return toolCallInfo{
-		ID: "gemini_call", Name: call.Name, ArgsRaw: string(raw), Args: args,
-		Round1: call,
-	}, res, parsed.Raw != nil, fallback
+	calls := make([]toolCallInfo, 0, len(parsed.FunctionCalls))
+	for i, call := range parsed.FunctionCalls {
+		args := parseArgsValue(call.Args)
+		raw, _ := json.Marshal(call.Args)
+		id := "gemini_call"
+		if i > 0 {
+			id = fmt.Sprintf("gemini_call_%d", i+1)
+		}
+		calls = append(calls, toolCallInfo{
+			ID: id, Name: call.Name, ArgsRaw: string(raw), Args: args, Round1: call,
+		})
+	}
+	first := calls[0]
+	first.Calls = calls
+	return first, res, parsed.Raw != nil, fallback
 }
 
 func (r *modelRun) challengeGeminiRound2(round1, round2 string, tool toolCallInfo, result map[string]any) httpResult {
+	calls := toolCalls(tool)
+	modelParts := make([]any, 0, len(calls))
+	userParts := make([]any, 0, len(calls)+1)
+	protoCalls := make([]protocol.ToolCall, 0, len(calls))
+	lastMessages := []protocol.ChatMessage{{Role: "user", Content: round1}}
+	for _, c := range calls {
+		modelPart := map[string]any{
+			"functionCall": map[string]any{"name": c.Name, "args": c.Args},
+		}
+		if call, ok := c.Round1.(geminiFunctionCall); ok && strings.TrimSpace(call.Signature) != "" {
+			modelPart["thoughtSignature"] = call.Signature
+		}
+		modelParts = append(modelParts, modelPart)
+		userParts = append(userParts, map[string]any{
+			"functionResponse": map[string]any{"name": c.Name, "response": result},
+		})
+		protoCalls = append(protoCalls, protocol.ToolCall{Name: c.Name, Arguments: jsonPretty(c.Args)})
+		lastMessages = append(lastMessages, protocol.ChatMessage{Role: "tool", Name: c.Name, Content: jsonPretty(result)})
+	}
+	userParts = append(userParts, map[string]any{"text": round2})
 	contents := []any{
 		map[string]any{"role": "user", "parts": []any{map[string]any{"text": round1}}},
-		map[string]any{"role": "model", "parts": []any{map[string]any{
-			"functionCall": map[string]any{"name": tool.Name, "args": tool.Args},
-		}}},
-		map[string]any{"role": "user", "parts": []any{
-			map[string]any{"functionResponse": map[string]any{"name": tool.Name, "response": result}},
-			map[string]any{"text": round2},
-		}},
+		map[string]any{"role": "model", "parts": modelParts},
+		map[string]any{"role": "user", "parts": userParts},
 	}
-	r.lastMessages = []protocol.ChatMessage{
-		{Role: "user", Content: round1},
-		{Role: "assistant", ToolCalls: []protocol.ToolCall{{Name: tool.Name, Arguments: jsonPretty(tool.Args)}}},
-		{Role: "tool", Name: tool.Name, Content: jsonPretty(result)},
-		{Role: "user", Content: round2},
-	}
+	lastMessages = append([]protocol.ChatMessage{{Role: "user", Content: round1}, {Role: "assistant", ToolCalls: protoCalls}}, lastMessages[1:]...)
+	lastMessages = append(lastMessages, protocol.ChatMessage{Role: "user", Content: round2})
+	r.lastMessages = lastMessages
 	res := r.postWithRetry(r.ctx, r.endpoint, r.headers, geminiBody(r.job.model, contents, r.cfg.Challenge, false, false, false), r.timeout())
 	r.observe(res)
 	r.captureGemini(parseGemini(res.Body))
 	return res
+}
+
+func toolCalls(tool toolCallInfo) []toolCallInfo {
+	if len(tool.Calls) > 0 {
+		return tool.Calls
+	}
+	if tool.ID == "" && tool.Name == "" {
+		return nil
+	}
+	return []toolCallInfo{tool}
 }
 
 func parseArgs(raw string) map[string]any {

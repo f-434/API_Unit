@@ -612,6 +612,8 @@ func (r *modelRun) captureResponses(res responsesResult) {
 	r.lastText = res.OutputText
 	if res.Usage.Reported {
 		r.lastUsage = res.Usage
+	} else {
+		r.lastUsage = usageInfo{}
 	}
 }
 

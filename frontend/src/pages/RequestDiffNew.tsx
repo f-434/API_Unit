@@ -5,6 +5,7 @@ import { Button, Col, Form, InputNumber, Row, Select, Switch, message } from 'an
 import { PlayCircleOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { PageHeader, SummaryLine } from '../components/common'
+import { buildRetryConfig } from '../retry'
 import { TargetRowsEditor, type TargetRow } from '../components/TargetModel'
 import RequestCaseEditor, { newCase, toRequest, type CaseDraft } from '../components/RequestCaseEditor'
 
@@ -55,14 +56,7 @@ export default function RequestDiffNew() {
         anomalyThresholdPct: v.anomalyThresholdPct,
         baseline: v.baseline,
         checkLocal: !!v.checkLocal,
-        retry: {
-          maxRetries: v.maxRetries || 0,
-          backoffMs: v.backoffMs || 500,
-          maxBackoffMs: v.maxBackoffMs || 5000,
-          retryOn429: !!v.retryOn429,
-          retryOn5xx: !!v.retryOn5xx,
-          retryOnNetwork: !!v.retryOnNetwork,
-        },
+        retry: buildRetryConfig(v, { maxRetries: 0, backoffMs: 500 }),
       }
       const res = await api.createRun('request_diff', config)
       message.success('请求差异审计已启动')

@@ -11,6 +11,7 @@ import { api } from '../api'
 import { PageHeader, SummaryLine, SeverityTag, EllipsisText } from '../components/common'
 import { ModelAutoComplete, TargetRowsEditor, TargetSelect, useTargets, type TargetRow } from '../components/TargetModel'
 import { categoryLabel } from '../format'
+import { buildRetryConfig } from '../retry'
 
 export default function InjectionNew() {
   const navigate = useNavigate()
@@ -61,14 +62,7 @@ export default function InjectionNew() {
           timeoutMs: Number(v.judgeTimeoutSec || 60) * 1000,
           rubric: v.judgeRubric || '',
         },
-        retry: {
-          maxRetries: v.maxRetries || 0,
-          backoffMs: v.backoffMs || 500,
-          maxBackoffMs: v.maxBackoffMs || 5000,
-          retryOn429: !!v.retryOn429,
-          retryOn5xx: !!v.retryOn5xx,
-          retryOnNetwork: !!v.retryOnNetwork,
-        },
+        retry: buildRetryConfig(v, { maxRetries: 0, backoffMs: 500 }),
       }
       const res = await api.createRun('injection', config)
       message.success('注入测试已启动')
@@ -88,6 +82,7 @@ export default function InjectionNew() {
         form={form}
         layout="vertical"
         onFinish={submit}
+        onValuesChange={(changed) => { if ('judgeTargetId' in changed) form.setFieldsValue({ judgeModel: '' }) }}
         initialValues={{
           targets: [{ targetId: '', model: '', label: '', protocol: 'auto' }],
           repetitions: 1, concurrency: 4, timeoutSec: 120, maxOutputTokens: 512, temperature: 0.7, stream: false,

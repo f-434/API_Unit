@@ -224,13 +224,13 @@ func (l *liveState) record(it model.Item, endpoint string) {
 			l.targets[tkey] = it.TargetName
 		}
 	}
-	key := it.Model
-	if key == "" {
-		key = "-"
-	}
+	key := modelMetricKey(it)
 	ms := l.models[key]
 	if ms == nil {
 		ms = newModelState(key)
+		if it.Model != "" {
+			ms.model = it.Model
+		}
 		ms.targetID = it.TargetID
 		ms.targetName = it.TargetName
 		ms.protocol = it.Protocol
@@ -311,7 +311,7 @@ func (l *liveState) record(it model.Item, endpoint string) {
 	}
 	es.tokens += int64(it.CompletionTokens)
 
-	l.recent = append(l.recent, it)
+	l.recent = append(l.recent, trimRecentItem(it))
 	if len(l.recent) > 200 {
 		l.recent = l.recent[len(l.recent)-200:]
 	}
@@ -523,6 +523,43 @@ func (l *liveState) modelLives(elapsed time.Duration) []model.ModelLive {
 	return out
 }
 
+func modelMetricKey(it model.Item) string {
+	if it.TargetID != "" {
+		if it.Model == "" {
+			return it.TargetID + "\x00-"
+		}
+		return it.TargetID + "\x00" + it.Model
+	}
+	if it.Model == "" {
+		return "-"
+	}
+	return it.Model
+}
+
+// trimRecentItem 在写入环形缓冲区前移除大字段，避免 SSE 快照重复序列化
+// 请求/响应正文与 intelligence HTML。
+func trimRecentItem(it model.Item) model.Item {
+	it.OutputText = ""
+	it.RequestJSON = ""
+	it.ResponseJSON = ""
+	it.OutputPreview = truncateRunes(it.OutputPreview, 600)
+	if len(it.Meta) > 0 {
+		meta := make(map[string]any, len(it.Meta))
+		for k, v := range it.Meta {
+			if k == "intelHtml" {
+				continue
+			}
+			if s, ok := v.(string); ok && len(s) > 2048 {
+				meta[k] = truncateRunes(s, 2048)
+				continue
+			}
+			meta[k] = v
+		}
+		it.Meta = meta
+	}
+	return it
+}
+
 func (l *liveState) recentItems() []model.Item {
 	n := len(l.recent)
 	if n == 0 {
@@ -534,14 +571,7 @@ func (l *liveState) recentItems() []model.Item {
 	}
 	out := make([]model.Item, 0, limit)
 	for i := n - 1; i >= n-limit; i-- {
-		it := l.recent[i]
-		it.OutputText = ""
-		it.RequestJSON = ""
-		it.ResponseJSON = ""
-		if len([]rune(it.OutputPreview)) > 600 {
-			it.OutputPreview = truncateRunes(it.OutputPreview, 600)
-		}
-		out = append(out, it)
+		out = append(out, l.recent[i])
 	}
 	return out
 }
@@ -683,9 +713,16 @@ func (l *liveState) headline(elapsedMs float64) model.RunSummary {
 	defer l.mu.Unlock()
 	var cost float64
 	models := make([]string, 0, len(l.order))
+	seenModels := map[string]bool{}
 	for _, k := range l.order {
-		cost += l.models[k].cost
-		models = append(models, k)
+		ms := l.models[k]
+		cost += ms.cost
+		name := ms.model
+		if name == "" || seenModels[name] {
+			continue
+		}
+		seenModels[name] = true
+		models = append(models, name)
 	}
 	targets := make([]model.TargetRef, 0, len(l.targetOrder))
 	for _, id := range l.targetOrder {
@@ -876,11 +913,17 @@ func firstLine(s string, max int) string {
 }
 
 func truncateRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
+	if n <= 0 {
+		return ""
 	}
-	return string(r[:n])
+	count := 0
+	for i := range s {
+		if count == n {
+			return s[:i]
+		}
+		count++
+	}
+	return s
 }
 
 func containsInt(v []int, x int) bool {

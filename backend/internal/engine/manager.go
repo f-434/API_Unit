@@ -135,6 +135,7 @@ func (m *Manager) execute(mod Module, sess *Session, cfg any) {
 	errMsg := ""
 
 	defer func() {
+		sess.cancel()
 		if r := recover(); r != nil {
 			status = model.StatusFailed
 			errMsg = fmt.Sprintf("测试内部错误: %v", r)

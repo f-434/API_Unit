@@ -141,9 +141,10 @@ export function fromRequest(req: any, d: CaseDraft): CaseDraft {
   }
 }
 
-function CaseCard({ draft, index, onChange, onRemove }: {
+function CaseCard({ draft, index, canRemove, onChange, onRemove }: {
   draft: CaseDraft
   index: number
+  canRemove: boolean
   onChange: (d: CaseDraft) => void
   onRemove: () => void
 }) {
@@ -182,7 +183,7 @@ function CaseCard({ draft, index, onChange, onRemove }: {
           <Segmented value={draft.mode} onChange={v => switchMode(v as any)} options={[{ label: '表单', value: 'basic' }, { label: '完整 JSON', value: 'json' }]} block />
         </Col>
         <Col flex="auto" style={{ textAlign: 'right' }}>
-          <Button danger type="text" icon={<DeleteOutlined />} title="删除用例" onClick={onRemove} disabled={index === 0} />
+          <Button danger type="text" icon={<DeleteOutlined />} title="删除用例" onClick={onRemove} disabled={!canRemove} />
         </Col>
       </Row>
       {formatError && <Typography.Text type="danger" style={{ fontSize: 12 }}>{formatError}</Typography.Text>}
@@ -344,7 +345,7 @@ export default function RequestCaseEditor({ value, onChange }: { value: CaseDraf
         </Space>
       </div>
       {cases.map((c, i) => (
-        <CaseCard key={i} draft={c} index={i} onChange={d => update(i, d)} onRemove={() => onChange(cases.filter((_, idx) => idx !== i))} />
+        <CaseCard key={i} draft={c} index={i} canRemove={cases.length > 1} onChange={d => update(i, d)} onRemove={() => onChange(cases.filter((_, idx) => idx !== i))} />
       ))}
     </div>
   )

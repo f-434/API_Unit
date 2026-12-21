@@ -6,7 +6,7 @@ import {
   Button, Checkbox, Form, Input, InputNumber, Modal, Popconfirm, Space, Tag, Tooltip, message,
 } from 'antd'
 import { DeleteOutlined, DownloadOutlined, EditOutlined, ExperimentOutlined, ImportOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons'
-import { api } from '../api'
+import { api, downloadBlob } from '../api'
 import type { Prompt, TokenFamilyNode } from '../types'
 import { PageHeader, EllipsisText } from '../components/common'
 import PromptCalibrateModal from '../components/PromptCalibrateModal'
@@ -194,12 +194,7 @@ export default function Prompts() {
   })
 
   const exportData = () => {
-    const blob = new Blob([JSON.stringify({ prompts: data }, null, 2)], { type: 'application/json' })
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
-    a.download = 'apiunit-prompts.json'
-    a.click()
-    URL.revokeObjectURL(a.href)
+    downloadBlob('apiunit-prompts.json', JSON.stringify({ prompts: data }, null, 2))
   }
 
   const contentChanged = !!editing && content !== undefined && content !== editing.content

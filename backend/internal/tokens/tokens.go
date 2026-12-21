@@ -162,7 +162,7 @@ func (c *Counter) CountChat(modelName string, msgs []protocol.ChatMessage, strat
 	estimated := false
 	detail := ""
 	for i, m := range msgs {
-		r := c.CountText(modelName, m.Content, strategy)
+		r := c.CountText(modelName, chatMessageText(m), strategy)
 		if i == 0 {
 			source = r.Source
 			estimated = r.Estimated
@@ -189,7 +189,7 @@ func (c *Counter) CountOnline(ctx context.Context, t protocol.TargetInfo, modelN
 	}
 	input := make([]map[string]string, 0, len(msgs))
 	for _, m := range msgs {
-		input = append(input, map[string]string{"role": m.Role, "content": m.Content})
+		input = append(input, map[string]string{"role": m.Role, "content": chatMessageText(m)})
 	}
 	body, _ := json.Marshal(map[string]any{"model": modelName, "input": input})
 	url := root + "/v1/responses/input_tokens"
@@ -326,9 +326,33 @@ func (c *Counter) heuristic(text, detail string) Result {
 func (c *Counter) heuristicChat(msgs []protocol.ChatMessage, detail string) Result {
 	total := 3
 	for _, m := range msgs {
-		total += c.heuristic(m.Content, "").Tokens + 4
+		total += c.heuristic(chatMessageText(m), "").Tokens + 4
 	}
 	return Result{Tokens: total, Source: "heuristic", Detail: detail, Estimated: true}
+}
+
+// chatMessageText 合并 Content 与多模态 Parts 中的文本，避免仅含 Parts 的消息被计为 0。
+func chatMessageText(m protocol.ChatMessage) string {
+	if len(m.Parts) == 0 {
+		return m.Content
+	}
+	var b strings.Builder
+	if m.Content != "" {
+		b.WriteString(m.Content)
+	}
+	for _, p := range m.Parts {
+		if p.Text == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(p.Text)
+	}
+	if b.Len() == 0 {
+		return m.Content
+	}
+	return b.String()
 }
 
 func family(modelName string) string {

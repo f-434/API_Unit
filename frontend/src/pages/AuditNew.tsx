@@ -9,7 +9,8 @@ import { api } from '../api'
 import { PageHeader, SummaryLine } from '../components/common'
 import { TargetRowsEditor, tokenizerForCaliber, useTargets, type TargetRow } from '../components/TargetModel'
 import type { Prompt, Target } from '../types'
-import { fmtInt } from '../format'
+import { expandTargetLabel, fmtInt } from '../format'
+import { buildRetryConfig } from '../retry'
 
 type TokenEstimate = { tokens: number; source: string; error?: string }
 
@@ -19,14 +20,6 @@ type AuditTarget = {
   protocol: string
   tokenizer: string
   label?: string
-}
-
-// 多模型行追加模型名，保证报告图表与异常列表中的目标可区分；
-// 单模型行保持用户填写的标签，未填写时交给后端生成默认“目标 N”。
-function expandLabel(label: string | undefined, modelCount: number, model: string): string | undefined {
-  const base = (label || '').trim()
-  if (modelCount <= 1) return base || undefined
-  return base ? `${base} · ${model}` : undefined
 }
 
 export default function AuditNew() {
@@ -239,7 +232,7 @@ export default function AuditNew() {
           model,
           protocol,
           tokenizer,
-          label: expandLabel(t.label, models.length, model),
+          label: expandTargetLabel(t.label, models.length, model),
         })
       }
     }
@@ -274,7 +267,7 @@ export default function AuditNew() {
       const config = {
         targets: expanded,
         promptIds: v.promptIds,
-        repetitions: v.repetitions,
+        repetitions: reps,
         maxOutputTokens: v.maxOutputTokens,
         temperature: v.temperature ?? 0,
         stream: !!v.stream,
@@ -283,14 +276,7 @@ export default function AuditNew() {
         anomalyThresholdPct: v.anomalyThresholdPct,
         baseline: v.baseline,
         checkLocal: !!v.checkLocal,
-        retry: {
-          maxRetries: v.maxRetries || 0,
-          backoffMs: v.backoffMs || 500,
-          maxBackoffMs: v.maxBackoffMs || 5000,
-          retryOn429: !!v.retryOn429,
-          retryOn5xx: !!v.retryOn5xx,
-          retryOnNetwork: !!v.retryOnNetwork,
-        },
+        retry: buildRetryConfig(v, { maxRetries: 0, backoffMs: 500 }),
       }
       const res = await api.createRun('token_audit', config)
       message.success('Token 审计已启动')

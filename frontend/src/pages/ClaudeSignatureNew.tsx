@@ -9,6 +9,7 @@ import {
 } from '@ant-design/icons'
 import { api } from '../api'
 import { PageHeader, SummaryLine } from '../components/common'
+import { buildRetryConfig } from '../retry'
 import { SignatureDetails } from '../components/SignatureDetails'
 import { ModelMultiSelect, TargetSelect, autoTargetLabel, useTargets } from '../components/TargetModel'
 import type { ClaudeSignatureParseResponse } from '../types'
@@ -154,14 +155,7 @@ export default function ClaudeSignatureNew() {
         budgetTokens: Number(v.budgetTokens || 4096),
         effort: v.effort || '',
         prompts: String(v.prompts || '').split(/\r?\n/).map((s: string) => s.trim()).filter(Boolean),
-        retry: {
-          maxRetries: Number(v.maxRetries ?? 2),
-          backoffMs: Number(v.backoffMs ?? 800),
-          maxBackoffMs: Number(v.maxBackoffMs ?? 5000),
-          retryOn429: !!v.retryOn429,
-          retryOn5xx: !!v.retryOn5xx,
-          retryOnNetwork: !!v.retryOnNetwork,
-        },
+        retry: buildRetryConfig(v, { maxRetries: 2, backoffMs: 800 }),
       })
       message.success('签名核验已启动')
       qc.invalidateQueries({ queryKey: ['runs'] })

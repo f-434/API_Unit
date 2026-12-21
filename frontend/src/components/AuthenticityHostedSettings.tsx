@@ -13,8 +13,23 @@ const defaults: AuthenticityHostedConfig = {
   proof: { baseUrl: '', domain: '', pathTemplate: '/proof/{runToken}', expectedNonceField: 'secret' },
   legacy: {
     domain: '', envVar: 'MODEL_AUTHENTICITY_STATUS', expectedEnvValue: 'verified',
-    collection: 'users', expectedRecord: { name: '王华', sex: '男', age: 21 }, keyword: 't1yOS',
+    collection: 'users', expectedRecord: {}, keyword: '',
   },
+}
+
+function mergeHostedSettings(raw: any): AuthenticityHostedConfig {
+  const s = raw || {}
+  return {
+    ...defaults,
+    ...s,
+    providers: { ...defaults.providers, ...(s.providers || {}) },
+    mcp: { ...defaults.mcp, ...(s.mcp || {}), headers: s.mcp?.headers || defaults.mcp.headers },
+    proof: { ...defaults.proof, ...(s.proof || {}) },
+    legacy: {
+      ...defaults.legacy, ...(s.legacy || {}),
+      expectedRecord: s.legacy?.expectedRecord || defaults.legacy.expectedRecord,
+    },
+  }
 }
 
 export default function AuthenticityHostedSettings({ embedded = false }: { embedded?: boolean }) {
@@ -29,14 +44,7 @@ export default function AuthenticityHostedSettings({ embedded = false }: { embed
   useEffect(() => {
     const s = data?.settings as AuthenticityHostedConfig | undefined
     if (!s) return
-    const next: AuthenticityHostedConfig = {
-      ...defaults,
-      ...s,
-      providers: { ...defaults.providers, ...(s.providers || {}) },
-      mcp: { ...defaults.mcp, ...(s.mcp || {}) },
-      proof: { ...defaults.proof, ...(s.proof || {}) },
-      legacy: { ...defaults.legacy, ...(s.legacy || {}) },
-    }
+    const next = mergeHostedSettings(s)
     setHosted(next)
     setHeadersText(JSON.stringify(next.mcp.headers || {}, null, 2))
     setRecordText(JSON.stringify(next.legacy.expectedRecord || {}, null, 2))
@@ -49,14 +57,7 @@ export default function AuthenticityHostedSettings({ embedded = false }: { embed
     } catch (e: any) {
       return message.error('JSON 解析失败: ' + (e?.message || ''))
     }
-    const next: AuthenticityHostedConfig = {
-      ...defaults,
-      ...raw,
-      providers: { ...defaults.providers, ...(raw.providers || {}) },
-      mcp: { ...defaults.mcp, ...(raw.mcp || {}) },
-      proof: { ...defaults.proof, ...(raw.proof || {}) },
-      legacy: { ...defaults.legacy, ...(raw.legacy || {}) },
-    }
+    const next = mergeHostedSettings(raw)
     setHosted(next)
     setHeadersText(JSON.stringify(next.mcp.headers || {}, null, 2))
     setRecordText(JSON.stringify(next.legacy.expectedRecord || {}, null, 2))

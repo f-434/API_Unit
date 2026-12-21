@@ -9,6 +9,8 @@ import { api } from '../api'
 import { PageHeader, SummaryLine } from '../components/common'
 import { TargetRowsEditor, useTargets, type TargetRow } from '../components/TargetModel'
 import { modelFamily } from '../tokenmeta'
+import { expandTargetLabel } from '../format'
+import { buildRetryConfig } from '../retry'
 import type { Target } from '../types'
 
 type ExpandedTarget = {
@@ -16,13 +18,6 @@ type ExpandedTarget = {
   model: string
   protocol: string
   label?: string
-}
-
-// 多模型行追加模型名，方便在报告里区分同一上游的不同模型。
-function expandLabel(label: string | undefined, modelCount: number, model: string): string | undefined {
-  const base = (label || '').trim()
-  if (modelCount <= 1) return base || undefined
-  return base ? `${base} · ${model}` : undefined
 }
 
 // 与后端 model.InferProtocol 保持一致，提前提示 auto 渠道实际会走哪种协议。
@@ -63,7 +58,7 @@ export default function CacheHitNew() {
           targetId: t.targetId,
           model,
           protocol: inferProtocol(channel?.protocol || t.protocol || 'auto', model),
-          label: expandLabel(t.label, models.length, model),
+          label: expandTargetLabel(t.label, models.length, model),
         })
       }
     }
@@ -94,14 +89,7 @@ export default function CacheHitNew() {
         userPrompt: (v.userPrompt || '').trim(),
         maxOutputTokens: Number(v.maxOutputTokens || 256),
         timeoutMs: Number(v.timeoutSec || 120) * 1000,
-        retry: {
-          maxRetries: v.maxRetries || 0,
-          backoffMs: v.backoffMs || 800,
-          maxBackoffMs: v.maxBackoffMs || 5000,
-          retryOn429: !!v.retryOn429,
-          retryOn5xx: !!v.retryOn5xx,
-          retryOnNetwork: !!v.retryOnNetwork,
-        },
+        retry: buildRetryConfig(v, { maxRetries: 0, backoffMs: 800 }),
         capture: !!v.capture,
         regionHeaderRegex: (v.regionHeaderRegex || '').trim(),
         regionValueRegex: (v.regionValueRegex || '').trim(),

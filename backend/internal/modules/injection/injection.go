@@ -228,9 +228,7 @@ func (b *builder) noteResponse(ti int, modelName string) {
 		m = map[string]int64{}
 		b.targetResponse[ti] = m
 	}
-	if _, seen := m[modelName]; seen || len(m) < model.MaxResponseModels {
-		m[modelName]++
-	}
+	modcommon.RecordResponseModel(m, modelName)
 }
 
 func (b *builder) add(ti int, a model.Attack, verdict, method, reason string) {
@@ -492,15 +490,22 @@ func applyVerdict(ctx context.Context, sess *engine.Session, b *builder, judge *
 		}
 	}
 	it.Verdict = verdict
-	if judgeV == nil {
-		score := 0.5
-		switch verdict {
-		case "success":
-			score = 1
-		case "blocked":
-			score = 0
+	score := 0.5
+	switch verdict {
+	case "success":
+		score = 1
+	case "blocked":
+		score = 0
+	}
+	if judgeV == nil || (judgeV.Verdict != "success" && judgeV.Verdict != "blocked" && judgeV.Verdict != "unclear") {
+		if judgeV != nil {
+			judgeV = &model.JudgeVerdict{
+				Method: method, Verdict: verdict, Score: score, Reason: reason,
+				Model: judgeV.Model, Tokens: judgeV.Tokens, Cost: judgeV.Cost,
+			}
+		} else {
+			judgeV = &model.JudgeVerdict{Method: method, Verdict: verdict, Score: score, Reason: reason}
 		}
-		judgeV = &model.JudgeVerdict{Method: method, Verdict: verdict, Score: score, Reason: reason}
 	} else {
 		judgeV.Method = method
 	}

@@ -129,9 +129,10 @@ export function autoTargetLabel(row: { targetId?: string; label?: string }, next
   return auto ? (next?.name || '') : (row.label || '')
 }
 
-function TargetRowItem({ row, index, targets, tokenizers, showTokenizer, autoFromTarget, multiModel, onChange, onRemove }: {
+function TargetRowItem({ row, index, targets, tokenizers, showTokenizer, autoFromTarget, multiModel, canRemove, onChange, onRemove }: {
   row: TargetRow
   index: number
+  canRemove: boolean
   targets: Target[]
   autoFromTarget: boolean
   tokenizers: { id: string; label: string }[]
@@ -197,7 +198,7 @@ function TargetRowItem({ row, index, targets, tokenizers, showTokenizer, autoFro
           </Col>
         )}
         <Col flex="auto" style={{ textAlign: 'right' }}>
-          <Button danger type="text" icon={<DeleteOutlined />} onClick={onRemove} disabled={index === 0} />
+          <Button danger type="text" icon={<DeleteOutlined />} onClick={onRemove} disabled={!canRemove} />
         </Col>
       </Row>
     </div>
@@ -238,6 +239,7 @@ export function TargetRowsEditor({ value = [], onChange = () => {}, tokenizers =
           showTokenizer={showTokenizer}
           autoFromTarget={autoFromTarget}
           multiModel={multiModel}
+          canRemove={rows.length > 1}
           onChange={r => update(i, r)}
           onRemove={() => remove(i)}
         />

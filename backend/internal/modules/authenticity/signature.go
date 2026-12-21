@@ -21,7 +21,8 @@ func (r *modelRun) runGeminiSignature() {
 	first, res1 := r.geminiSignatureFirst()
 	r.observe(res1)
 	funcOK := first.Name == "check_flight" && strings.EqualFold(argString(first.Args, "flight"), "AA100")
-	sig := first.Signature
+	partSig := first.PartSignature
+	replaySig := first.Signature
 	checks := []CheckReport{
 		{
 			ID: "SG1", Group: GroupSignature, Name: "签名探针第 1 轮请求成功",
@@ -36,13 +37,13 @@ func (r *modelRun) runGeminiSignature() {
 		},
 		{
 			ID: "SG3", Group: GroupSignature, Name: "functionCall 携带 thoughtSignature",
-			Status: boolStatus(strings.TrimSpace(sig) != "", "functionCall 没有 thoughtSignature", "存在 thoughtSignature"),
-			Weight: WeightCapability, Evidence: fmt.Sprintf("signature_len=%d", len(sig)), CaseID: "sig.gemini.turn1",
+			Status: boolStatus(strings.TrimSpace(partSig) != "", "functionCall 没有 thoughtSignature", "存在 thoughtSignature"),
+			Weight: WeightCapability, Evidence: fmt.Sprintf("signature_len=%d", len(partSig)), CaseID: "sig.gemini.turn1",
 		},
 		{
 			ID: "SG3b", Group: GroupSignature, Name: "thoughtSignature 格式合理",
-			Status: signatureFormatStatus(sig), Weight: WeightMetadata,
-			Evidence: fmt.Sprintf("signature_len=%d", len(sig)), CaseID: "sig.gemini.turn1",
+			Status: signatureFormatStatus(partSig), Weight: WeightMetadata,
+			Evidence: fmt.Sprintf("signature_len=%d", len(partSig)), CaseID: "sig.gemini.turn1",
 		},
 	}
 	if signatureUnsupported(res1) {
@@ -57,7 +58,7 @@ func (r *modelRun) runGeminiSignature() {
 	r.add(checks...)
 	r.record(res1, "sig.gemini.turn1", "思维签名：第 1 轮工具调用", GroupSignature, "", checks...)
 
-	if !funcOK || strings.TrimSpace(sig) == "" {
+	if !funcOK || strings.TrimSpace(replaySig) == "" {
 		r.add(CheckReport{
 			ID: "SG6", Group: GroupSignature, Name: "伪造 thoughtSignature 应被上游拒绝",
 			Status: StatusNA, Weight: WeightHard, CaseID: "sig.gemini.turn1",
@@ -68,7 +69,7 @@ func (r *modelRun) runGeminiSignature() {
 
 	// Valid replay: the upstream must accept the real signature and consume the
 	// functionResponse.
-	validRes := r.geminiSignatureReplay(sig)
+	validRes := r.geminiSignatureReplay(replaySig)
 	r.observe(validRes)
 	validParsed := parseGemini(validRes.Body)
 	r.captureGemini(validParsed)
@@ -89,9 +90,10 @@ func (r *modelRun) runGeminiSignature() {
 }
 
 type signatureCall struct {
-	Name      string
-	Args      map[string]any
-	Signature string
+	Name          string
+	Args          map[string]any
+	Signature     string // 实际用于回放的签名（functionCall 缺失时可用同响应 sibling thought 签名）
+	PartSignature string // functionCall part 本身携带的签名，用于 SG3 判定
 }
 
 func (r *modelRun) geminiSignatureFirst() (signatureCall, httpResult) {
@@ -108,15 +110,15 @@ func (r *modelRun) geminiSignatureFirst() (signatureCall, httpResult) {
 	}
 	call := parsed.FunctionCalls[0]
 	args := parseArgsValue(call.Args)
-	if call.Signature == "" {
+	partSig := call.Signature
+	replaySig := partSig
+	if replaySig == "" && len(parsed.ThoughtSignatures) > 0 {
 		// Some Gemini versions attach the signature to a sibling thought part.
 		// Fall back to that signature only for replay; SG3 reports the exact
 		// functionCall part separately.
-		if len(parsed.ThoughtSignatures) > 0 {
-			call.Signature = parsed.ThoughtSignatures[0]
-		}
+		replaySig = parsed.ThoughtSignatures[0]
 	}
-	return signatureCall{Name: call.Name, Args: args, Signature: call.Signature}, res
+	return signatureCall{Name: call.Name, Args: args, Signature: replaySig, PartSignature: partSig}, res
 }
 
 func (r *modelRun) geminiSignatureReplay(signature string) httpResult {

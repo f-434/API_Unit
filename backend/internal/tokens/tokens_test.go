@@ -38,6 +38,12 @@ func TestHeuristicAndChatOverhead(t *testing.T) {
 	if chat.Tokens <= text.Tokens {
 		t.Errorf("chat count should include overhead: %+v", chat)
 	}
+	parts := c.CountChat("claude-3-5-sonnet", []protocol.ChatMessage{
+		{Role: "user", Parts: []protocol.ContentPart{{Type: "text", Text: "hello world"}}},
+	}, StrategyHeuristic)
+	if parts.Tokens <= 7 {
+		t.Errorf("parts-only message should be counted: %+v", parts)
+	}
 }
 
 func TestGeminiSpecSelection(t *testing.T) {

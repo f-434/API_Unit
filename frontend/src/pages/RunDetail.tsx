@@ -7,7 +7,7 @@ import {
 import {
   ArrowLeftOutlined, DeleteOutlined, DownloadOutlined, ReloadOutlined, StopOutlined,
 } from '@ant-design/icons'
-import { api, subscribeRun } from '../api'
+import { api, download, subscribeRun } from '../api'
 import type {
   AuditReport, AuthenticityReport, CacheHitReport, ImageDetectionReport, InjectionReport, Live, RequestDiffReport, SignatureReport,
 } from '../types'
@@ -427,13 +427,4 @@ export default function RunDetail() {
       </div>
     </>
   )
-}
-
-function download(url: string) {
-  const a = document.createElement('a')
-  a.href = url
-  a.rel = 'noopener'
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
 }

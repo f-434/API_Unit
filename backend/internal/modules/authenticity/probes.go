@@ -658,7 +658,7 @@ func (r *modelRun) featureGateCheck(caseID string) CheckReport {
 	const name = "声称模型的关键特征存在"
 	switch r.protocolName {
 	case model.ProtocolClaude:
-		claimed := claudeAdaptive(r.job.model) || !strings.HasPrefix(normalizeModel(r.job.model), "claude-3")
+		claimed := claudeIntelSupportsThinking(r.job.model)
 		if !claimed {
 			return CheckReport{ID: id, Group: GroupIdentity, Name: name, Status: StatusNA, Weight: WeightMetadata, Evidence: "Claude 3.x 未声称 thinking", CaseID: caseID}
 		}

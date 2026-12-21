@@ -1190,7 +1190,7 @@ func (p *livePublisher) phaseDone(j job, pr PhaseReport) {
 	defer p.mu.Unlock()
 	if e := p.entries[liveKey(j)]; e != nil {
 		switch pr.Status {
-		case StatusPass:
+		case StatusPass, StatusWarn:
 			e.Passed++
 		case StatusFail:
 			e.Failed++

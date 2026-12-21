@@ -78,7 +78,9 @@ func buildClaudeBody(req ChatRequest) ([]byte, error) {
 				tools = append(tools, map[string]any{"type": "web_search_20250305", "name": "web_search"})
 			}
 		}
-		body["tools"] = tools
+		if len(tools) > 0 {
+			body["tools"] = tools
+		}
 	}
 	if req.ToolChoice != "" {
 		switch req.ToolChoice {

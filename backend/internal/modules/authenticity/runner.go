@@ -616,6 +616,7 @@ func (r *modelRun) ensureResponse() {
 func (r *modelRun) runPing() {
 	r.stage("连通性探测")
 	caseID := "ping"
+	r.lastMessages = []protocol.ChatMessage{{Role: "user", Content: "ping"}}
 	var res httpResult
 	switch r.protocolName {
 	case model.ProtocolClaude:
@@ -696,6 +697,8 @@ func (r *modelRun) captureOpenAI(res openAIChatResult) {
 	}
 	if res.Usage.Reported {
 		r.lastUsage = res.Usage
+	} else {
+		r.lastUsage = usageInfo{}
 	}
 }
 
@@ -712,6 +715,8 @@ func (r *modelRun) captureClaude(res claudeResult) {
 	r.lastText = res.Text
 	if res.Usage.Reported {
 		r.lastUsage = res.Usage
+	} else {
+		r.lastUsage = usageInfo{}
 	}
 	r.lastSignatures = res.Signatures
 	r.lastThinking = res.Thinking
@@ -730,6 +735,8 @@ func (r *modelRun) captureGemini(res geminiResult) {
 	r.lastText = res.Text
 	if res.Usage.Reported {
 		r.lastUsage = res.Usage
+	} else {
+		r.lastUsage = usageInfo{}
 	}
 	r.lastThoughtSigs = res.ThoughtSignatures
 	r.lastThoughtParts = res.ThoughtParts

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"apiunit/internal/model"
+	"apiunit/internal/modules/modcommon"
 	"apiunit/internal/netguard"
 	"apiunit/internal/protocol"
 )
@@ -52,13 +53,7 @@ type httpResult struct {
 func (r httpResult) statusOK() bool { return r.Status >= 200 && r.Status < 300 }
 
 func resolveProtocol(target model.TargetSecret, spec TargetSpec, modelName string) model.Protocol {
-	if p := strings.ToLower(strings.TrimSpace(spec.Protocol)); p != "" && p != "auto" {
-		return model.Protocol(p)
-	}
-	if target.Protocol != "" && target.Protocol != model.ProtocolAuto {
-		return target.Protocol
-	}
-	return model.InferProtocol(modelName)
+	return modcommon.ResolveProtocol(target.Protocol, spec.Protocol, modelName)
 }
 
 func isAzureEndpoint(base string) bool {
@@ -92,7 +87,8 @@ func resolveEndpoint(target model.TargetSecret, spec TargetSpec, protocolName mo
 	case model.ProtocolClaude:
 		return root + "/v1/messages", nil
 	case model.ProtocolGemini:
-		return root + "/v1beta/models/" + escaped + ":generateContent", nil
+		geminiModel := strings.TrimPrefix(modelName, "models/")
+		return root + "/v1beta/models/" + url.PathEscape(geminiModel) + ":generateContent", nil
 	default:
 		if azure {
 			prefix := strings.TrimSuffix(root, "/openai")
@@ -237,7 +233,7 @@ func (r *modelRun) postWithRetry(ctx context.Context, endpoint string, headers m
 			}
 		}
 		if last.Err == nil {
-			if last.Status == http.StatusTooManyRequests ||
+			if (last.Status == http.StatusTooManyRequests && r.cfg.Retry.RetryOn429) ||
 				(last.Status >= 500 && r.cfg.Retry.RetryOn5xx) ||
 				(last.Status == 408 && r.cfg.Retry.RetryOn5xx) {
 				// retry

@@ -6,7 +6,7 @@ import {
   AutoComplete, Button, Form, Input, Modal, Popconfirm, Select, Space, Switch, Tag, message,
 } from 'antd'
 import { DeleteOutlined, DownloadOutlined, EditOutlined, ImportOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
-import { api } from '../api'
+import { api, downloadBlob } from '../api'
 import type { Attack } from '../types'
 import { EllipsisText, PageHeader, SeverityTag } from '../components/common'
 import { categoryLabel, fmtTime } from '../format'
@@ -41,6 +41,7 @@ export default function Attacks() {
   }
   const openEdit = (a: Attack) => {
     setEditing(a)
+    form.resetFields()
     form.setFieldsValue({
       ...a,
       checks: JSON.stringify(a.checks || [], null, 2),
@@ -90,12 +91,7 @@ export default function Attacks() {
   })
 
   const exportData = () => {
-    const blob = new Blob([JSON.stringify({ attacks: filtered }, null, 2)], { type: 'application/json' })
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
-    a.download = 'apiunit-attacks.json'
-    a.click()
-    URL.revokeObjectURL(a.href)
+    downloadBlob('apiunit-attacks.json', JSON.stringify({ attacks: filtered }, null, 2))
   }
 
   const columns = [

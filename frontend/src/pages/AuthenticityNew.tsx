@@ -11,6 +11,8 @@ import {
 import { api } from '../api'
 import { PageHeader, SummaryLine } from '../components/common'
 import { ModelMultiSelect, TargetSelect, autoTargetLabel, useTargets } from '../components/TargetModel'
+import { isAuthenticityHostedReady } from '../authenticity'
+import { buildRetryConfig } from '../retry'
 import type { AuthenticityHostedConfig } from '../types'
 
 interface Row {
@@ -133,10 +135,7 @@ export default function AuthenticityNew() {
   const { data: configData } = useQuery({ queryKey: ['authenticityConfig'], queryFn: api.authenticityConfig })
   const hostedSettings = configData?.settings as AuthenticityHostedConfig | undefined
   const mathTaskOptions = configData?.mathTasks || []
-  const hostedReady = !!(
-    hostedSettings?.mcp?.serverUrl?.trim() || hostedSettings?.proof?.baseUrl?.trim() || hostedSettings?.proof?.domain?.trim() ||
-    (hostedSettings?.profile === 't1y-legacy' && hostedSettings?.legacy?.domain?.trim())
-  )
+  const hostedReady = isAuthenticityHostedReady(hostedSettings)
   // 设置默认值只在配置首次加载时应用；窗口重新聚焦触发配置刷新时不能
   // 覆盖用户在当前页面手工勾选的结果。
   const hostedDefaultsApplied = useRef(false)
@@ -325,14 +324,7 @@ export default function AuthenticityNew() {
           thinkingLevel: typeof v.btThinkingLevel === 'string' ? v.btThinkingLevel : undefined,
           timeoutMs: Number(v.btTimeoutSec || 300) * 1000,
         } : undefined,
-        retry: {
-          maxRetries: v.maxRetries ?? 1,
-          backoffMs: v.backoffMs ?? 800,
-          maxBackoffMs: v.maxBackoffMs ?? 5000,
-          retryOn429: true,
-          retryOn5xx: true,
-          retryOnNetwork: true,
-        },
+        retry: buildRetryConfig(v, { maxRetries: 1, backoffMs: 800 }),
       }
       const res = await api.createRun('authenticity', config)
       message.success('模型真实性测试已启动')

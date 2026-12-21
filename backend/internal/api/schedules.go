@@ -281,6 +281,10 @@ func (s *Server) handleScheduleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := cron.Next(time.Now())
+	if next.IsZero() {
+		apiError(w, http.StatusBadRequest, "Cron 表达式没有可执行的下一次时间")
+		return
+	}
 	if err := s.store.SetScheduledTaskEnabled(id, true, next.UnixMilli()); err != nil {
 		apiError(w, http.StatusInternalServerError, err.Error())
 		return

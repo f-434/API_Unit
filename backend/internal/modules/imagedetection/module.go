@@ -12,6 +12,7 @@ import (
 
 	"apiunit/internal/engine"
 	"apiunit/internal/model"
+	"apiunit/internal/modules/modcommon"
 	"apiunit/internal/store"
 )
 
@@ -278,7 +279,7 @@ func (m *Module) Run(ctx context.Context, sess *engine.Session, cfgAny any) erro
 			if len(plan) == 0 {
 				skipped = append(skipped, ModelReport{
 					TargetID: t.ID, TargetName: t.Name, Model: ms.Name,
-					Kind: ms.Kind, Size: ms.Size, Protocol: string(resolveProtocol(t.Protocol, spec.Protocol, ms.Name)),
+					Kind: ms.Kind, Size: ms.Size, Protocol: string(modcommon.ResolveProtocol(t.Protocol, spec.Protocol, ms.Name)),
 					Endpoint: modelEndpointFor(t.BaseURL, ms.Kind),
 					Error:    "所选测试项与模型类型不匹配，未执行",
 				})
@@ -288,7 +289,7 @@ func (m *Module) Run(ctx context.Context, sess *engine.Session, cfgAny any) erro
 				target:   *t,
 				spec:     spec,
 				model:    ms,
-				protocol: resolveProtocol(t.Protocol, spec.Protocol, ms.Name),
+				protocol: modcommon.ResolveProtocol(t.Protocol, spec.Protocol, ms.Name),
 				phases:   plan,
 			})
 		}
@@ -439,21 +440,6 @@ func notes(cfg *Config, settings Settings, settingsErr error) []string {
 		out = append(out, "读取在线验签配置失败，已使用默认值: "+settingsErr.Error())
 	}
 	return out
-}
-
-func resolveProtocol(target model.Protocol, spec, modelName string) model.Protocol {
-	switch model.Protocol(strings.ToLower(strings.TrimSpace(spec))) {
-	case model.ProtocolOpenAI:
-		return model.ProtocolOpenAI
-	case model.ProtocolClaude:
-		return model.ProtocolClaude
-	case model.ProtocolGemini:
-		return model.ProtocolGemini
-	}
-	if target != "" && target != model.ProtocolAuto {
-		return target
-	}
-	return model.InferProtocol(modelName)
 }
 
 func modelEndpointFor(baseURL, kind string) string {

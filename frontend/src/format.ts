@@ -1,8 +1,17 @@
 import dayjs from 'dayjs'
 import type { AuditReport } from './types'
 
-export const fmtInt = (v?: number) => (v === undefined || v === null || Number.isNaN(v) ? '-' : new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 }).format(v))
-export const fmtNum = (v?: number, digits = 2) => (v === undefined || v === null || Number.isNaN(v) ? '-' : new Intl.NumberFormat('zh-CN', { maximumFractionDigits: digits, minimumFractionDigits: 0 }).format(v))
+const numberFormatters = new Map<number, Intl.NumberFormat>()
+function numberFormatter(digits: number) {
+  let f = numberFormatters.get(digits)
+  if (!f) {
+    f = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: digits, minimumFractionDigits: 0 })
+    numberFormatters.set(digits, f)
+  }
+  return f
+}
+export const fmtInt = (v?: number) => (v === undefined || v === null || Number.isNaN(v) ? '-' : numberFormatter(0).format(v))
+export const fmtNum = (v?: number, digits = 2) => (v === undefined || v === null || Number.isNaN(v) ? '-' : numberFormatter(digits).format(v))
 export const fmtPct = (v?: number, digits = 2) => (v === undefined || v === null || Number.isNaN(v) ? '-' : `${Number(v).toFixed(digits)}%`)
 export const fmtMs = (v?: number) => (v === undefined || v === null || Number.isNaN(v) ? '-' : `${Number(v).toFixed(v >= 100 ? 0 : 1)} ms`)
 export const fmtCost = (v?: number, currency = '$') => {
@@ -55,6 +64,12 @@ export const fmtDuration = (ms?: number) => {
   return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`
 }
 export const fmtShortId = (id?: string) => (id ? id.length > 14 ? `${id.slice(0, 6)}…${id.slice(-4)}` : id : '-')
+
+export function expandTargetLabel(label: string | undefined, modelCount: number, model: string): string | undefined {
+  const base = (label || '').trim()
+  if (modelCount <= 1) return base || undefined
+  return base ? `${base} · ${model}` : undefined
+}
 
 export const kindLabel = (k?: string) => {
   switch (k) {

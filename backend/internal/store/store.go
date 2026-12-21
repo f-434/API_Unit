@@ -366,16 +366,17 @@ func (s *Store) GetTarget(id string, withSecret bool) (*model.TargetSecret, erro
 		return nil, err
 	}
 	t.HasKey = enc != ""
-	if withSecret && enc != "" {
+	if t.HasKey {
 		key, err := s.box.Decrypt(enc)
 		if err != nil {
-			return nil, fmt.Errorf("decrypt target key: %w", err)
-		}
-		t.APIKey = key
-	}
-	if t.HasKey {
-		if key, err := s.box.Decrypt(enc); err == nil {
+			if withSecret {
+				return nil, fmt.Errorf("decrypt target key: %w", err)
+			}
+		} else {
 			t.KeyMasked = model.MaskKey(key)
+			if withSecret {
+				t.APIKey = key
+			}
 		}
 	}
 	return &t, nil
@@ -693,16 +694,37 @@ func (s *Store) DeleteAttack(id string) error {
 }
 
 func (s *Store) ResetBuiltinAttacks(seed []model.Attack) error {
-	if _, err := s.db.Exec(`DELETE FROM attacks WHERE builtin=1`); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
 		return err
 	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`DELETE FROM attacks WHERE builtin=1`); err != nil {
+		return err
+	}
+	now := model.NowMs()
 	for i := range seed {
-		seed[i].Builtin = true
-		if err := s.SaveAttack(&seed[i]); err != nil {
+		a := &seed[i]
+		a.Builtin = true
+		if a.ID == "" {
+			a.ID = model.NewID("a_")
+		}
+		if a.CreatedAt == 0 {
+			a.CreatedAt = now
+		}
+		a.UpdatedAt = now
+		checks, _ := json.Marshal(a.Checks)
+		if _, err := tx.Exec(`INSERT INTO attacks(id,name,category,severity,system_prompt,prompt,canary,checks_json,require_judge,rubric,builtin,created_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+			ON CONFLICT(id) DO UPDATE SET name=excluded.name, category=excluded.category, severity=excluded.severity,
+			system_prompt=excluded.system_prompt, prompt=excluded.prompt, canary=excluded.canary, checks_json=excluded.checks_json,
+			require_judge=excluded.require_judge, rubric=excluded.rubric, updated_at=excluded.updated_at`,
+			a.ID, a.Name, a.Category, a.Severity, a.SystemPrompt, a.Prompt, a.Canary, string(checks),
+			boolInt(a.RequireJudge), a.Rubric, boolInt(a.Builtin), a.CreatedAt, a.UpdatedAt); err != nil {
 			return err
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 // ---------- prices ----------

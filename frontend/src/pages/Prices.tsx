@@ -24,6 +24,7 @@ export default function Prices() {
   }
   const openEdit = (p: Price) => {
     setEditing(p)
+    form.resetFields()
     form.setFieldsValue(p)
     setOpen(true)
   }

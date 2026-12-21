@@ -98,7 +98,9 @@ func buildGeminiBody(req ChatRequest) ([]byte, error) {
 				tools = append(tools, map[string]any{"googleSearch": map[string]any{}})
 			}
 		}
-		body["tools"] = tools
+		if len(tools) > 0 {
+			body["tools"] = tools
+		}
 	}
 	if req.ToolChoice != "" {
 		cfg := map[string]any{}

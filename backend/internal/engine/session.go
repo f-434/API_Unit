@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/time/rate"
@@ -99,6 +100,7 @@ type Session struct {
 
 	itemCh     chan model.Item
 	itemsOpen  atomic.Bool
+	itemMu     sync.RWMutex
 	writerDone chan struct{}
 	pumpStop   chan struct{}
 	pumpWG     sync.WaitGroup
@@ -260,14 +262,24 @@ func (s *Session) Record(it model.Item) model.Item {
 	}
 	endpoint, _ := it.Meta["endpoint"].(string)
 	s.live.record(it, endpoint)
-	if s.itemsOpen.Load() {
-		select {
-		case s.itemCh <- it:
-		default:
-			s.live.addExtra("persistDropped", 1)
-		}
-	}
+	s.enqueueItem(it)
 	return it
+}
+
+// enqueueItem 在持有读锁时投递，避免与 closeItems 并发关闭通道产生竞态。
+func (s *Session) enqueueItem(it model.Item) {
+	s.itemMu.RLock()
+	defer s.itemMu.RUnlock()
+	if !s.itemsOpen.Load() {
+		return
+	}
+	select {
+	case s.itemCh <- it:
+	default:
+		// Never block generation on the writer; persistence is best-effort
+		// once the buffer is saturated.
+		s.live.addExtra("persistDropped", 1)
+	}
 }
 
 func (s *Session) LiveSnapshot() *model.Live {
@@ -368,9 +380,11 @@ func (s *Session) writerLoop() {
 }
 
 func (s *Session) closeItems() {
+	s.itemMu.Lock()
 	if s.itemsOpen.CompareAndSwap(true, false) {
 		close(s.itemCh)
 	}
+	s.itemMu.Unlock()
 	<-s.writerDone
 }
 
@@ -706,15 +720,7 @@ func (s *Session) Exec(ctx context.Context, req ExecRequest) (model.Item, bool) 
 		req.PostProcess(ctx, &it)
 	}
 	s.live.record(it, endpoint)
-	if s.itemsOpen.Load() {
-		select {
-		case s.itemCh <- it:
-		default:
-			// Never block generation on the writer; persistence is best-effort
-			// once the buffer is saturated.
-			s.live.addExtra("persistDropped", 1)
-		}
-	}
+	s.enqueueItem(it)
 	return it, true
 }
 
@@ -973,25 +979,55 @@ func classifyFailure(out *protocol.Outcome, err error, it *model.Item) (string, 
 	if out.ErrorCode != "" && !strings.Contains(msg, out.ErrorCode) {
 		msg = "[" + out.ErrorCode + "] " + msg
 	}
-	switch {
-	case out.StreamError:
-		return "stream", msg
-	case out.ErrorCode == "parse":
+	switch out.ErrorCode {
+	case "parse":
 		return "parse", msg
-	case out.ErrorCode == "prompt_blocked" || out.ErrorCode == "blocked":
+	case "prompt_blocked", "blocked":
 		return "blocked", msg
-	case out.ErrorCode == "empty":
+	case "empty":
 		return "empty", msg
-	case out.ErrorCode == "protocol":
+	case "protocol":
 		return "protocol", msg
-	default:
-		return "api", msg
 	}
+	if out.StreamError {
+		return "stream", msg
+	}
+	return "api", msg
 }
 
+// preview 将空白折叠为单个空格并截断到 n 个字符，避免为超大响应创建临时切片。
 func preview(s string, n int) string {
-	s = strings.Join(strings.Fields(s), " ")
-	return truncateRunes(s, n)
+	if n <= 0 {
+		return ""
+	}
+	var b strings.Builder
+	count := 0
+	needSpace := false
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			if b.Len() > 0 {
+				needSpace = true
+			}
+			continue
+		}
+		if count >= n {
+			break
+		}
+		if needSpace {
+			if count >= n {
+				break
+			}
+			b.WriteByte(' ')
+			count++
+			needSpace = false
+		}
+		if count >= n {
+			break
+		}
+		b.WriteRune(r)
+		count++
+	}
+	return b.String()
 }
 
 func truncateBytes(s string, n int) string {
@@ -1042,6 +1078,7 @@ func (l *liveState) currentStatus() string {
 // FinishSession stops pumps, flushes results and publishes the final state.
 func (s *Session) FinishSession(status model.RunStatus, errMsg string) {
 	s.finished.Store(true)
+	s.cancel()
 	s.stopPumps()
 	s.closeItems()
 	s.publishFinal(status, errMsg)

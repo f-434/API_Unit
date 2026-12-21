@@ -48,3 +48,29 @@ func NormProtocol(p string) model.Protocol {
 		return model.ProtocolAuto
 	}
 }
+
+// ResolveProtocol 统一解析目标协议：显式协议优先，其次渠道协议，最后按模型名推断。
+func ResolveProtocol(target model.Protocol, specProtocol, modelName string) model.Protocol {
+	switch model.Protocol(strings.ToLower(strings.TrimSpace(specProtocol))) {
+	case model.ProtocolOpenAI:
+		return model.ProtocolOpenAI
+	case model.ProtocolClaude:
+		return model.ProtocolClaude
+	case model.ProtocolGemini:
+		return model.ProtocolGemini
+	}
+	if target != "" && target != model.ProtocolAuto {
+		return target
+	}
+	return model.InferProtocol(modelName)
+}
+
+// RecordResponseModel 记录上游响应中的实际模型名，按出现次数保留有限集合。
+func RecordResponseModel(tracker map[string]int64, modelName string) {
+	if modelName == "" {
+		return
+	}
+	if _, seen := tracker[modelName]; seen || len(tracker) < model.MaxResponseModels {
+		tracker[modelName]++
+	}
+}

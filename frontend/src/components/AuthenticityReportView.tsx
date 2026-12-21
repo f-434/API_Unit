@@ -166,10 +166,7 @@ function CheckRow({
   // 按 caseId 找回产生该检查证据的 item，再取完整正文。列表接口不返回
   // 请求/响应体，所以这里先定位 id，再调用单条详情接口。
   const fetchItem = async () => {
-    if (!check.caseId) return null
-    const res = await api.items(runId, { targetId, model, caseId: check.caseId, limit: 50 })
-    const scoped = (res.items || []).filter((it: any) => !targetId || it.targetId === targetId)
-    const hit = scoped.find((it: any) => !check.repetition || it.repetition === check.repetition) || scoped[0]
+    const hit = await findCheckItem(runId, targetId, model, check)
     if (!hit) return null
     const d = await api.item(runId, hit.id)
     return d.item
@@ -447,6 +444,15 @@ function buildTemplateSpec(item: any): string {
   return JSON.stringify(spec, null, 2)
 }
 
+async function findCheckItem(runId: string, targetId: string | undefined, model: string | undefined, check: AuthenticityCheck) {
+  if (!check.caseId) return null
+  const res = await api.items(runId, { targetId, model, caseId: check.caseId, limit: 50 })
+  const scoped = (res.items || []).filter((it: any) =>
+    (!targetId || it.targetId === targetId) &&
+    (!model || it.model === model))
+  return scoped.find((it: any) => !check.repetition || it.repetition === check.repetition) || scoped[0] || null
+}
+
 export default function AuthenticityReportView({
   report, runId, live,
 }: {
@@ -507,9 +513,7 @@ export default function AuthenticityReportView({
       return
     }
     try {
-      const res = await api.items(runId, { targetId: model.targetId, model: model.model, caseId: check.caseId, limit: 50 })
-      const scoped = (res.items || []).filter((it: any) => !model.targetId || it.targetId === model.targetId)
-      const hit = scoped.find((it: any) => !check.repetition || it.repetition === check.repetition) || scoped[0]
+      const hit = await findCheckItem(runId, model.targetId, model.model, check)
       if (!hit) {
         message.info('未找到对应请求正文（可能已被保留策略清理）')
         return
@@ -529,8 +533,7 @@ export default function AuthenticityReportView({
     let item: any = null
     if (check.caseId) {
       try {
-        const res = await api.items(runId, { targetId: model.targetId, model: model.model, caseId: check.caseId, limit: 50 })
-        const hit = (res.items || []).find((it: any) => !check.repetition || it.repetition === check.repetition) || res.items?.[0]
+        const hit = await findCheckItem(runId, model.targetId, model.model, check)
         if (hit) {
           const d = await api.item(runId, hit.id)
           item = d.item

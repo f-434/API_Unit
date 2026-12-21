@@ -13,6 +13,7 @@ import { PageHeader } from '../components/common'
 import { ModelMultiSelect, TargetSelect, useTargets } from '../components/TargetModel'
 import { fmtDuration, fmtTime, kindLabel } from '../format'
 import { ScheduleModuleConfig, pruneHiddenFields, type ModuleConfigContext } from '../components/ScheduleModuleConfigs'
+import { isAuthenticityHostedReady } from '../authenticity'
 import type { Kind, ScheduledTask } from '../types'
 
 interface TargetRow {
@@ -21,15 +22,6 @@ interface TargetRow {
 }
 
 const emptyRow = (): TargetRow => ({ targetId: '', models: [] })
-
-/** 与手动新建页保持一致的“工具调用是否已配置”判断。 */
-function isAuthenticityHostedReady(settings: any): boolean {
-  if (!settings) return false
-  return !!(
-    settings?.mcp?.serverUrl?.trim() || settings?.proof?.baseUrl?.trim() || settings?.proof?.domain?.trim() ||
-    (settings?.profile === 't1y-legacy' && settings?.legacy?.domain?.trim())
-  )
-}
 
 const CRON_PRESETS = [
   { value: '0 9 * * *', label: '每天 09:00' },

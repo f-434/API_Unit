@@ -354,9 +354,11 @@ func applyPromptOverrideState(p *model.Prompt) {
 // registerModelOverrides 把模型级手工基准路径登记到口径树。
 // 提示词库可直接新增模型并填写 Token 数，保存后设置页无需再手动添加节点。
 func (s *Server) registerModelOverrides(overrides map[string]int) {
+	paths := make([]string, 0, len(overrides))
 	for path := range overrides {
-		_ = tokenmeta.EnsureModelPath(s.store, path)
+		paths = append(paths, path)
 	}
+	_ = tokenmeta.EnsureModelPaths(s.store, paths)
 }
 
 func (s *Server) handlePromptCreate(w http.ResponseWriter, r *http.Request) {

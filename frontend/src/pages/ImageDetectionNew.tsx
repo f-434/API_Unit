@@ -11,6 +11,7 @@ import {
 } from '@ant-design/icons'
 import { api } from '../api'
 import { PageHeader, SummaryLine } from '../components/common'
+import { buildRetryConfig } from '../retry'
 import { ModelMultiSelect, TargetSelect, autoTargetLabel, useTargets } from '../components/TargetModel'
 
 interface Row {
@@ -147,14 +148,7 @@ export default function ImageDetectionNew() {
         })),
         concurrency: Number(v.concurrency || 2),
         timeoutMs: Number(v.timeoutSec || 600) * 1000,
-        retry: {
-          maxRetries: Number(v.maxRetries ?? 0),
-          backoffMs: Number(v.backoffMs ?? 800),
-          maxBackoffMs: Number(v.maxBackoffMs ?? 5000),
-          retryOn429: !!v.retryOn429,
-          retryOn5xx: !!v.retryOn5xx,
-          retryOnNetwork: !!v.retryOnNetwork,
-        },
+        retry: buildRetryConfig(v, { maxRetries: 0, backoffMs: 800 }),
         phases,
         generationPrompt: v.generationPrompt,
         editPrompt: v.editPrompt,
