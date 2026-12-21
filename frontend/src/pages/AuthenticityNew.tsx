@@ -54,6 +54,11 @@ const defaultChecks: CheckState = {
   builtinTool: false,
 }
 
+const checkKeys: (keyof CheckState)[] = [
+  'fingerprint', 'source', 'identity', 'consistency', 'signature',
+  'advisor', 'capability', 'hosted', 'builtinTool', 'intelligence', 'tokenizer',
+]
+
 const defaultAdvisorPrompt = '帮我设计一个高并发 Go Worker Pool，需要支持优雅关闭、任务重试和动态扩容。'
 const defaultBuiltinToolPrompt = 'Use the built-in code execution tool to calculate the sum of squares of integers from 1 through 987. Output only the integer.'
 const defaultBuiltinToolExpected = '320988850'
@@ -204,6 +209,16 @@ export default function AuthenticityNew() {
 
   const setCheck = (key: keyof CheckState, checked: boolean) => {
     setChecks(prev => ({ ...prev, [key]: checked }))
+  }
+
+  const allChecksSelected = useMemo(() => checkKeys.every(key => checks[key]), [checks])
+  const toggleAllChecks = () => {
+    const next = !allChecksSelected
+    setChecks(prev => {
+      const updated = { ...prev }
+      for (const key of checkKeys) updated[key] = next
+      return updated
+    })
   }
 
   const submit = async () => {
@@ -415,7 +430,14 @@ export default function AuthenticityNew() {
         </div>
 
         <div className="panel">
-          <div className="panel-title">2. 检测项</div>
+          <div className="panel-title">
+            <span>2. 检测项</span>
+            <Tooltip title={allChecksSelected ? '已全选，点击全部取消' : '选中全部检测项'}>
+              <Button size="small" style={{ marginLeft: 'auto' }} onClick={toggleAllChecks}>
+                {allChecksSelected ? '反选' : '全选'}
+              </Button>
+            </Tooltip>
+          </div>
           <div className="check-module-list">
             <CheckModule id="fingerprint" label="接口指纹" checked={checks.fingerprint} onChange={v => setCheck('fingerprint', v)} />
             <CheckModule id="source" label="响应来源" checked={checks.source} onChange={v => setCheck('source', v)} />
