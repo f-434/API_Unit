@@ -38,13 +38,14 @@ type Server struct {
 	started   time.Time
 	login     *loginGuard
 	scheduler *scheduler.Service
+	calib     *calibrationManager
 }
 
 // SetScheduler 注入后台定时任务服务，供“立即执行”接口触发任务。
 func (s *Server) SetScheduler(svc *scheduler.Service) { s.scheduler = svc }
 
 func New(cfg *config.Config, st *store.Store, manager *engine.Manager, counter *tokens.Counter, client *protocol.Client, box *secret.Box) *Server {
-	return &Server{cfg: cfg, store: st, manager: manager, counter: counter, client: client, box: box, started: time.Now(), login: newLoginGuard()}
+	return &Server{cfg: cfg, store: st, manager: manager, counter: counter, client: client, box: box, started: time.Now(), login: newLoginGuard(), calib: newCalibrationManager()}
 }
 
 func (s *Server) Router() http.Handler {
@@ -101,6 +102,10 @@ func (s *Server) Router() http.Handler {
 		pr.Post("/api/prompts/import", s.handlePromptsImport)
 		pr.Get("/api/prompts/export", s.handlePromptsExport)
 		pr.Post("/api/prompts/{id}/token-reference", s.handlePromptTokenReference)
+		pr.Post("/api/prompts/calibrations", s.handlePromptCalibrationStart)
+		pr.Get("/api/prompts/calibrations/{id}", s.handlePromptCalibrationGet)
+		pr.Post("/api/prompts/calibrations/{id}/cancel", s.handlePromptCalibrationCancel)
+		pr.Post("/api/prompts/calibrations/{id}/confirm", s.handlePromptCalibrationConfirm)
 
 		pr.Get("/api/token-families", s.handleTokenFamiliesGet)
 		pr.Put("/api/token-families", s.handleTokenFamiliesSave)

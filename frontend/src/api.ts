@@ -1,6 +1,7 @@
 import type {
   Attack, AuthenticityAdvisorConfig, AuthenticityMathTask, ClaudeSignatureParseResponse, DiffResponse, EmailConfigView,
-  ImageDetectionConfigResponse, Item, ItemDetail, Kind, Live, Meta, Paged, Price, Prompt, Run, RunRow, RunView,
+  ImageDetectionConfigResponse, Item, ItemDetail, Kind, Live, Meta, Paged, Price, Prompt, PromptCalibrationAggregation,
+  PromptCalibrationJob, Run, RunRow, RunView,
   ScheduledTask, Snapshot, SnapshotDetail, Target, TokenFamilyNode, TokenizerStatus,
 } from './types'
 
@@ -64,6 +65,18 @@ export const api = {
   importPrompts: (prompts: any[]) => post<{ created: number }>('/api/prompts/import', { prompts }),
   setPromptTokenReference: (id: string, body: { family: string; tokens: number }) =>
     post<{ item: Prompt }>(`/api/prompts/${id}/token-reference`, body),
+  startPromptCalibration: (body: {
+    targetId: string
+    promptIds: string[]
+    requests: number
+    aggregation: PromptCalibrationAggregation
+    tokenFamily: string
+    model: string
+  }) => post<{ id: string; job: PromptCalibrationJob }>('/api/prompts/calibrations', body),
+  promptCalibration: (id: string) => get<{ job: PromptCalibrationJob }>(`/api/prompts/calibrations/${id}`),
+  cancelPromptCalibration: (id: string) => post<{ job: PromptCalibrationJob }>(`/api/prompts/calibrations/${id}/cancel`),
+  confirmPromptCalibration: (id: string, items: { promptId: string; family: string; model: string; tokens: number }[]) =>
+    post<{ items: Prompt[] }>(`/api/prompts/calibrations/${id}/confirm`, { items }),
 
   tokenFamilies: () => get<{ items: TokenFamilyNode[] }>('/api/token-families'),
   saveTokenFamilies: (items: TokenFamilyNode[]) => put<{ items: TokenFamilyNode[] }>('/api/token-families', { items }),

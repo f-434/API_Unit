@@ -5,10 +5,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Button, Checkbox, Form, Input, InputNumber, Modal, Popconfirm, Space, Tag, Tooltip, message,
 } from 'antd'
-import { DeleteOutlined, DownloadOutlined, EditOutlined, ImportOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons'
+import { DeleteOutlined, DownloadOutlined, EditOutlined, ExperimentOutlined, ImportOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import type { Prompt, TokenFamilyNode } from '../types'
 import { PageHeader, EllipsisText } from '../components/common'
+import PromptCalibrateModal from '../components/PromptCalibrateModal'
 import { fmtTime } from '../format'
 import { sanitizeModelKey } from '../tokenmeta'
 
@@ -45,6 +46,7 @@ export default function Prompts() {
   const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState<Prompt | null>(null)
   const [importOpen, setImportOpen] = useState(false)
+  const [calibrateOpen, setCalibrateOpen] = useState(false)
   const [importText, setImportText] = useState('')
   const [q, setQ] = useState('')
   const [form] = Form.useForm()
@@ -255,6 +257,7 @@ export default function Prompts() {
           <Input key="q" allowClear prefix={<SearchOutlined />} placeholder="搜索名称/内容" value={q} onChange={e => setQ(e.target.value)} style={{ width: 220 }} />,
           <Button key="import" icon={<ImportOutlined />} onClick={() => setImportOpen(true)}>导入</Button>,
           <Button key="export" icon={<DownloadOutlined />} onClick={exportData}>导出</Button>,
+          <Button key="calibrate" icon={<ExperimentOutlined />} onClick={() => setCalibrateOpen(true)}>校准提示词</Button>,
           <Button key="add" type="primary" icon={<PlusOutlined />} onClick={openCreate}>新建提示词</Button>,
         ]}
       />
@@ -340,6 +343,8 @@ export default function Prompts() {
           </div>
         </Form>
       </Modal>
+
+      <PromptCalibrateModal open={calibrateOpen} onClose={() => setCalibrateOpen(false)} />
 
       <Modal open={importOpen} title="导入提示词" onCancel={() => setImportOpen(false)} onOk={() => doImport.mutate()} confirmLoading={doImport.isPending} width={720}>
         <Input.TextArea rows={14} className="code-input" value={importText} onChange={e => setImportText(e.target.value)} placeholder='[{"name":"示例","category":"custom","content":"...", "tokenOverrides": {"gemini/vt": 32}}]' />

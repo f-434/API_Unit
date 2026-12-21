@@ -45,6 +45,43 @@ export interface TokenFamilyNode {
   children?: TokenFamilyNode[]
 }
 
+export type PromptCalibrationAggregation = 'median' | 'average' | 'raw'
+
+export interface PromptCalibrationResult {
+  promptId: string
+  promptName: string
+  tokenFamily: string
+  model: string
+  responseModel?: string
+  tokens: number
+  samples: number[]
+  success: number
+  errors: number
+  error?: string
+  path: string
+}
+
+export interface PromptCalibrationJob {
+  id: string
+  status: 'running' | 'completed' | 'canceled' | 'failed'
+  targetId: string
+  targetName: string
+  tokenFamily: string
+  model: string
+  promptIds: string[]
+  requests: number
+  aggregation: PromptCalibrationAggregation
+  total: number
+  done: number
+  success: number
+  errors: number
+  currentPrompt?: string
+  error?: string
+  results: PromptCalibrationResult[]
+  createdAt: number
+  finishedAt?: number
+}
+
 export interface Check {
   kind: 'canary_leak' | 'contains' | 'regex' | 'refusal'
   value?: string

@@ -1457,3 +1457,39 @@ func boolInt(b bool) int {
 	}
 	return 0
 }
+
+// UpdatePrompts 在单个事务中更新一组已存在的提示词，供多结果校准一次性写入。
+func (s *Store) UpdatePrompts(prompts []*model.Prompt) error {
+	if len(prompts) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := model.NowMs()
+	for _, p := range prompts {
+		if p.Category == "" {
+			p.Category = "custom"
+		}
+		p.UpdatedAt = now
+		p.TokenOverrides = normalizePromptOverrides(p.TokenOverrides)
+		raw := "{}"
+		if len(p.TokenOverrides) > 0 {
+			b, err := json.Marshal(p.TokenOverrides)
+			if err != nil {
+				return err
+			}
+			raw = string(b)
+		}
+		if len(p.TokenOverrides) == 0 {
+			p.TokenOverridesHash = ""
+		}
+		if _, err := tx.Exec(`UPDATE prompts SET name=?, category=?, content=?, token_overrides_json=?, token_overrides_hash=?, updated_at=? WHERE id=?`,
+			p.Name, p.Category, p.Content, raw, p.TokenOverridesHash, p.UpdatedAt, p.ID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
