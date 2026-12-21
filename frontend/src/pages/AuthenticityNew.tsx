@@ -6,7 +6,7 @@ import {
   Switch, Tag, Tooltip, message,
 } from 'antd'
 import {
-  DeleteOutlined, PlusOutlined, PlayCircleOutlined, SafetyCertificateOutlined,
+  DeleteOutlined, DownOutlined, PlusOutlined, PlayCircleOutlined, SafetyCertificateOutlined, UpOutlined,
 } from '@ant-design/icons'
 import { api } from '../api'
 import { PageHeader, SummaryLine } from '../components/common'
@@ -73,14 +73,31 @@ function CheckModule({ id, label, checked, onChange, extra, children }: {
   extra?: ReactNode
   children?: ReactNode
 }) {
+  const [expanded, setExpanded] = useState(false)
+  useEffect(() => {
+    if (!checked) setExpanded(false)
+  }, [checked])
+  const configurable = checked && !!children
   return (
     <div className={`check-module${checked ? ' is-on' : ''}`}>
       <div className="check-module-head">
         <label className="check-module-title" htmlFor={`check-${id}`}>{label}</label>
         {extra && <div className="check-module-extra">{extra}</div>}
+        {configurable && (
+          <Button
+            type="text"
+            size="small"
+            style={{ paddingInline: 4 }}
+            icon={expanded ? <UpOutlined /> : <DownOutlined />}
+            aria-label={expanded ? `收起${label}配置` : `展开${label}配置`}
+            aria-expanded={expanded}
+            title={expanded ? '收起配置' : '展开配置'}
+            onClick={() => setExpanded(v => !v)}
+          />
+        )}
         <Switch id={`check-${id}`} checked={checked} onChange={onChange} aria-label={label} />
       </div>
-      {checked && children && (
+      {configurable && expanded && (
         <div className="check-module-config" role="region" aria-label={`${label}配置`}>
           {children}
         </div>
