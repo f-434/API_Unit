@@ -226,6 +226,9 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 			return nil, err
 		}
 	}
+	if err := normalizeBuiltinToolConfig(&c.BuiltinTool); err != nil {
+		return nil, err
+	}
 
 	c.Hosted.Profile = strings.ToLower(strings.TrimSpace(c.Hosted.Profile))
 	switch c.Hosted.Profile {
@@ -305,7 +308,8 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 	}
 	anyCheck := c.Checks.Fingerprint || c.Checks.Source || c.Checks.Capability ||
 		c.Checks.Identity || c.Checks.Consistency || c.Checks.Signature ||
-		c.Checks.Tokenizer || c.Checks.Intelligence || c.Checks.Advisor
+		c.Checks.Tokenizer || c.Checks.Intelligence || c.Checks.Advisor ||
+		c.Checks.BuiltinTool
 	if checksProvided && !anyCheck && !c.Hosted.Enabled && len(c.CustomProbes) == 0 {
 		return nil, fmt.Errorf("请至少启用一个检测项")
 	}
@@ -468,9 +472,11 @@ func notes(cfg *Config) []string {
 		out = append(out, fmt.Sprintf("每个模型完整重复 %d 轮；结论按各轮综合（任一仿冒即仿冒，出现可疑则可疑，全部通过才通过）。", cfg.Repetitions))
 	}
 	if cfg.Hosted.Enabled {
-		out = append(out, "工具调用检测已启用；MCP / 证明页请求中的凭据只在本次运行使用，报告会脱敏。hosted 全通过可作为强证据，但恶意端点仍可改写 MCP 请求或伪造工具结果，请结合指纹与来源证据一起看。")
+		out = append(out, "MCP / 证明页工具调用检测已启用；请求中的凭据只在本次运行使用，报告会脱敏。hosted 全通过可作为强证据，但恶意端点仍可改写 MCP 请求或伪造工具结果，请结合指纹与来源证据一起看。")
+	} else if cfg.Checks.BuiltinTool {
+		out = append(out, "MCP / 证明页工具调用检测未启用；内置工具调用检测独立执行。")
 	} else {
-		out = append(out, "工具调用检测未启用，MCP / 联网搜索相关检查记为 N/A；本地挑战仍会执行。")
+		out = append(out, "MCP / 证明页工具调用检测未启用，相关检查记为 N/A。")
 	}
 	if cfg.Checks.Intelligence {
 		if len(cfg.Intelligence.Modes) == 0 || hasIntelMode(cfg.Intelligence.Modes, intelModeSVG) {
@@ -488,6 +494,9 @@ func notes(cfg *Config) []string {
 	}
 	if cfg.Checks.Advisor {
 		out = append(out, "Claude Advisor Tool 测试通过 /v1/messages 发送 advisor 服务端工具请求，校验 HTTP 200、advisor 工具调用与结果块；任何非 200 响应均判定失败。该测试仅对 Claude 协议执行，非 Claude 目标记为 N/A。")
+	}
+	if cfg.Checks.BuiltinTool {
+		out = append(out, "内置工具调用测试通过各协议官方代码执行工具完成计算：Gemini 使用 codeExecution，Claude 使用 code_execution（最新版失败时自动回退旧版本），OpenAI 使用 Responses API 的 code_interpreter（仅支持 Chat Completions 的渠道记为 N/A）。报告校验是否实际执行工具、执行输出及最终回答是否包含期望结果。")
 	}
 	return out
 }

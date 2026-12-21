@@ -2,6 +2,7 @@ package authenticity
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -38,17 +39,32 @@ type claudeToolUse struct {
 	Input any
 }
 
+type claudeServerToolUse struct {
+	ID   string
+	Name string
+}
+
+type claudeCodeExecutionResult struct {
+	Stdout       string
+	Stderr       string
+	ReturnCode   int
+	HasReturn    bool
+	OutcomeError string
+}
+
 type claudeResult struct {
-	ID         string
-	Model      string
-	Content    []any
-	Text       string
-	ToolUses   []claudeToolUse
-	Thinking   []string
-	Signatures []string
-	StopReason string
-	Usage      usageInfo
-	Raw        map[string]any
+	ID             string
+	Model          string
+	Content        []any
+	Text           string
+	ToolUses       []claudeToolUse
+	ServerToolUses []claudeServerToolUse
+	CodeResults    []claudeCodeExecutionResult
+	Thinking       []string
+	Signatures     []string
+	StopReason     string
+	Usage          usageInfo
+	Raw            map[string]any
 }
 
 type geminiFunctionCall struct {
@@ -57,18 +73,32 @@ type geminiFunctionCall struct {
 	Signature string
 }
 
+type geminiExecutableCode struct {
+	ID       string
+	Language string
+	Code     string
+}
+
+type geminiCodeExecutionResult struct {
+	ID      string
+	Outcome string
+	Output  string
+}
+
 type geminiResult struct {
-	ModelVersion      string
-	ResponseID        string
-	Text              string
-	FunctionCalls     []geminiFunctionCall
-	ThoughtParts      int
-	ThoughtSignatures []string
-	FinishReason      string
-	Usage             usageInfo
-	Grounding         []any
-	WebQueries        []string
-	Raw               map[string]any
+	ModelVersion         string
+	ResponseID           string
+	Text                 string
+	FunctionCalls        []geminiFunctionCall
+	ExecutableCode       []geminiExecutableCode
+	CodeExecutionResults []geminiCodeExecutionResult
+	ThoughtParts         int
+	ThoughtSignatures    []string
+	FinishReason         string
+	Usage                usageInfo
+	Grounding            []any
+	WebQueries           []string
+	Raw                  map[string]any
 }
 
 type responseCall struct {
@@ -92,6 +122,14 @@ type responsesFunctionCall struct {
 	Arguments string
 }
 
+type responsesCodeInterpreterCall struct {
+	ID          string
+	Code        string
+	ContainerID string
+	Status      string
+	Outputs     []string
+}
+
 type responsesResult struct {
 	ID             string
 	Model          string
@@ -99,6 +137,7 @@ type responsesResult struct {
 	OutputText     string
 	MCPCalls       []responseCall
 	WebCalls       []responseCall
+	CodeCalls      []responsesCodeInterpreterCall
 	Reasoning      int
 	ReasoningItems []responsesReasoningItem
 	FunctionCalls  []responsesFunctionCall
@@ -183,6 +222,15 @@ func parseClaude(raw []byte) claudeResult {
 				Name:  getString(block, "name"),
 				Input: block["input"],
 			})
+		case "server_tool_use":
+			out.ServerToolUses = append(out.ServerToolUses, claudeServerToolUse{
+				ID:   getString(block, "id"),
+				Name: getString(block, "name"),
+			})
+		case "bash_code_execution_tool_result", "code_execution_tool_result":
+			if result := parseClaudeCodeResult(block); result != nil {
+				out.CodeResults = append(out.CodeResults, *result)
+			}
 		case "thinking":
 			if s := getString(block, "thinking"); s != "" {
 				out.Thinking = append(out.Thinking, s)
@@ -238,6 +286,20 @@ func parseGemini(raw []byte) geminiResult {
 					Name:      getString(fc, "name"),
 					Args:      fc["args"],
 					Signature: getString(part, "thoughtSignature"),
+				})
+			}
+			if ec := firstNonNilMap(part, "executableCode", "executable_code"); ec != nil {
+				out.ExecutableCode = append(out.ExecutableCode, geminiExecutableCode{
+					ID:       getString(ec, "id"),
+					Language: getString(ec, "language"),
+					Code:     getString(ec, "code"),
+				})
+			}
+			if cr := firstNonNilMap(part, "codeExecutionResult", "code_execution_result"); cr != nil {
+				out.CodeExecutionResults = append(out.CodeExecutionResults, geminiCodeExecutionResult{
+					ID:      getString(cr, "id"),
+					Outcome: getString(cr, "outcome"),
+					Output:  getString(cr, "output"),
 				})
 			}
 		}
@@ -313,6 +375,28 @@ func parseResponses(raw []byte) responsesResult {
 				}
 			}
 			out.WebCalls = append(out.WebCalls, call)
+		case "code_interpreter_call":
+			call := responsesCodeInterpreterCall{
+				ID:          getString(entry, "id"),
+				Code:        getString(entry, "code"),
+				ContainerID: getString(entry, "container_id"),
+				Status:      getString(entry, "status"),
+			}
+			for _, raw := range getSlice(entry, "outputs") {
+				output, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				if text := firstString(output, "logs", "text"); text != "" {
+					call.Outputs = append(call.Outputs, text)
+				}
+			}
+			if len(call.Outputs) == 0 {
+				if logs := getString(entry, "logs"); logs != "" {
+					call.Outputs = append(call.Outputs, logs)
+				}
+			}
+			out.CodeCalls = append(out.CodeCalls, call)
 		case "reasoning":
 			out.Reasoning++
 			out.ReasoningItems = append(out.ReasoningItems, responsesReasoningItem{
@@ -338,6 +422,38 @@ func parseResponses(raw []byte) responsesResult {
 		}
 	}
 	return out
+}
+
+func firstNonNilMap(m map[string]any, keys ...string) map[string]any {
+	for _, k := range keys {
+		if v := getMap(m, k); v != nil {
+			return v
+		}
+	}
+	return nil
+}
+
+func parseClaudeCodeResult(block map[string]any) *claudeCodeExecutionResult {
+	content := getMap(block, "content")
+	if content == nil {
+		return nil
+	}
+	res := &claudeCodeExecutionResult{
+		Stdout:       getString(content, "stdout"),
+		Stderr:       getString(content, "stderr"),
+		OutcomeError: getString(content, "error_code"),
+	}
+	switch rc := content["return_code"].(type) {
+	case float64:
+		res.ReturnCode = int(rc)
+		res.HasReturn = true
+	case string:
+		if v, err := strconv.Atoi(strings.TrimSpace(rc)); err == nil {
+			res.ReturnCode = v
+			res.HasReturn = true
+		}
+	}
+	return res
 }
 
 func firstMap(list []any) map[string]any {

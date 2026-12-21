@@ -37,6 +37,7 @@ interface CheckState {
   advisor: boolean
   /** 工具调用由后端 hosted.enabled 控制，这里统一成一个模块开关。 */
   hosted: boolean
+  builtinTool: boolean
 }
 
 const defaultChecks: CheckState = {
@@ -50,9 +51,12 @@ const defaultChecks: CheckState = {
   intelligence: false,
   advisor: false,
   hosted: false,
+  builtinTool: false,
 }
 
 const defaultAdvisorPrompt = '帮我设计一个高并发 Go Worker Pool，需要支持优雅关闭、任务重试和动态扩容。'
+const defaultBuiltinToolPrompt = 'Use the built-in code execution tool to calculate the sum of squares of integers from 1 through 987. Output only the integer.'
+const defaultBuiltinToolExpected = '320988850'
 
 /** 单个检测模块卡片：标题行即主开关，开启后在卡片内部展开该模块的配置区。 */
 function CheckModule({ id, label, checked, onChange, extra, children }: {
@@ -115,6 +119,7 @@ export default function AuthenticityNew() {
   // 覆盖用户在当前页面手工勾选的结果。
   const hostedDefaultsApplied = useRef(false)
   const advisorDefaultsApplied = useRef(false)
+  const builtinDefaultsApplied = useRef(false)
 
   useEffect(() => {
     if (!hostedSettings || hostedDefaultsApplied.current) return
@@ -147,6 +152,22 @@ export default function AuthenticityNew() {
     if (Object.keys(patch).length) form.setFieldsValue(patch)
   }, [configData, form])
 
+  useEffect(() => {
+    const b = configData?.builtinToolDefaults
+    if (!b || builtinDefaultsApplied.current) return
+    builtinDefaultsApplied.current = true
+    const patch: Record<string, any> = {}
+    const setIf = (field: string, value: any) => {
+      if (value !== undefined && value !== null && !form.isFieldTouched(field)) patch[field] = value
+    }
+    setIf('btPrompt', b.prompt)
+    setIf('btExpected', b.expected)
+    setIf('btMaxTokens', b.maxTokens)
+    setIf('btThinkingLevel', b.thinkingLevel)
+    if (b.timeoutMs) setIf('btTimeoutSec', Math.max(1, Math.round(b.timeoutMs / 1000)))
+    if (Object.keys(patch).length) form.setFieldsValue(patch)
+  }, [configData, form])
+
   const validRows = useMemo(
     () => rows.filter(r => r.targetId && r.models.length > 0),
     [rows],
@@ -170,6 +191,7 @@ export default function AuthenticityNew() {
       out.push(total > 1 ? `智力×${total}` : '智力')
     }
     if (checks.hosted) out.push('工具调用')
+    if (checks.builtinTool) out.push('内置工具')
     if (checks.advisor) out.push('Advisor')
     if (checks.tokenizer) out.push('分词器')
     return out
@@ -200,6 +222,18 @@ export default function AuthenticityNew() {
         setSubmitting(false)
         return
       }
+      if (checks.builtinTool) {
+        if (!String(v.btPrompt || '').trim()) {
+          message.error('请输入内置工具调用提示词')
+          setSubmitting(false)
+          return
+        }
+        if (!String(v.btExpected || '').trim()) {
+          message.error('请输入内置工具调用期望结果')
+          setSubmitting(false)
+          return
+        }
+      }
       const config = {
         targets: validRows.map(r => ({
           targetId: r.targetId,
@@ -223,6 +257,7 @@ export default function AuthenticityNew() {
           tokenizer: checks.tokenizer,
           intelligence: checks.intelligence,
           advisor: checks.advisor,
+          builtinTool: checks.builtinTool,
         },
         thresholds: {
           tokenizerPct: Number(v.tokenizerPct || 25),
@@ -251,6 +286,13 @@ export default function AuthenticityNew() {
           providers: hostedSettings?.providers || { openai: true, claude: true, gemini: true },
           timeoutMs: Number(v.hostedTimeoutSec || 300) * 1000,
         },
+        builtinTool: checks.builtinTool ? {
+          prompt: String(v.btPrompt || '').trim() || undefined,
+          expected: String(v.btExpected || '').trim() || undefined,
+          maxTokens: Number(v.btMaxTokens || 2048),
+          thinkingLevel: typeof v.btThinkingLevel === 'string' ? v.btThinkingLevel : undefined,
+          timeoutMs: Number(v.btTimeoutSec || 300) * 1000,
+        } : undefined,
         retry: {
           maxRetries: v.maxRetries ?? 1,
           backoffMs: v.backoffMs ?? 800,
@@ -293,6 +335,11 @@ export default function AuthenticityNew() {
           advBeta: 'advisor-tool-2026-03-01',
           advAnthropicVersion: '2026-10-21',
           advPrompt: defaultAdvisorPrompt,
+          btPrompt: defaultBuiltinToolPrompt,
+          btExpected: defaultBuiltinToolExpected,
+          btMaxTokens: 2048,
+          btThinkingLevel: 'low',
+          btTimeoutSec: 300,
         }}
       >
         <div className="panel">
@@ -458,6 +505,45 @@ export default function AuthenticityNew() {
                   message="未配置 MCP 或证明页，无法启动"
                 />
               )}
+            </CheckModule>
+            <CheckModule id="builtinTool" label="内置工具调用（代码执行）" checked={checks.builtinTool} onChange={v => setCheck('builtinTool', v)}>
+              <Row gutter={[12, 12]} align="top">
+                <Col xs={24}>
+                  <Form.Item name="btPrompt" label="提示词" style={{ marginBottom: 0 }}>
+                    <Input.TextArea autoSize={{ minRows: 2, maxRows: 4 }} />
+                  </Form.Item>
+                </Col>
+              </Row>
+              <Row gutter={[12, 12]} align="top" style={{ marginTop: 12 }}>
+                <Col xs={24} lg={8}>
+                  <Form.Item name="btExpected" label="期望结果" style={{ marginBottom: 0 }}>
+                    <Input placeholder="320988850" />
+                  </Form.Item>
+                </Col>
+                <Col xs={12} lg={4}>
+                  <Form.Item name="btMaxTokens" label="输出上限（tokens）" style={{ marginBottom: 0 }}>
+                    <InputNumber min={256} max={8192} step={256} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+                <Col xs={12} lg={4}>
+                  <Form.Item name="btThinkingLevel" label="思考等级" style={{ marginBottom: 0 }}>
+                    <Select
+                      options={[
+                        { value: '', label: '默认（不指定）' },
+                        { value: 'low', label: 'low' },
+                        { value: 'medium', label: 'medium' },
+                        { value: 'high', label: 'high' },
+                        { value: 'max', label: 'max' },
+                      ]}
+                    />
+                  </Form.Item>
+                </Col>
+                <Col xs={12} lg={4}>
+                  <Form.Item name="btTimeoutSec" label="超时（秒）" style={{ marginBottom: 0 }}>
+                    <InputNumber min={1} max={900} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+              </Row>
             </CheckModule>
             <CheckModule id="intelligence" label="智力测试（SVG / 数学）" checked={checks.intelligence} onChange={v => setCheck('intelligence', v)}>
               <Row gutter={[12, 12]} align="top">

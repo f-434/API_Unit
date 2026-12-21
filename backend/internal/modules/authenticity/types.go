@@ -65,6 +65,7 @@ type Config struct {
 	Intelligence IntelligenceConfig `json:"intelligence"`
 	Advisor      AdvisorConfig      `json:"advisor"`
 	Hosted       HostedConfig       `json:"hosted"`
+	BuiltinTool  BuiltinToolConfig  `json:"builtinTool"`
 	Thresholds   Thresholds         `json:"thresholds"`
 	// CustomProbes lets advanced users add protocol-agnostic probes without a
 	// code change. Each probe is one HTTP request plus deterministic
@@ -115,6 +116,21 @@ type ChecksConfig struct {
 	// Advisor 是可选的“Claude Advisor Tool”测试：验证 Messages API 的
 	// advisor_20260301 服务端工具能被上游接受并实际返回建议。默认关闭。
 	Advisor bool `json:"advisor"`
+	// BuiltinTool 是可选的“内置工具调用”测试：通过各协议官方内置代码执行
+	// 工具（Gemini codeExecution / Claude code_execution / OpenAI code_interpreter）
+	// 完成一次确定性计算并校验工具调用与结果。默认关闭。
+	BuiltinTool bool `json:"builtinTool"`
+}
+
+// BuiltinToolConfig 控制内置代码执行测试的提示词、期望结果与请求参数。
+type BuiltinToolConfig struct {
+	Prompt    string `json:"prompt,omitempty"`
+	Expected  string `json:"expected,omitempty"`
+	MaxTokens int    `json:"maxTokens,omitempty"`
+	// ThinkingLevel 为 nil 表示未提供（使用默认 low）；指向空字符串表示
+	// 用户显式选择“不指定思考参数”。
+	ThinkingLevel *string `json:"thinkingLevel,omitempty"`
+	TimeoutMs     int     `json:"timeoutMs,omitempty"`
 }
 
 // AdvisorConfig 控制 Claude Advisor Tool 测试的可调参数。默认值对应

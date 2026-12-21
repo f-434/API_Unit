@@ -110,6 +110,13 @@ export default function Schedules() {
         authenticityDefaults[`advisor.${key}`] = value
       }
     }
+    const bt = authConfig?.builtinToolDefaults
+    if (bt) {
+      for (const key of ['prompt', 'expected', 'maxTokens', 'thinkingLevel', 'timeoutMs'] as const) {
+        const value = bt[key]
+        if (value !== undefined && value !== null) authenticityDefaults[`builtinTool.${key}`] = value
+      }
+    }
     return {
       prompts: promptData?.items || [],
       attacks: attackData?.items || [],

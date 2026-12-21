@@ -40,7 +40,7 @@ func (m *Module) BuildScheduleConfig(st *store.Store, targetID string, models []
 		"checks": map[string]any{
 			"fingerprint": true, "source": true, "capability": false, "identity": true,
 			"consistency": true, "signature": true, "tokenizer": false,
-			"intelligence": false, "advisor": false,
+			"intelligence": false, "advisor": false, "builtinTool": false,
 		},
 		"hosted": map[string]any{
 			"enabled":   hosted.DefaultEnabled && hostedReady,

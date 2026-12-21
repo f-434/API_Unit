@@ -154,6 +154,10 @@ func runModel(ctx context.Context, sess *engine.Session, st *store.Store, cfg *C
 		r.stage("Claude Advisor Tool")
 		r.runAdvisorCheck()
 	}
+	if cfg.Checks.BuiltinTool {
+		r.stage("内置工具调用（代码执行）")
+		r.runBuiltinTool()
+	}
 	if cfg.Hosted.Enabled && hostedConfigured(r.hosted) {
 		r.stage("工具调用（MCP / 证明页）")
 		r.runHosted()

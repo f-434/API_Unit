@@ -38,6 +38,11 @@ func judge(r *modelRun) (string, string) {
 		return VerdictSuspicious, "medium"
 	}
 
+	builtinFail := hasAnyFail(r.checks, "BT1", "BT2", "BT3", "BT4")
+	if builtinFail {
+		return VerdictSuspicious, "medium"
+	}
+
 	if capFail {
 		if nonceFail && (identityMismatch || sourceConflict) {
 			return VerdictCounterfeit, "high"

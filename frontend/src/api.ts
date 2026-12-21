@@ -113,6 +113,13 @@ export const api = {
     settings: any
     mathTasks?: AuthenticityMathTask[]
     advisorDefaults?: AuthenticityAdvisorConfig
+    builtinToolDefaults?: {
+      prompt?: string
+      expected?: string
+      maxTokens?: number
+      thinkingLevel?: string
+      timeoutMs?: number
+    }
   }>('/api/authenticity/config'),
   saveAuthenticityConfig: (settings: any) => post<{ settings: any }>('/api/authenticity/config', settings),
   authenticityTemplates: (params: Record<string, string | number | undefined> = {}) => {

@@ -32,7 +32,7 @@ var rawClient = &http.Client{
 		MaxIdleConnsPerHost:   20,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
-		ResponseHeaderTimeout: 4 * time.Minute,
+		ResponseHeaderTimeout: 15 * time.Minute,
 		ExpectContinueTimeout: time.Second,
 	},
 	CheckRedirect: netguard.GuardRedirect(netguard.CheckURL, false),
