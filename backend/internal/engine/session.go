@@ -81,6 +81,10 @@ type ExecRequest struct {
 	// RequestOverride allows a module to send a fully customized request
 	// (tools, history, multimodal parts, safety settings, ...).
 	RequestOverride *protocol.ChatRequest
+
+	// AllowEmptyWithUsage 允许 2xx 但无可见内容、且响应仍上报 prompt usage 的结果按成功处理。
+	// Token 审计/注入检测只需要输入 Token，max_tokens 很小时空正文不应算失败。
+	AllowEmptyWithUsage bool
 }
 
 type Session struct {
@@ -468,6 +472,7 @@ func (s *Session) Exec(ctx context.Context, req ExecRequest) (model.Item, bool) 
 	var out *protocol.Outcome
 	var lastErr error
 	attempts := 0
+	emptyCompletionAllowed := false
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		attempts = attempt
 		if err := s.waitLimit(ctx); err != nil {
@@ -497,6 +502,12 @@ func (s *Session) Exec(ctx context.Context, req ExecRequest) (model.Item, bool) 
 			attemptStart = time.Now()
 			out, lastErr = s.client.Do(actx, target, chatReq)
 			cancel()
+		}
+		if allowEmptyOutcomeWithUsage(out, req.AllowEmptyWithUsage) {
+			out.OK = true
+			out.ErrorCode = ""
+			out.ErrorMessage = ""
+			emptyCompletionAllowed = true
 		}
 		if lastErr == nil && out != nil && out.OK {
 			break
@@ -672,6 +683,9 @@ func (s *Session) Exec(ctx context.Context, req ExecRequest) (model.Item, bool) 
 	if it.Meta == nil {
 		it.Meta = map[string]any{}
 	}
+	if emptyCompletionAllowed {
+		it.Meta["emptyCompletionAllowed"] = true
+	}
 	it.Meta["attempts"] = attempts
 	if len(droppedParams) > 0 {
 		// 记录本次请求为了让上游接受而省略的采样参数，便于在运行详情里核对。
@@ -722,6 +736,22 @@ func (s *Session) Exec(ctx context.Context, req ExecRequest) (model.Item, bool) 
 	s.live.record(it, endpoint)
 	s.enqueueItem(it)
 	return it, true
+}
+
+// allowEmptyOutcomeWithUsage 判断一个原本被判为 empty 的 2xx 响应能否在
+// token 审计场景下按成功处理：必须仍上报了有效的 prompt usage，安全拦截/拒绝
+// 等错误码（blocked）不在此列。
+func allowEmptyOutcomeWithUsage(out *protocol.Outcome, allowed bool) bool {
+	if !allowed || out == nil || out.OK {
+		return false
+	}
+	if out.Status < 200 || out.Status >= 300 {
+		return false
+	}
+	if out.ErrorCode != "empty" {
+		return false
+	}
+	return out.Usage.PromptKnown && out.Usage.Prompt > 0
 }
 
 func resolveProtocolName(t protocol.TargetInfo, req ExecRequest) model.Protocol {

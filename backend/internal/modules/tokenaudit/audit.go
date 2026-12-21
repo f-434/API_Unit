@@ -308,6 +308,7 @@ func (m *Module) Run(ctx context.Context, sess *engine.Session, cfgAny any) erro
 					LocalPrompt:         cfg.CheckLocal,
 					LocalTokensOverride: base.tokens,
 					LocalTokensBaseline: base.path,
+					AllowEmptyWithUsage: true,
 					CaseID:              j.p.ID,
 					CaseName:            j.p.Name,
 					Repetition:          j.rep,
