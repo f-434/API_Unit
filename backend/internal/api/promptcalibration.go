@@ -22,6 +22,7 @@ const (
 	calibrationConcurrency = 4
 	calibrationMaxRequests = 50
 	calibrationMaxPrompts  = 100
+	calibrationMaxModels   = 20
 	calibrationMaxJobs     = 64
 )
 
@@ -60,7 +61,7 @@ type calibrationJob struct {
 	TargetID      string              `json:"targetId"`
 	TargetName    string              `json:"targetName"`
 	TokenFamily   string              `json:"tokenFamily"`
-	Model         string              `json:"model"`
+	Models        []string            `json:"models"`
 	PromptIDs     []string            `json:"promptIds"`
 	Requests      int                 `json:"requests"`
 	Aggregation   string              `json:"aggregation"`
@@ -84,7 +85,7 @@ type calibrationJobView struct {
 	TargetID      string              `json:"targetId"`
 	TargetName    string              `json:"targetName"`
 	TokenFamily   string              `json:"tokenFamily"`
-	Model         string              `json:"model"`
+	Models        []string            `json:"models"`
 	PromptIDs     []string            `json:"promptIds"`
 	Requests      int                 `json:"requests"`
 	Aggregation   string              `json:"aggregation"`
@@ -108,9 +109,10 @@ func (j *calibrationJob) snapshot() calibrationJobView {
 		results[i] = r
 	}
 	promptIDs := append([]string(nil), j.PromptIDs...)
+	models := append([]string(nil), j.Models...)
 	return calibrationJobView{
 		ID: j.ID, Status: j.Status, TargetID: j.TargetID, TargetName: j.TargetName,
-		TokenFamily: j.TokenFamily, Model: j.Model, PromptIDs: promptIDs,
+		TokenFamily: j.TokenFamily, Models: models, PromptIDs: promptIDs,
 		Requests: j.Requests, Aggregation: j.Aggregation,
 		Total: j.Total, Done: j.Done, Success: j.Success, Errors: j.Errors,
 		CurrentPrompt: j.CurrentPrompt, Error: j.Error, Results: results,
@@ -201,7 +203,8 @@ func (s *Server) handlePromptCalibrationStart(w http.ResponseWriter, r *http.Req
 		Requests    int      `json:"requests"`
 		Aggregation string   `json:"aggregation"`
 		TokenFamily string   `json:"tokenFamily"`
-		Model       string   `json:"model"`
+		Models      []string `json:"models"`
+		Model       string   `json:"model"` // 兼容旧请求的单模型字段
 	}
 	if err := decodeLenient(r, &req, 1<<20); err != nil {
 		apiError(w, http.StatusBadRequest, err.Error())
@@ -242,17 +245,43 @@ func (s *Server) handlePromptCalibrationStart(w http.ResponseWriter, r *http.Req
 		apiError(w, http.StatusBadRequest, "未知的模型家族："+family)
 		return
 	}
-	if tokenmeta.PathDepth(family) > tokenmeta.PlatformDepth {
-		apiError(w, http.StatusBadRequest, "模型家族只能选择到平台层级")
+	if tokenmeta.PathDepth(family) != tokenmeta.PlatformDepth {
+		apiError(w, http.StatusBadRequest, "模型家族需选择平台级口径（如 gemini/vt），请先在设置中创建")
 		return
 	}
-	modelName := strings.TrimSpace(req.Model)
-	if modelName == "" {
-		apiError(w, http.StatusBadRequest, "请选择模型")
+	modelNames := make([]string, 0, len(req.Models)+1)
+	seenModels := map[string]bool{}
+	addModel := func(raw string) error {
+		m := strings.TrimSpace(raw)
+		if m == "" {
+			return nil
+		}
+		if tokenmeta.ModelKey(m) == "" {
+			return fmt.Errorf("模型 ID 无效：%s", m)
+		}
+		if seenModels[m] {
+			return nil
+		}
+		seenModels[m] = true
+		modelNames = append(modelNames, m)
+		return nil
+	}
+	for _, m := range req.Models {
+		if err := addModel(m); err != nil {
+			apiError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	if err := addModel(req.Model); err != nil {
+		apiError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if tokenmeta.ModelKey(modelName) == "" {
-		apiError(w, http.StatusBadRequest, "模型 ID 无效")
+	if len(modelNames) == 0 {
+		apiError(w, http.StatusBadRequest, "请至少选择一个模型")
+		return
+	}
+	if len(modelNames) > calibrationMaxModels {
+		apiError(w, http.StatusBadRequest, fmt.Sprintf("模型不能超过 %d 个", calibrationMaxModels))
 		return
 	}
 
@@ -288,15 +317,12 @@ func (s *Server) handlePromptCalibrationStart(w http.ResponseWriter, r *http.Req
 	job := &calibrationJob{
 		ID: model.NewID("cal_"), Status: "running",
 		TargetID: target.ID, TargetName: target.Name,
-		TokenFamily: family, Model: modelName,
+		TokenFamily: family, Models: modelNames,
 		PromptIDs: promptIDs, Requests: requests, Aggregation: aggregation,
-		Total:   len(promptIDs) * requests,
+		Total:   len(promptIDs) * len(modelNames) * requests,
 		Results: []calibrationResult{}, CreatedAt: model.NowMs(),
 		acc:    map[string]*calibrationPromptAcc{},
 		cancel: cancel,
-	}
-	for _, p := range prompts {
-		job.acc[p.ID] = &calibrationPromptAcc{}
 	}
 	s.calibrations().add(job)
 	go s.runPromptCalibration(ctx, job, target, prompts)
@@ -308,6 +334,7 @@ type calibrationTask struct {
 	promptID   string
 	promptName string
 	content    string
+	model      string
 }
 
 func (s *Server) runPromptCalibration(ctx context.Context, job *calibrationJob, target protocol.TargetInfo, prompts []model.Prompt) {
@@ -316,7 +343,7 @@ func (s *Server) runPromptCalibration(ctx context.Context, job *calibrationJob, 
 		client = protocol.NewClient()
 	}
 	workers := calibrationConcurrency
-	if total := len(prompts) * job.Requests; total < workers {
+	if total := len(prompts) * len(job.Models) * job.Requests; total < workers {
 		workers = total
 	}
 	if workers < 1 {
@@ -335,7 +362,7 @@ func (s *Server) runPromptCalibration(ctx context.Context, job *calibrationJob, 
 				}
 				reqCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 				out, err := client.Do(reqCtx, target, protocol.ChatRequest{
-					Model:     job.Model,
+					Model:     task.model,
 					Messages:  []protocol.ChatMessage{{Role: "user", Content: task.content}},
 					MaxTokens: 512,
 				})
@@ -346,11 +373,13 @@ func (s *Server) runPromptCalibration(ctx context.Context, job *calibrationJob, 
 	}
 
 	for _, p := range prompts {
-		for rep := 0; rep < job.Requests; rep++ {
-			select {
-			case tasks <- calibrationTask{promptID: p.ID, promptName: p.Name, content: p.Content}:
-			case <-ctx.Done():
-				goto feedDone
+		for _, modelName := range job.Models {
+			for rep := 0; rep < job.Requests; rep++ {
+				select {
+				case tasks <- calibrationTask{promptID: p.ID, promptName: p.Name, content: p.Content, model: modelName}:
+				case <-ctx.Done():
+					goto feedDone
+				}
 			}
 		}
 	}
@@ -364,11 +393,12 @@ func (s *Server) recordCalibrationOutcome(job *calibrationJob, task calibrationT
 	job.mu.Lock()
 	defer job.mu.Unlock()
 	job.Done++
-	job.CurrentPrompt = task.promptName
-	acc := job.acc[task.promptID]
+	job.CurrentPrompt = task.promptName + " · " + task.model
+	key := calibrationCellKey(task.promptID, task.model)
+	acc := job.acc[key]
 	if acc == nil {
 		acc = &calibrationPromptAcc{}
-		job.acc[task.promptID] = acc
+		job.acc[key] = acc
 	}
 	failMsg := ""
 	switch {
@@ -403,29 +433,35 @@ func (s *Server) recordCalibrationOutcome(job *calibrationJob, task calibrationT
 	}
 }
 
+func calibrationCellKey(promptID, modelName string) string {
+	return promptID + "\x00" + modelName
+}
+
 func (s *Server) finishCalibration(job *calibrationJob, prompts []model.Prompt, canceled bool) {
 	job.mu.Lock()
 	defer job.mu.Unlock()
-	results := make([]calibrationResult, 0, len(prompts))
+	results := make([]calibrationResult, 0, len(prompts)*len(job.Models))
 	for _, p := range prompts {
-		acc := job.acc[p.ID]
-		if acc == nil {
-			acc = &calibrationPromptAcc{}
+		for _, modelName := range job.Models {
+			acc := job.acc[calibrationCellKey(p.ID, modelName)]
+			if acc == nil {
+				acc = &calibrationPromptAcc{}
+			}
+			samples := append([]int(nil), acc.samples...)
+			tokens, valueSamples := aggregateCalibrationSamples(samples, job.Aggregation)
+			errMsg := acc.firstError
+			if errMsg != "" && acc.errors > 1 {
+				errMsg = fmt.Sprintf("%d 次请求失败：%s", acc.errors, errMsg)
+			}
+			results = append(results, calibrationResult{
+				PromptID: p.ID, PromptName: p.Name,
+				TokenFamily: job.TokenFamily, Model: modelName,
+				ResponseModel: acc.responseModel, Tokens: tokens, Samples: valueSamples,
+				Success: acc.success, Errors: acc.errors, Error: errMsg,
+				Path:        tokenmeta.JoinModel(job.TokenFamily, modelName),
+				contentHash: model.HashText(p.Content),
+			})
 		}
-		samples := append([]int(nil), acc.samples...)
-		tokens, valueSamples := aggregateCalibrationSamples(samples, job.Aggregation)
-		errMsg := acc.firstError
-		if errMsg != "" && acc.errors > 1 {
-			errMsg = fmt.Sprintf("%d 次请求失败：%s", acc.errors, errMsg)
-		}
-		results = append(results, calibrationResult{
-			PromptID: p.ID, PromptName: p.Name,
-			TokenFamily: job.TokenFamily, Model: job.Model,
-			ResponseModel: acc.responseModel, Tokens: tokens, Samples: valueSamples,
-			Success: acc.success, Errors: acc.errors, Error: errMsg,
-			Path:        tokenmeta.JoinModel(job.TokenFamily, job.Model),
-			contentHash: model.HashText(p.Content),
-		})
 	}
 	job.Results = results
 	if canceled {
@@ -503,7 +539,8 @@ func (s *Server) handlePromptCalibrationConfirm(w http.ResponseWriter, r *http.R
 	}
 	job.mu.Lock()
 	status := job.Status
-	jobFamily, jobModel := job.TokenFamily, job.Model
+	jobFamily := job.TokenFamily
+	jobModels := append([]string(nil), job.Models...)
 	allowed := map[string]string{}
 	for _, res := range job.Results {
 		allowed[res.PromptID] = res.contentHash
@@ -537,7 +574,7 @@ func (s *Server) handlePromptCalibrationConfirm(w http.ResponseWriter, r *http.R
 		tokens   int
 	}
 	plan := make([]pending, 0, len(req.Items))
-	seen := map[string]bool{}
+	seenPath := map[string]bool{}
 	for i, item := range req.Items {
 		pid := strings.TrimSpace(item.PromptID)
 		if pid == "" {
@@ -548,21 +585,20 @@ func (s *Server) handlePromptCalibrationConfirm(w http.ResponseWriter, r *http.R
 			apiError(w, http.StatusBadRequest, "提示词不在本次校准范围内")
 			return
 		}
-		if seen[pid] {
-			apiError(w, http.StatusBadRequest, "同一提示词不能重复提交")
-			return
-		}
-		seen[pid] = true
 		family := strings.Trim(strings.TrimSpace(item.Family), "/")
 		if family == "" {
 			family = jobFamily
 		}
 		modelName := strings.TrimSpace(item.Model)
-		if modelName == "" {
-			modelName = jobModel
+		if modelName == "" && len(jobModels) > 0 {
+			modelName = jobModels[0]
 		}
-		if (!tax.HasPath(family) && !tax.AcceptsPath(family)) || tokenmeta.PathDepth(family) > tokenmeta.PlatformDepth {
+		if !tax.HasPath(family) {
 			apiError(w, http.StatusBadRequest, "未知的模型家族："+family)
+			return
+		}
+		if tokenmeta.PathDepth(family) != tokenmeta.PlatformDepth {
+			apiError(w, http.StatusBadRequest, "模型家族需选择平台级口径（如 gemini/vt），请先在设置中创建")
 			return
 		}
 		if tokenmeta.ModelKey(modelName) == "" {
@@ -574,6 +610,11 @@ func (s *Server) handlePromptCalibrationConfirm(w http.ResponseWriter, r *http.R
 			apiError(w, http.StatusBadRequest, "无效的 Token 口径路径："+path)
 			return
 		}
+		if seenPath[pid+"\x00"+path] {
+			apiError(w, http.StatusBadRequest, "同一提示词与模型路径不能重复提交")
+			return
+		}
+		seenPath[pid+"\x00"+path] = true
 		if item.Tokens <= 0 {
 			apiError(w, http.StatusBadRequest, fmt.Sprintf("提示词「%s」的 Token 数必须大于 0", pid))
 			return
@@ -586,8 +627,12 @@ func (s *Server) handlePromptCalibrationConfirm(w http.ResponseWriter, r *http.R
 	}
 
 	ids := make([]string, 0, len(plan))
+	seenIDs := map[string]bool{}
 	for _, p := range plan {
-		ids = append(ids, p.promptID)
+		if !seenIDs[p.promptID] {
+			seenIDs[p.promptID] = true
+			ids = append(ids, p.promptID)
+		}
 	}
 	prompts, err := s.store.GetPrompts(ids)
 	if err != nil {
@@ -598,20 +643,24 @@ func (s *Server) handlePromptCalibrationConfirm(w http.ResponseWriter, r *http.R
 	for _, p := range prompts {
 		byID[p.ID] = p
 	}
-	for _, p := range plan {
-		prompt, ok := byID[p.promptID]
+	for _, id := range ids {
+		prompt, ok := byID[id]
 		if !ok {
 			apiError(w, http.StatusBadRequest, "提示词不存在或已被删除")
 			return
 		}
-		if expected := allowed[p.promptID]; expected != "" && model.HashText(prompt.Content) != expected {
+		if expected := allowed[id]; expected != "" && model.HashText(prompt.Content) != expected {
 			apiError(w, http.StatusBadRequest, fmt.Sprintf("提示词「%s」内容在校准期间已变更，请重新校准", prompt.Name))
 			return
 		}
 	}
-	updates := make([]*model.Prompt, 0, len(plan))
+	grouped := map[string][]pending{}
 	for _, p := range plan {
-		prompt := byID[p.promptID]
+		grouped[p.promptID] = append(grouped[p.promptID], p)
+	}
+	updates := make([]*model.Prompt, 0, len(ids))
+	for _, id := range ids {
+		prompt := byID[id]
 		overrides := map[string]int{}
 		// 内容未变更时保留其他口径的现有基准；已失效的旧基准只保留本次写入值。
 		if tokenmeta.OverridesActive(prompt) {
@@ -619,13 +668,15 @@ func (s *Server) handlePromptCalibrationConfirm(w http.ResponseWriter, r *http.R
 				overrides[k] = v
 			}
 		}
-		overrides[p.path] = p.tokens
+		for _, item := range grouped[id] {
+			// 相同口径已有基准则覆盖，没有则新增。
+			overrides[item.path] = item.tokens
+		}
 		prompt.TokenOverrides = tokenmeta.NormalizeOverrides(overrides)
 		prompt.TokenOverridesHash = ""
 		if len(prompt.TokenOverrides) > 0 {
 			prompt.TokenOverridesHash = model.HashText(prompt.Content)
 		}
-		byID[p.promptID] = prompt
 		cp := prompt
 		updates = append(updates, &cp)
 	}
@@ -633,14 +684,15 @@ func (s *Server) handlePromptCalibrationConfirm(w http.ResponseWriter, r *http.R
 		apiError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	updated := make([]model.Prompt, 0, len(plan))
-	for i, p := range plan {
+	for _, p := range plan {
 		if tokenmeta.PathDepth(p.path) == tokenmeta.MaxDepth {
 			_ = tokenmeta.EnsureModelPath(s.store, p.path)
 		}
-		prompt := updates[i]
-		applyPromptOverrideState(prompt)
-		updated = append(updated, *prompt)
+	}
+	updated := make([]model.Prompt, 0, len(updates))
+	for _, up := range updates {
+		applyPromptOverrideState(up)
+		updated = append(updated, *up)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": updated})
 }

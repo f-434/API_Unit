@@ -11,8 +11,9 @@ import type {
 import { useModels, useTargets } from './TargetModel'
 import { familyOfRoot, modelFamily, sanitizeModelKey } from '../tokenmeta'
 
-type FamilyOption = { value: string; label: string; children?: FamilyOption[] }
+type FamilyOption = { value: string; label: string; disabled?: boolean; children?: FamilyOption[] }
 type ReviewRow = {
+  id: number
   promptId: string
   promptName: string
   familyPath: string[]
@@ -25,11 +26,14 @@ type ReviewRow = {
   responseModel?: string
 }
 
-// 模型家族只选择口径树中的家族 / 平台层级，模型单独填写或从渠道模型列表选择。
+// 模型家族只选择口径树中的平台层级（家族 / 平台两级），且必须已在设置页手动创建；
+// 模型可在配置时多选，并在审核确认时按需自动登记到该平台下。
 function buildFamilyOptions(nodes: TokenFamilyNode[], depth = 1): FamilyOption[] {
   return nodes.map(n => {
+    const children = depth < 2 && n.children?.length ? buildFamilyOptions(n.children, depth + 1) : undefined
     const opt: FamilyOption = { value: n.key, label: n.label }
-    if (depth < 2 && n.children?.length) opt.children = buildFamilyOptions(n.children, depth + 1)
+    if (children) opt.children = children
+    else if (depth === 1) opt.disabled = true
     return opt
   })
 }
@@ -116,18 +120,18 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
     if ('targetId' in changed) {
       const target = targets.find(t => t.id === changed.targetId)
       const path = target?.tokenFamily ? target.tokenFamily.split('/').filter(Boolean) : undefined
-      form.setFieldsValue({ familyPath: path, model: undefined })
+      form.setFieldsValue({ familyPath: path, models: [] })
     } else if ('familyPath' in changed) {
-      form.setFieldsValue({ model: undefined })
+      form.setFieldsValue({ models: [] })
     }
   }
 
-  // 模型列表加载后，若当前未填写模型则自动选中当前家族下的第一个模型。
+  // 模型列表加载后，若当前未选择模型则默认选中当前家族下的第一个模型。
   useEffect(() => {
     if (!open || step !== 'config' || !targetId) return
-    const current = form.getFieldValue('model')
-    if (current) return
-    if (modelOptions.length > 0) form.setFieldsValue({ model: modelOptions[0].value })
+    const current = form.getFieldValue('models')
+    if (Array.isArray(current) && current.length > 0) return
+    if (modelOptions.length > 0) form.setFieldsValue({ models: [modelOptions[0].value] })
   }, [open, step, targetId, familyPath?.join('/'), modelOptions.length])
 
   useEffect(() => {
@@ -157,7 +161,7 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
       requests: Number(v.requests) > 0 ? Number(v.requests) : 3,
       aggregation: (v.aggregation || 'median') as PromptCalibrationAggregation,
       tokenFamily: (v.familyPath || []).join('/'),
-      model: String(v.model || '').trim(),
+      models: Array.from(new Set((v.models || []).map((m: any) => String(m).trim()).filter(Boolean))) as string[],
     }),
     onSuccess: (res) => {
       setJobId(res.id)
@@ -191,11 +195,12 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
   // 校准完成进入人工审核步骤，默认填入模型家族、模型与 Token 数供修改确认。
   useEffect(() => {
     if (!job || job.status !== 'completed' || step !== 'progress') return
-    setReviewRows(job.results.map((r: PromptCalibrationResult) => ({
+    setReviewRows(job.results.map((r: PromptCalibrationResult, i: number) => ({
+      id: i + 1,
       promptId: r.promptId,
       promptName: r.promptName,
       familyPath: (r.tokenFamily || job.tokenFamily || '').split('/').filter(Boolean),
-      model: r.model || job.model,
+      model: r.model || job.models?.[0] || '',
       tokens: r.tokens > 0 ? r.tokens : undefined,
       success: r.success,
       errors: r.errors,
@@ -206,8 +211,8 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
     setStep('review')
   }, [job?.id, job?.status])
 
-  const patchRow = (promptId: string, patch: Partial<ReviewRow>) =>
-    setReviewRows(prev => prev.map(r => r.promptId === promptId ? { ...r, ...patch } : r))
+  const patchRow = (id: number, patch: Partial<ReviewRow>) =>
+    setReviewRows(prev => prev.map(r => r.id === id ? { ...r, ...patch } : r))
 
   const closeWithCancel = () => {
     if (start.isPending) {
@@ -288,10 +293,9 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
             size="small"
             value={row.familyPath}
             options={familyOptions}
-            changeOnSelect
             expandTrigger="hover"
             placeholder="选择模型家族"
-            onChange={(v: any) => patchRow(row.promptId, { familyPath: (v || []).map(String) })}
+            onChange={(v: any) => patchRow(row.id, { familyPath: (v || []).map(String) })}
             style={{ width: '100%' }}
           />
           <div className="muted small-mono" style={{ fontSize: 11.5, marginTop: 2 }}>
@@ -308,7 +312,7 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
             size="small"
             value={row.model}
             options={modelOptionsFor(row.familyPath)}
-            onChange={(v: string) => patchRow(row.promptId, { model: v })}
+            onChange={(v: string) => patchRow(row.id, { model: v })}
             placeholder="模型 ID"
           />
           {row.responseModel && row.responseModel !== row.model && (
@@ -327,7 +331,7 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
             precision={0}
             value={row.tokens}
             placeholder="Token 数"
-            onChange={v => patchRow(row.promptId, { tokens: v === null || v === undefined ? undefined : Number(v) })}
+            onChange={v => patchRow(row.id, { tokens: v === null || v === undefined ? undefined : Number(v) })}
             style={{ width: '100%' }}
           />
           {row.error && (
@@ -391,31 +395,35 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
                 name="familyPath"
                 label="模型家族"
                 rules={[{ required: true, message: '请选择模型家族' }]}
-                extra={<span className="muted">对应 Token 口径树中的家族 / 平台路径</span>}
+                extra={<span className="muted">需先在设置页创建平台级模型家族（如 Gemini / Google Vertex）</span>}
               >
                 <Cascader
                   options={familyOptions}
-                  changeOnSelect
                   expandTrigger="hover"
-                  placeholder="选择模型家族"
+                  placeholder="选择平台级模型家族"
                 />
               </Form.Item>
             </Col>
             <Col xs={24} md={12}>
               <Form.Item
-                name="model"
+                name="models"
                 label="模型"
-                rules={[{ required: true, message: '请选择或输入模型' }]}
+                rules={[{ required: true, type: 'array', min: 1, message: '请至少选择一个模型' }]}
                 extra={targetId ? (
                   modelsLoading ? <span className="muted">正在获取渠道模型列表…</span>
                     : modelsError ? <Typography.Text type="danger" style={{ fontSize: 12 }}>模型列表获取失败，可直接手动输入模型 ID</Typography.Text>
-                      : <span className="muted">列表中的模型已按所选模型家族筛选</span>
+                      : <span className="muted">支持多选，列表中的模型已按所选模型家族筛选；也可输入后回车添加</span>
                 ) : <span className="muted">请先选择渠道</span>}
               >
-                <ModelPicker
+                <Select
+                  mode="tags"
+                  allowClear
                   disabled={!targetId}
+                  maxTagCount="responsive"
+                  tokenSeparators={[',', '\n', ' ']}
                   options={modelOptions}
-                  placeholder={targetId ? '选择或输入模型 ID' : '请先选择渠道'}
+                  placeholder={targetId ? '选择或输入模型，可多选' : '请先选择渠道'}
+                  style={{ width: '100%' }}
                 />
               </Form.Item>
             </Col>
@@ -463,7 +471,7 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
             </div>
             {job && (
               <div className="muted" style={{ lineHeight: 1.8 }}>
-                <div>渠道：{job.targetName} · 模型家族：{job.tokenFamily} · 模型：{job.model}</div>
+                <div>渠道：{job.targetName} · 模型家族：{job.tokenFamily} · 模型：{job.models?.join('、') || '-'}</div>
                 <div>请求次数：每个提示词 {job.requests} 次 · 取值依据：{AGGREGATION_OPTIONS.find(o => o.value === job.aggregation)?.label || job.aggregation}</div>
                 <div>成功 {job.success} · 失败 {job.errors}{job.currentPrompt ? ` · 当前：${job.currentPrompt}` : ''}</div>
               </div>
@@ -491,21 +499,21 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
             showIcon
             style={{ marginBottom: 12 }}
             message="请人工审核校准结果"
-            description="核对每条结果的模型家族、模型与 Token 数，确认无误后点击「确定完成校准」写入提示词库；如有异常可直接修改后再确定。"
+            description="核对每条结果的模型家族、模型与 Token 数，确认无误后点击「确定完成校准」写入提示词库；已有基准会被覆盖，新模型会在所选模型家族（需已在设置页创建）下自动新增。"
           />
           {job && (
             <div className="muted" style={{ marginBottom: 10, lineHeight: 1.7 }}>
-              渠道：{job.targetName} · 模型家族：{job.tokenFamily} · 模型：{job.model} · 请求 {job.total} 次
+              渠道：{job.targetName} · 模型家族：{job.tokenFamily} · 模型：{job.models?.join('、') || '-'} · 请求 {job.total} 次
               （成功 {job.success} / 失败 {job.errors}）
             </div>
           )}
           <Table
-            rowKey="promptId"
+            rowKey="id"
             size="small"
             pagination={false}
             dataSource={reviewRows}
             columns={reviewColumns}
-            scroll={{ x: 860 }}
+            scroll={{ x: 860, y: 380 }}
           />
         </div>
       )}

@@ -68,10 +68,13 @@ func TestPromptCalibrationFlow(t *testing.T) {
 			promptTokens = 30
 		}
 		content, finish := "OK", "stop"
-		if body.Model == "gpt-reasoning" {
+		switch body.Model {
+		case "gpt-reasoning":
 			// 模拟推理模型耗尽输出预算：2xx 且带 usage，但没有可见内容。
 			promptTokens = 42
 			content, finish = "", "length"
+		case "gemini-2.5-flash":
+			promptTokens = 55
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id": "chatcmpl-cal", "object": "chat.completion", "model": body.Model,
@@ -215,9 +218,16 @@ func TestPromptCalibrationFlow(t *testing.T) {
 	}
 	if code := doJSON(t, http.MethodPost, ts.URL+"/api/prompts/calibrations", map[string]any{
 		"targetId": targetResp.Item.ID, "promptIds": []string{promptID},
-		"requests": 1, "tokenFamily": "gemini/vt", "model": "!!!",
+		"requests": 1, "tokenFamily": "gemini/vt", "models": []string{"!!!"},
 	}, nil); code != http.StatusBadRequest {
 		t.Fatalf("启动时无效模型 ID 应返回 400，得到 %d", code)
+	}
+	// 模型家族必须是已手动创建的平台级口径，不能只选家族根节点。
+	if code := doJSON(t, http.MethodPost, ts.URL+"/api/prompts/calibrations", map[string]any{
+		"targetId": targetResp.Item.ID, "promptIds": []string{promptID},
+		"requests": 1, "tokenFamily": "gemini", "models": []string{"gemini-2.5-pro"},
+	}, nil); code != http.StatusBadRequest {
+		t.Fatalf("模型家族仅选根节点应返回 400，得到 %d", code)
 	}
 
 	// 推理模型只返回 usage、没有可见文本时也应采用其输入 Token。
@@ -264,6 +274,77 @@ func TestPromptCalibrationFlow(t *testing.T) {
 		}},
 	}, &staleErr); code != http.StatusBadRequest || !strings.Contains(staleErr.Error, "内容") {
 		t.Fatalf("内容变更后确认应返回 400 并说明内容已变更，得到 %d %q", code, staleErr.Error)
+	}
+
+	// 多模型一次性校准：已有基准覆盖、新模型路径新增，并自动登记到口径树。
+	if code := doJSON(t, http.MethodPut, ts.URL+"/api/prompts/"+promptID, map[string]any{
+		"name": "校准提示词", "category": "custom", "content": "hello calibration v2",
+		"tokenOverrides": map[string]int{"gemini/vt/gemini-2.5-pro": 99},
+	}, &promptResp); code != http.StatusOK {
+		t.Fatalf("reset prompt overrides HTTP %d", code)
+	}
+	var multi struct {
+		ID  string             `json:"id"`
+		Job calibrationJobView `json:"job"`
+	}
+	if code := doJSON(t, http.MethodPost, ts.URL+"/api/prompts/calibrations", map[string]any{
+		"targetId": targetResp.Item.ID, "promptIds": []string{promptID},
+		"requests": 1, "aggregation": "raw",
+		"tokenFamily": "gemini/vt", "models": []string{"gemini-2.5-pro", "gemini-2.5-flash"},
+	}, &multi); code != http.StatusCreated {
+		t.Fatalf("start multi-model calibration HTTP %d", code)
+	}
+	if multi.Job.Total != 2 {
+		t.Fatalf("multi total = %d, want 2", multi.Job.Total)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		if code := doJSON(t, http.MethodGet, ts.URL+"/api/prompts/calibrations/"+multi.ID, nil, &view); code != http.StatusOK {
+			t.Fatalf("get multi calibration HTTP %d", code)
+		}
+		if view.Job.Status != "running" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("多模型校准未在预期时间内完成")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if view.Job.Status != "completed" || len(view.Job.Results) != 2 || len(view.Job.Models) != 2 {
+		t.Fatalf("multi job = %+v", view.Job)
+	}
+	byModel := map[string]int{}
+	for _, res := range view.Job.Results {
+		byModel[res.Model] = res.Tokens
+	}
+	if byModel["gemini-2.5-flash"] != 55 || byModel["gemini-2.5-pro"] == 0 {
+		t.Fatalf("multi results = %+v", view.Job.Results)
+	}
+	proTokens := byModel["gemini-2.5-pro"]
+	var multiConfirm struct {
+		Items []model.Prompt `json:"items"`
+	}
+	if code := doJSON(t, http.MethodPost, ts.URL+"/api/prompts/calibrations/"+multi.ID+"/confirm", map[string]any{
+		"items": []map[string]any{
+			{"promptId": promptID, "family": "gemini/vt", "model": "gemini-2.5-pro", "tokens": 33},
+			{"promptId": promptID, "family": "gemini/vt", "model": "gemini-2.5-flash", "tokens": 44},
+		},
+	}, &multiConfirm); code != http.StatusOK {
+		t.Fatalf("multi confirm HTTP %d", code)
+	}
+	if len(multiConfirm.Items) != 1 {
+		t.Fatalf("multi confirm items = %+v", multiConfirm.Items)
+	}
+	overrides := multiConfirm.Items[0].TokenOverrides
+	if overrides["gemini/vt/gemini-2.5-pro"] != 33 || overrides["gemini/vt/gemini-2.5-flash"] != 44 {
+		t.Fatalf("multi overrides = %+v (pro measured %d)", overrides, proTokens)
+	}
+	if multiConfirm.Items[0].TokenOverridesStale {
+		t.Fatal("多模型确认后的基准不应失效")
+	}
+	rawMulti, _ := json.Marshal(tokenFamiliesOf(t, ts.URL))
+	if !strings.Contains(string(rawMulti), "gemini-2.5-flash") {
+		t.Fatalf("新模型路径未登记到口径树: %s", rawMulti)
 	}
 }
 

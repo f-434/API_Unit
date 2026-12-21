@@ -67,7 +67,7 @@ export interface PromptCalibrationJob {
   targetId: string
   targetName: string
   tokenFamily: string
-  model: string
+  models: string[]
   promptIds: string[]
   requests: number
   aggregation: PromptCalibrationAggregation

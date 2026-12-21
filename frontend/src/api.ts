@@ -71,7 +71,7 @@ export const api = {
     requests: number
     aggregation: PromptCalibrationAggregation
     tokenFamily: string
-    model: string
+    models: string[]
   }) => post<{ id: string; job: PromptCalibrationJob }>('/api/prompts/calibrations', body),
   promptCalibration: (id: string) => get<{ job: PromptCalibrationJob }>(`/api/prompts/calibrations/${id}`),
   cancelPromptCalibration: (id: string) => post<{ job: PromptCalibrationJob }>(`/api/prompts/calibrations/${id}/cancel`),
