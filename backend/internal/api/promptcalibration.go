@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"apiunit/internal/model"
 	"apiunit/internal/modules/modcommon"
 	"apiunit/internal/protocol"
+	"apiunit/internal/store"
 	"apiunit/internal/tokenmeta"
 )
 
@@ -33,6 +35,9 @@ type calibrationPromptAcc struct {
 	errors        int
 	firstError    string
 	responseModel string
+	rawSeq        int
+	rawTokens     int
+	hasRaw        bool
 }
 
 // calibrationResult 是校准完成后供人工审核的一条结果。
@@ -221,7 +226,11 @@ func (s *Server) handlePromptCalibrationStart(w http.ResponseWriter, r *http.Req
 		return
 	}
 	requests := req.Requests
-	if requests <= 0 {
+	if requests < 0 {
+		apiError(w, http.StatusBadRequest, "请求次数必须大于 0")
+		return
+	}
+	if requests == 0 {
 		requests = 3
 	}
 	if requests > calibrationMaxRequests {
@@ -256,13 +265,14 @@ func (s *Server) handlePromptCalibrationStart(w http.ResponseWriter, r *http.Req
 		if m == "" {
 			return nil
 		}
-		if tokenmeta.ModelKey(m) == "" {
+		key := tokenmeta.ModelKey(m)
+		if key == "" {
 			return fmt.Errorf("模型 ID 无效：%s", m)
 		}
-		if seenModels[m] {
+		if seenModels[key] {
 			return nil
 		}
-		seenModels[m] = true
+		seenModels[key] = true
 		modelNames = append(modelNames, m)
 		return nil
 	}
@@ -335,6 +345,7 @@ type calibrationTask struct {
 	promptName string
 	content    string
 	model      string
+	seq        int
 }
 
 func (s *Server) runPromptCalibration(ctx context.Context, job *calibrationJob, target protocol.TargetInfo, prompts []model.Prompt) {
@@ -372,11 +383,13 @@ func (s *Server) runPromptCalibration(ctx context.Context, job *calibrationJob, 
 		}()
 	}
 
+	seq := 0
 	for _, p := range prompts {
 		for _, modelName := range job.Models {
 			for rep := 0; rep < job.Requests; rep++ {
 				select {
-				case tasks <- calibrationTask{promptID: p.ID, promptName: p.Name, content: p.Content, model: modelName}:
+				case tasks <- calibrationTask{promptID: p.ID, promptName: p.Name, content: p.Content, model: modelName, seq: seq}:
+					seq++
 				case <-ctx.Done():
 					goto feedDone
 				}
@@ -426,6 +439,11 @@ func (s *Server) recordCalibrationOutcome(job *calibrationJob, task calibrationT
 		return
 	}
 	acc.samples = append(acc.samples, out.Usage.Prompt)
+	if !acc.hasRaw || task.seq < acc.rawSeq {
+		acc.rawSeq = task.seq
+		acc.rawTokens = out.Usage.Prompt
+		acc.hasRaw = true
+	}
 	acc.success++
 	job.Success++
 	if acc.responseModel == "" && out.UpstreamModel != "" {
@@ -448,7 +466,7 @@ func (s *Server) finishCalibration(job *calibrationJob, prompts []model.Prompt, 
 				acc = &calibrationPromptAcc{}
 			}
 			samples := append([]int(nil), acc.samples...)
-			tokens, valueSamples := aggregateCalibrationSamples(samples, job.Aggregation)
+			tokens, valueSamples := aggregateCalibrationSamplesWithRaw(samples, job.Aggregation, acc.rawTokens)
 			errMsg := acc.firstError
 			if errMsg != "" && acc.errors > 1 {
 				errMsg = fmt.Sprintf("%d 次请求失败：%s", acc.errors, errMsg)
@@ -464,7 +482,7 @@ func (s *Server) finishCalibration(job *calibrationJob, prompts []model.Prompt, 
 		}
 	}
 	job.Results = results
-	if canceled {
+	if canceled || job.Status == "canceled" {
 		job.Status = "canceled"
 		if job.Error == "" {
 			job.Error = "校准已取消"
@@ -477,6 +495,10 @@ func (s *Server) finishCalibration(job *calibrationJob, prompts []model.Prompt, 
 
 // aggregateCalibrationSamples 按取值依据计算提示词 Token 数，并返回排序后的样本。
 func aggregateCalibrationSamples(samples []int, aggregation string) (int, []int) {
+	return aggregateCalibrationSamplesWithRaw(samples, aggregation, 0)
+}
+
+func aggregateCalibrationSamplesWithRaw(samples []int, aggregation string, rawFirst int) (int, []int) {
 	sorted := append([]int(nil), samples...)
 	sort.Ints(sorted)
 	if len(sorted) == 0 {
@@ -484,7 +506,10 @@ func aggregateCalibrationSamples(samples []int, aggregation string) (int, []int)
 	}
 	switch aggregation {
 	case "raw":
-		// 原值取首次成功请求的返回值，不做聚合。
+		// 原值取按任务顺序首个成功请求的返回值，不做聚合。
+		if rawFirst > 0 {
+			return rawFirst, sorted
+		}
 		return samples[0], sorted
 	case "average":
 		sum := 0
@@ -517,16 +542,15 @@ func (s *Server) handlePromptCalibrationCancel(w http.ResponseWriter, r *http.Re
 		return
 	}
 	job.mu.Lock()
-	cancel := job.cancel
 	if job.Status == "running" {
 		job.Status = "canceled"
 		job.Error = "校准已取消"
 		job.FinishedAt = model.NowMs()
 	}
-	job.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if job.cancel != nil {
+		job.cancel()
 	}
+	job.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"job": job.snapshot()})
 }
 
@@ -590,8 +614,13 @@ func (s *Server) handlePromptCalibrationConfirm(w http.ResponseWriter, r *http.R
 			family = jobFamily
 		}
 		modelName := strings.TrimSpace(item.Model)
-		if modelName == "" && len(jobModels) > 0 {
-			modelName = jobModels[0]
+		if modelName == "" {
+			if len(jobModels) == 1 {
+				modelName = jobModels[0]
+			} else {
+				apiError(w, http.StatusBadRequest, "请填写模型")
+				return
+			}
 		}
 		if !tax.HasPath(family) {
 			apiError(w, http.StatusBadRequest, "未知的模型家族："+family)
@@ -634,65 +663,50 @@ func (s *Server) handlePromptCalibrationConfirm(w http.ResponseWriter, r *http.R
 			ids = append(ids, p.promptID)
 		}
 	}
-	prompts, err := s.store.GetPrompts(ids)
-	if err != nil {
-		apiError(w, http.StatusInternalServerError, err.Error())
+	grouped := map[string]map[string]int{}
+	for _, p := range plan {
+		if grouped[p.promptID] == nil {
+			grouped[p.promptID] = map[string]int{}
+		}
+		// 相同口径已有基准则覆盖，没有则新增。
+		grouped[p.promptID][p.path] = p.tokens
+	}
+	modelPaths := make([]string, 0, len(plan))
+	for _, p := range plan {
+		if tokenmeta.PathDepth(p.path) == tokenmeta.MaxDepth {
+			modelPaths = append(modelPaths, p.path)
+		}
+	}
+	// 先登记模型口径树节点，失败时不写入提示词基准。
+	if err := tokenmeta.EnsureModelPaths(s.store, modelPaths); err != nil {
+		apiError(w, http.StatusInternalServerError, "登记模型口径失败："+err.Error())
 		return
 	}
-	byID := map[string]model.Prompt{}
-	for _, p := range prompts {
-		byID[p.ID] = p
-	}
+	patches := make([]store.PromptOverridePatch, 0, len(ids))
 	for _, id := range ids {
-		prompt, ok := byID[id]
-		if !ok {
+		patches = append(patches, store.PromptOverridePatch{
+			PromptID:            id,
+			ExpectedContentHash: allowed[id],
+			Overrides:           grouped[id],
+		})
+	}
+	updated, err := s.store.ApplyPromptTokenOverrides(patches)
+	if err != nil {
+		var changed *store.PromptContentChangedError
+		if errors.As(err, &changed) {
+			apiError(w, http.StatusBadRequest, changed.Error())
+			return
+		}
+		var missing *store.PromptNotFoundError
+		if errors.As(err, &missing) {
 			apiError(w, http.StatusBadRequest, "提示词不存在或已被删除")
 			return
 		}
-		if expected := allowed[id]; expected != "" && model.HashText(prompt.Content) != expected {
-			apiError(w, http.StatusBadRequest, fmt.Sprintf("提示词「%s」内容在校准期间已变更，请重新校准", prompt.Name))
-			return
-		}
-	}
-	grouped := map[string][]pending{}
-	for _, p := range plan {
-		grouped[p.promptID] = append(grouped[p.promptID], p)
-	}
-	updates := make([]*model.Prompt, 0, len(ids))
-	for _, id := range ids {
-		prompt := byID[id]
-		overrides := map[string]int{}
-		// 内容未变更时保留其他口径的现有基准；已失效的旧基准只保留本次写入值。
-		if tokenmeta.OverridesActive(prompt) {
-			for k, v := range prompt.TokenOverrides {
-				overrides[k] = v
-			}
-		}
-		for _, item := range grouped[id] {
-			// 相同口径已有基准则覆盖，没有则新增。
-			overrides[item.path] = item.tokens
-		}
-		prompt.TokenOverrides = tokenmeta.NormalizeOverrides(overrides)
-		prompt.TokenOverridesHash = ""
-		if len(prompt.TokenOverrides) > 0 {
-			prompt.TokenOverridesHash = model.HashText(prompt.Content)
-		}
-		cp := prompt
-		updates = append(updates, &cp)
-	}
-	if err := s.store.UpdatePrompts(updates); err != nil {
 		apiError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	for _, p := range plan {
-		if tokenmeta.PathDepth(p.path) == tokenmeta.MaxDepth {
-			_ = tokenmeta.EnsureModelPath(s.store, p.path)
-		}
-	}
-	updated := make([]model.Prompt, 0, len(updates))
-	for _, up := range updates {
-		applyPromptOverrideState(up)
-		updated = append(updated, *up)
+	for i := range updated {
+		applyPromptOverrideState(&updated[i])
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": updated})
 }

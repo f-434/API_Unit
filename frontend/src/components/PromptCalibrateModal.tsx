@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Alert, AutoComplete, Button, Cascader, Col, Form, InputNumber, Modal, Progress, Row, Select,
+  Alert, AutoComplete, Button, Cascader, Checkbox, Col, Form, InputNumber, Modal, Progress, Row, Select,
   Space, Table, Tag, Tooltip, Typography, message,
 } from 'antd'
 import { api } from '../api'
@@ -24,6 +24,7 @@ type ReviewRow = {
   samples: number[]
   error?: string
   responseModel?: string
+  included: boolean
 }
 
 // 模型家族只选择口径树中的平台层级（家族 / 平台两级），且必须已在设置页手动创建；
@@ -40,13 +41,23 @@ function buildFamilyOptions(nodes: TokenFamilyNode[], depth = 1): FamilyOption[]
 
 function overridePath(familyPath: string[], modelName: string): string {
   const parts = familyPath.filter(Boolean)
-  if (!parts.length) return ''
-  // 平台级（两级路径）下拼接模型级路径，其余层级保持本身（与后端 JoinModel 一致）。
-  if (parts.length === 2) {
-    const key = sanitizeModelKey(modelName)
-    return key ? `${parts.join('/')}/${key}` : parts.join('/')
+  if (parts.length !== 2) return ''
+  const key = sanitizeModelKey(modelName)
+  return key ? `${parts.join('/')}/${key}` : ''
+}
+
+function dedupeModels(list: any[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of list || []) {
+    const m = String(raw).trim()
+    if (!m) continue
+    const key = sanitizeModelKey(m)
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    out.push(m)
   }
-  return parts.join('/')
+  return out
 }
 
 const AGGREGATION_OPTIONS: { value: PromptCalibrationAggregation; label: string }[] = [
@@ -115,24 +126,22 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
   }
   const modelOptions = useMemo(() => modelOptionsFor(familyPath), [modelsData, familyPath?.join('/')])
 
-  // 渠道切换时带出渠道的 Token 口径作为模型家族默认值。
+  const validPlatformPath = (path?: string[]) => {
+    if (!path || path.length !== 2) return false
+    const root = (meta?.tokenFamilies || []).find(n => n.key === path[0])
+    return !!root?.children?.some(c => c.key === path[1])
+  }
+
+  // 渠道切换时仅在渠道已绑定有效平台级口径时带出模型家族默认值。
   const handleValuesChange = (changed: any) => {
     if ('targetId' in changed) {
       const target = targets.find(t => t.id === changed.targetId)
       const path = target?.tokenFamily ? target.tokenFamily.split('/').filter(Boolean) : undefined
-      form.setFieldsValue({ familyPath: path, models: [] })
+      form.setFieldsValue({ familyPath: validPlatformPath(path) ? path : undefined, models: [] })
     } else if ('familyPath' in changed) {
       form.setFieldsValue({ models: [] })
     }
   }
-
-  // 模型列表加载后，若当前未选择模型则默认选中当前家族下的第一个模型。
-  useEffect(() => {
-    if (!open || step !== 'config' || !targetId) return
-    const current = form.getFieldValue('models')
-    if (Array.isArray(current) && current.length > 0) return
-    if (modelOptions.length > 0) form.setFieldsValue({ models: [modelOptions[0].value] })
-  }, [open, step, targetId, familyPath?.join('/'), modelOptions.length])
 
   useEffect(() => {
     if (!open) return
@@ -161,7 +170,7 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
       requests: Number(v.requests) > 0 ? Number(v.requests) : 3,
       aggregation: (v.aggregation || 'median') as PromptCalibrationAggregation,
       tokenFamily: (v.familyPath || []).join('/'),
-      models: Array.from(new Set((v.models || []).map((m: any) => String(m).trim()).filter(Boolean))) as string[],
+      models: dedupeModels(v.models || []),
     }),
     onSuccess: (res) => {
       setJobId(res.id)
@@ -176,7 +185,7 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
   })
 
   const confirm = useMutation({
-    mutationFn: () => api.confirmPromptCalibration(jobId!, reviewRows.map(row => ({
+    mutationFn: () => api.confirmPromptCalibration(jobId!, reviewRows.filter(row => row.included).map(row => ({
       promptId: row.promptId,
       family: row.familyPath.filter(Boolean).join('/'),
       model: row.model.trim(),
@@ -207,6 +216,7 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
       samples: r.samples || [],
       error: r.error,
       responseModel: r.responseModel,
+      included: r.success > 0 || r.tokens > 0,
     })))
     setStep('review')
   }, [job?.id, job?.status])
@@ -219,14 +229,18 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
       message.info('正在启动校准，请稍候')
       return
     }
+    if (confirm.isPending) {
+      message.info('正在写入校准结果，请稍候')
+      return
+    }
+    if (step === 'progress' && jobError) {
+      onClose()
+      return
+    }
     if (step === 'progress' && jobId && (!job || job.status === 'running')) {
       cancelJob.mutate(jobId, {
         onSuccess: onClose,
-        onError: (e: any) => {
-          message.error(e?.message || '取消校准失败')
-          // 进度查询已失败时任务可能已不存在，允许直接关闭弹窗。
-          if (jobError) onClose()
-        },
+        onError: (e: any) => message.error(e?.message || '取消校准失败'),
       })
       return
     }
@@ -235,10 +249,13 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
 
   const submitConfirm = () => {
     if (!jobId) return
-    for (const row of reviewRows) {
-      if (!row.familyPath.filter(Boolean).length) return message.error(`请为「${row.promptName}」选择模型家族`)
-      if (!row.model.trim()) return message.error(`请为「${row.promptName}」填写模型`)
-      if (!(Number(row.tokens) > 0)) return message.error(`请为「${row.promptName}」填写大于 0 的 Token 数`)
+    const rows = reviewRows.filter(row => row.included)
+    if (!rows.length) return message.error('请至少保留一条待写入结果')
+    for (const row of rows) {
+      const label = `${row.promptName} · ${row.model || '未填模型'}`
+      if (!validPlatformPath(row.familyPath)) return message.error(`请为「${label}」选择平台级模型家族`)
+      if (!sanitizeModelKey(row.model)) return message.error(`请为「${label}」填写有效的模型 ID`)
+      if (!(Number(row.tokens) > 0)) return message.error(`请为「${label}」填写大于 0 的 Token 数`)
     }
     confirm.mutate()
   }
@@ -270,12 +287,21 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
     )
   ) : (
     <Space>
-      <Button onClick={resetToConfig}>重新校准</Button>
+      <Button disabled={confirm.isPending} onClick={resetToConfig}>重新校准</Button>
       <Button type="primary" loading={confirm.isPending} onClick={submitConfirm}>确定完成校准</Button>
     </Space>
   )
 
   const reviewColumns: any[] = [
+    {
+      title: '纳入', width: 52,
+      render: (_: any, row: ReviewRow) => (
+        <Checkbox
+          checked={row.included}
+          onChange={e => patchRow(row.id, { included: e.target.checked })}
+        />
+      ),
+    },
     {
       title: '提示词', dataIndex: 'promptName', width: 150,
       render: (_: any, row: ReviewRow) => (
@@ -373,12 +399,6 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
           onFinish={v => start.mutate(v)}
           initialValues={{ requests: 3, aggregation: 'median', promptIds: [] }}
         >
-          <Alert
-            type="info"
-            showIcon
-            style={{ marginBottom: 14 }}
-            message="校准会通过所选渠道真实发送提示词请求，并按响应中的输入 Token 汇总结果；完成后需人工审核再写入提示词库。"
-          />
           <Row gutter={14}>
             <Col xs={24} md={12}>
               <Form.Item name="targetId" label="渠道" rules={[{ required: true, message: '请选择渠道' }]}>
@@ -394,8 +414,10 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
               <Form.Item
                 name="familyPath"
                 label="模型家族"
-                rules={[{ required: true, message: '请选择模型家族' }]}
-                extra={<span className="muted">需先在设置页创建平台级模型家族（如 Gemini / Google Vertex）</span>}
+                rules={[
+                  { required: true, message: '请选择模型家族' },
+                  { validator: async (_, v) => { if (v && !validPlatformPath(v)) throw new Error('请选择平台级模型家族') } },
+                ]}
               >
                 <Cascader
                   options={familyOptions}
@@ -408,12 +430,16 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
               <Form.Item
                 name="models"
                 label="模型"
-                rules={[{ required: true, type: 'array', min: 1, message: '请至少选择一个模型' }]}
-                extra={targetId ? (
-                  modelsLoading ? <span className="muted">正在获取渠道模型列表…</span>
-                    : modelsError ? <Typography.Text type="danger" style={{ fontSize: 12 }}>模型列表获取失败，可直接手动输入模型 ID</Typography.Text>
-                      : <span className="muted">支持多选，列表中的模型已按所选模型家族筛选；也可输入后回车添加</span>
-                ) : <span className="muted">请先选择渠道</span>}
+                rules={[
+                  { required: true, type: 'array', min: 1, message: '请至少选择一个模型' },
+                  { validator: async (_, v) => {
+                    const invalid = (v || []).find((m: string) => !sanitizeModelKey(m))
+                    if (invalid !== undefined) throw new Error(`模型 ID 无效：${invalid}`)
+                  } },
+                ]}
+                extra={targetId && modelsLoading ? <span className="muted">正在获取模型列表…</span>
+                  : targetId && modelsError ? <Typography.Text type="danger" style={{ fontSize: 12 }}>模型列表获取失败，可手动输入</Typography.Text>
+                    : undefined}
               >
                 <Select
                   mode="tags"
@@ -441,7 +467,7 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
             </Col>
             <Col xs={12} md={6}>
               <Form.Item name="requests" label="请求次数" rules={[{ required: true, message: '请输入请求次数' }]}>
-                <InputNumber min={1} max={50} precision={0} addonAfter="次 / 提示词" style={{ width: '100%' }} />
+                <InputNumber min={1} max={50} precision={0} addonAfter="次 / 模型 / 提示词" style={{ width: '100%' }} />
               </Form.Item>
             </Col>
             <Col xs={12} md={6}>
@@ -450,9 +476,6 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
               </Form.Item>
             </Col>
           </Row>
-          <div className="muted" style={{ fontSize: 12 }}>
-            取值依据：中位数 / 平均数对多次请求的输入 Token 取统计值；原值取首次成功请求的返回值。结果可在人工审核时修改。
-          </div>
         </Form>
       )}
 
@@ -472,7 +495,7 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
             {job && (
               <div className="muted" style={{ lineHeight: 1.8 }}>
                 <div>渠道：{job.targetName} · 模型家族：{job.tokenFamily} · 模型：{job.models?.join('、') || '-'}</div>
-                <div>请求次数：每个提示词 {job.requests} 次 · 取值依据：{AGGREGATION_OPTIONS.find(o => o.value === job.aggregation)?.label || job.aggregation}</div>
+                <div>请求次数：每模型每提示词 {job.requests} 次 · 取值依据：{AGGREGATION_OPTIONS.find(o => o.value === job.aggregation)?.label || job.aggregation}</div>
                 <div>成功 {job.success} · 失败 {job.errors}{job.currentPrompt ? ` · 当前：${job.currentPrompt}` : ''}</div>
               </div>
             )}
@@ -482,7 +505,7 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
                 type="error"
                 showIcon
                 message="获取校准进度失败"
-                description={String((jobErr as any)?.message || jobErr || '请检查网络或后端服务后重试；若任务已不存在，请关闭后重新校准。')}
+                description={String((jobErr as any)?.message || jobErr || '')}
               />
             )}
             {job?.status === 'canceled' && <Alert type="warning" showIcon message={job.error || '校准已取消'} />}
@@ -499,7 +522,6 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
             showIcon
             style={{ marginBottom: 12 }}
             message="请人工审核校准结果"
-            description="核对每条结果的模型家族、模型与 Token 数，确认无误后点击「确定完成校准」写入提示词库；已有基准会被覆盖，新模型会在所选模型家族（需已在设置页创建）下自动新增。"
           />
           {job && (
             <div className="muted" style={{ marginBottom: 10, lineHeight: 1.7 }}>
@@ -510,10 +532,10 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
           <Table
             rowKey="id"
             size="small"
-            pagination={false}
+            pagination={{ pageSize: 10, showSizeChanger: true, pageSizeOptions: ['10', '20', '50'], size: 'small' }}
             dataSource={reviewRows}
             columns={reviewColumns}
-            scroll={{ x: 860, y: 380 }}
+            scroll={{ x: 910 }}
           />
         </div>
       )}

@@ -1458,38 +1458,94 @@ func boolInt(b bool) int {
 	return 0
 }
 
-// UpdatePrompts 在单个事务中更新一组已存在的提示词，供多结果校准一次性写入。
-func (s *Store) UpdatePrompts(prompts []*model.Prompt) error {
-	if len(prompts) == 0 {
-		return nil
+// PromptOverridePatch 描述一次提示词 Token 基准的合并写入。
+type PromptOverridePatch struct {
+	PromptID            string
+	ExpectedContentHash string
+	Overrides           map[string]int
+}
+
+// PromptNotFoundError 表示校准确认时提示词已不存在。
+type PromptNotFoundError struct{ ID string }
+
+func (e *PromptNotFoundError) Error() string { return "提示词不存在或已被删除：" + e.ID }
+
+// PromptContentChangedError 表示校准期间提示词内容被修改。
+type PromptContentChangedError struct{ Name string }
+
+func (e *PromptContentChangedError) Error() string {
+	return "提示词「" + e.Name + "」内容在校准期间已变更，请重新校准"
+}
+
+// ApplyPromptTokenOverrides 在单个事务内读取最新提示词、校验内容摘要并合并基准，
+// 只更新 token_overrides 相关列，避免覆盖并发的提示词内容修改。
+func (s *Store) ApplyPromptTokenOverrides(patches []PromptOverridePatch) ([]model.Prompt, error) {
+	if len(patches) == 0 {
+		return nil, nil
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	now := model.NowMs()
-	for _, p := range prompts {
-		if p.Category == "" {
-			p.Category = "custom"
+	updated := make([]model.Prompt, 0, len(patches))
+	for _, patch := range patches {
+		var p model.Prompt
+		var builtin int
+		var overridesRaw, hash string
+		err := tx.QueryRow(`SELECT id,name,category,content,builtin,token_overrides_json,token_overrides_hash,created_at,updated_at FROM prompts WHERE id=?`, patch.PromptID).
+			Scan(&p.ID, &p.Name, &p.Category, &p.Content, &builtin, &overridesRaw, &hash, &p.CreatedAt, &p.UpdatedAt)
+		if err == sql.ErrNoRows {
+			return nil, &PromptNotFoundError{ID: patch.PromptID}
 		}
-		p.UpdatedAt = now
-		p.TokenOverrides = normalizePromptOverrides(p.TokenOverrides)
+		if err != nil {
+			return nil, err
+		}
+		p.Builtin = builtin != 0
+		parsePromptOverrides(&p, overridesRaw, hash)
+		if patch.ExpectedContentHash != "" && model.HashText(p.Content) != patch.ExpectedContentHash {
+			return nil, &PromptContentChangedError{Name: p.Name}
+		}
+		overrides := map[string]int{}
+		// 内容未变更时保留其他口径的现有基准；已失效的旧基准只保留本次写入值。
+		active := len(p.TokenOverrides) > 0 && p.TokenOverridesHash != "" &&
+			p.TokenOverridesHash == model.HashText(p.Content)
+		if active {
+			for k, v := range p.TokenOverrides {
+				overrides[k] = v
+			}
+		}
+		for path, tokens := range patch.Overrides {
+			overrides[path] = tokens
+		}
+		p.TokenOverrides = normalizePromptOverrides(overrides)
+		p.TokenOverridesHash = ""
+		if len(p.TokenOverrides) > 0 {
+			p.TokenOverridesHash = model.HashText(p.Content)
+		}
 		raw := "{}"
 		if len(p.TokenOverrides) > 0 {
 			b, err := json.Marshal(p.TokenOverrides)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			raw = string(b)
 		}
-		if len(p.TokenOverrides) == 0 {
-			p.TokenOverridesHash = ""
+		res, err := tx.Exec(`UPDATE prompts SET token_overrides_json=?, token_overrides_hash=?, updated_at=? WHERE id=?`,
+			raw, p.TokenOverridesHash, now, p.ID)
+		if err != nil {
+			return nil, err
 		}
-		if _, err := tx.Exec(`UPDATE prompts SET name=?, category=?, content=?, token_overrides_json=?, token_overrides_hash=?, updated_at=? WHERE id=?`,
-			p.Name, p.Category, p.Content, raw, p.TokenOverridesHash, p.UpdatedAt, p.ID); err != nil {
-			return err
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil, &PromptNotFoundError{ID: p.ID}
 		}
+		p.UpdatedAt = now
+		p.TokenOverridesStale = false
+		updated = append(updated, p)
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return updated, nil
 }

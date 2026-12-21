@@ -74,6 +74,13 @@ func Load(st *store.Store) Taxonomy {
 
 // Save 校验并保存口径树，首尾空白会被清理。
 func Save(st *store.Store, t Taxonomy) error {
+	taxonomyMu.Lock()
+	defer taxonomyMu.Unlock()
+	return saveLocked(st, t)
+}
+
+// saveLocked 在持有 taxonomyMu 时校验并保存口径树，避免与其他写入口互相覆盖。
+func saveLocked(st *store.Store, t Taxonomy) error {
 	t = normalizeTaxonomy(t)
 	if err := t.Validate(); err != nil {
 		return err
@@ -219,7 +226,11 @@ func ModelKey(modelName string) string {
 			lastDash = true
 		}
 	}
-	return strings.Trim(b.String(), "-")
+	out := strings.Trim(b.String(), "-")
+	for len(out) > 0 && !((out[0] >= 'a' && out[0] <= 'z') || (out[0] >= '0' && out[0] <= '9')) {
+		out = out[1:]
+	}
+	return strings.Trim(out, "-")
 }
 
 // JoinModel 在平台级口径后拼接模型级，形成审计实际使用的末级路径。
@@ -496,30 +507,41 @@ func (t Taxonomy) AcceptsPath(path string) bool {
 // taxonomyMu 保护“读取-修改-写回”的口径树更新。
 var taxonomyMu sync.Mutex
 
-// EnsureModelPath 把模型级路径挂到口径树上，便于设置页直接维护。
-// 只在父级平台存在时追加；失败不影响调用方的主流程。
-func EnsureModelPath(st *store.Store, path string) error {
-	if st == nil {
+// EnsureModelPaths 把多个模型级路径一次性挂到口径树上，便于设置页直接维护。
+// 只在父级平台存在时追加；路径非法或父级不存在时跳过。
+func EnsureModelPaths(st *store.Store, paths []string) error {
+	if st == nil || len(paths) == 0 {
 		return nil
 	}
-	path = strings.Trim(strings.TrimSpace(path), "/")
-	parts := strings.Split(path, "/")
-	if len(parts) != MaxDepth || !nodeKeyRe.MatchString(parts[len(parts)-1]) {
-		return nil
-	}
-
 	taxonomyMu.Lock()
 	defer taxonomyMu.Unlock()
-
 	tax := Load(st)
-	if tax.HasPath(path) {
+	changed := false
+	for _, raw := range paths {
+		path := strings.Trim(strings.TrimSpace(raw), "/")
+		parts := strings.Split(path, "/")
+		if len(parts) != MaxDepth || !nodeKeyRe.MatchString(parts[len(parts)-1]) {
+			continue
+		}
+		if tax.HasPath(path) {
+			continue
+		}
+		parent := strings.Join(parts[:len(parts)-1], "/")
+		if !tax.HasPath(parent) {
+			continue
+		}
+		tax = attachModelNode(tax, parts[0], parts[1], parts[2])
+		changed = true
+	}
+	if !changed {
 		return nil
 	}
-	parent := strings.Join(parts[:len(parts)-1], "/")
-	if !tax.HasPath(parent) {
-		return nil
-	}
-	return Save(st, attachModelNode(tax, parts[0], parts[1], parts[2]))
+	return saveLocked(st, tax)
+}
+
+// EnsureModelPath 把单个模型级路径挂到口径树上。
+func EnsureModelPath(st *store.Store, path string) error {
+	return EnsureModelPaths(st, []string{path})
 }
 
 // attachModelNode 返回追加模型节点后的新树，不修改入参。

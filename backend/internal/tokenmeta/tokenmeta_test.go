@@ -84,6 +84,7 @@ func TestModelKey(t *testing.T) {
 		"anthropic/claude-3.5":    "anthropic-claude-3.5",
 		"gpt-4o:free":             "gpt-4o:free",
 		"  Meta Llama 3.1  ":      "meta-llama-3.1",
+		"@org/model":              "org-model",
 		"":                        "",
 	}
 	for in, want := range cases {
