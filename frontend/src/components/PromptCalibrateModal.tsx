@@ -51,6 +51,40 @@ const AGGREGATION_OPTIONS: { value: PromptCalibrationAggregation; label: string 
   { value: 'raw', label: '原值' },
 ]
 
+// 模型选择器：AutoComplete 的默认过滤会拿当前 value 当搜索词，
+// 自动填入模型后下拉只剩匹配当前值的一项，因此改为自行维护搜索词。
+function ModelPicker({ value, onChange, options, placeholder, disabled, size }: {
+  value?: string
+  onChange?: (v: string) => void
+  options: { value: string; label: string }[]
+  placeholder?: string
+  disabled?: boolean
+  size?: 'small' | 'middle'
+}) {
+  const [search, setSearch] = useState('')
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    if (!q) return options
+    return options.filter(o => o.value.toLowerCase().includes(q) || o.label.toLowerCase().includes(q))
+  }, [options, search])
+  return (
+    <AutoComplete
+      size={size}
+      value={value}
+      options={filtered}
+      disabled={disabled}
+      allowClear
+      filterOption={false}
+      onSearch={(v: string) => setSearch(v)}
+      onChange={(v: string) => { onChange?.(v || ''); setSearch('') }}
+      onSelect={() => setSearch('')}
+      onBlur={() => setSearch('')}
+      placeholder={placeholder}
+      style={{ width: '100%' }}
+    />
+  )
+}
+
 export default function PromptCalibrateModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const qc = useQueryClient()
   const [form] = Form.useForm()
@@ -270,13 +304,11 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
       title: '模型', width: 210,
       render: (_: any, row: ReviewRow) => (
         <div>
-          <AutoComplete
+          <ModelPicker
             size="small"
             value={row.model}
             options={modelOptionsFor(row.familyPath)}
-            style={{ width: '100%' }}
-            onChange={(v: string) => patchRow(row.promptId, { model: v || '' })}
-            filterOption={(input, option) => String(option?.value || '').toLowerCase().includes(input.toLowerCase())}
+            onChange={(v: string) => patchRow(row.promptId, { model: v })}
             placeholder="模型 ID"
           />
           {row.responseModel && row.responseModel !== row.model && (
@@ -380,11 +412,10 @@ export default function PromptCalibrateModal({ open, onClose }: { open: boolean;
                       : <span className="muted">列表中的模型已按所选模型家族筛选</span>
                 ) : <span className="muted">请先选择渠道</span>}
               >
-                <AutoComplete
+                <ModelPicker
                   disabled={!targetId}
                   options={modelOptions}
                   placeholder={targetId ? '选择或输入模型 ID' : '请先选择渠道'}
-                  filterOption={(input, option) => String(option?.value || '').toLowerCase().includes(input.toLowerCase())}
                 />
               </Form.Item>
             </Col>
