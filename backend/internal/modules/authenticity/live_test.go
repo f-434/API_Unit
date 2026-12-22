@@ -24,7 +24,7 @@ func TestLivePublisherExposesStageAndChecks(t *testing.T) {
 		Name: "reasoning_effort=xxx", Status: StatusPass, Weight: WeightHard,
 		Evidence: "HTTP 400",
 	})
-	pub.setStage(j, "能力挑战：第 1 轮工具调用")
+	pub.setStage(j, "模型身份检查")
 	live := sess.LiveSnapshot()
 	raw, ok := live.Extra["authenticityLive"]
 	if !ok {
@@ -34,7 +34,7 @@ func TestLivePublisherExposesStageAndChecks(t *testing.T) {
 	if !ok || len(list) != 1 {
 		t.Fatalf("unexpected live payload: %#v", raw)
 	}
-	if list[0].Stage != "能力挑战：第 1 轮工具调用" {
+	if list[0].Stage != "模型身份检查" {
 		t.Fatalf("stage=%q", list[0].Stage)
 	}
 	if len(list[0].Checks) != 1 || list[0].Checks[0].Status != StatusPass {

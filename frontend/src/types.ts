@@ -705,12 +705,8 @@ export interface AuthenticityDimension {
 }
 
 export interface AuthenticityChallenge {
-  toolName: string
   nonce: string
   secret: string
-  a: number
-  b: number
-  sum: number
 }
 
 export interface AuthenticityRepVerdict {

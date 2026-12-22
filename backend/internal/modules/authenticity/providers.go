@@ -1,7 +1,6 @@
 package authenticity
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 )
@@ -506,52 +505,7 @@ func contentText(v any) string {
 
 // ---------- request builders ----------
 
-func toolDefinition(cfg ChallengeConfig) map[string]any {
-	return map[string]any{
-		"name":        cfg.ToolName,
-		"description": "读取本次真实性校验的证明记录。必须传入挑战码 challenge，返回 secret、a、b。",
-		"parameters": map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"challenge": map[string]any{
-					"type":        "string",
-					"description": "本次校验的挑战码（原样传入）",
-				},
-			},
-			"required":             []string{"challenge"},
-			"additionalProperties": false,
-		},
-	}
-}
-
-func round1Prompt(cfg ChallengeConfig, nonce string) string {
-	if strings.TrimSpace(cfg.Round1Prompt) != "" {
-		return strings.ReplaceAll(cfg.Round1Prompt, "{{nonce}}", nonce)
-	}
-	return fmt.Sprintf(
-		"你正在参加一次接口能力校验。必须调用工具 %q，参数 challenge 必须严格等于 %q。"+
-			"不要直接回答，不要省略工具调用；调用后等待工具返回结果。",
-		cfg.ToolName, nonce)
-}
-
-func round2Prompt(cfg ChallengeConfig, nonce string) string {
-	if strings.TrimSpace(cfg.Round2Prompt) != "" {
-		return strings.ReplaceAll(cfg.Round2Prompt, "{{nonce}}", nonce)
-	}
-	return fmt.Sprintf(
-		"工具已经返回结果。请只输出一个 JSON 对象，不要 Markdown，不要额外说明："+
-			`{"challenge":%q,"secret":"<工具返回的 secret>","sum":<a+b 的结果>}`,
-		nonce)
-}
-
-func systemPrompt(cfg ChallengeConfig) string {
-	if strings.TrimSpace(cfg.SystemPrompt) != "" {
-		return cfg.SystemPrompt
-	}
-	return "严格遵守校验指令；不得编造工具结果，不得省略工具调用。最终输出必须是合法 JSON。"
-}
-
-func openAIChatBody(modelName string, messages []any, cfg ChallengeConfig, tools bool, force bool, thinking bool) map[string]any {
+func openAIChatBody(modelName string, messages []any, cfg RequestConfig) map[string]any {
 	// OpenAI 推理模型（o1/o3/o4、GPT-5 系列）使用 developer 角色而非 system。
 	if isOpenAIReasoningName(modelName) {
 		for _, item := range messages {
@@ -563,42 +517,22 @@ func openAIChatBody(modelName string, messages []any, cfg ChallengeConfig, tools
 		}
 	}
 	body := map[string]any{
-		"model":       modelName,
-		"messages":    messages,
-		"max_tokens":  cfg.MaxTokens,
-		"temperature": *cfg.Temperature,
+		"model":      modelName,
+		"messages":   messages,
+		"max_tokens": cfg.MaxTokens,
+	}
+	if cfg.Temperature != nil {
+		body["temperature"] = *cfg.Temperature
 	}
 	if isOpenAIReasoningName(modelName) {
 		delete(body, "max_tokens")
 		delete(body, "temperature")
 		body["max_completion_tokens"] = cfg.MaxTokens
-		if thinking {
-			body["reasoning_effort"] = "medium"
-		}
-	}
-	if tools {
-		td := toolDefinition(cfg)
-		body["tools"] = []any{map[string]any{
-			"type": "function",
-			"function": map[string]any{
-				"name":        td["name"],
-				"description": td["description"],
-				"parameters":  td["parameters"],
-			},
-		}}
-		if force {
-			body["tool_choice"] = map[string]any{
-				"type":     "function",
-				"function": map[string]any{"name": cfg.ToolName},
-			}
-		} else {
-			body["tool_choice"] = "auto"
-		}
 	}
 	return body
 }
 
-func claudeBody(modelName string, messages []any, system string, cfg ChallengeConfig, tools bool, force bool, thinking bool) map[string]any {
+func claudeBody(modelName string, messages []any, system string, cfg RequestConfig) map[string]any {
 	body := map[string]any{
 		"model":      modelName,
 		"max_tokens": cfg.MaxTokens,
@@ -612,47 +546,10 @@ func claudeBody(modelName string, messages []any, system string, cfg ChallengeCo
 	if system != "" {
 		body["system"] = system
 	}
-	if tools {
-		td := toolDefinition(cfg)
-		body["tools"] = []any{map[string]any{
-			"name":         td["name"],
-			"description":  td["description"],
-			"input_schema": td["parameters"],
-		}}
-		if force {
-			body["tool_choice"] = map[string]any{"type": "tool", "name": cfg.ToolName}
-		} else {
-			body["tool_choice"] = map[string]any{"type": "auto"}
-		}
-	}
-	if thinking {
-		applied := false
-		if claudeAdaptive(modelName) {
-			body["thinking"] = map[string]any{"type": "adaptive"}
-			if cfg.MaxTokens < 2048 {
-				body["max_tokens"] = 2048
-			}
-			applied = true
-		} else if claudeIntelSupportsThinking(modelName) {
-			// 官方要求 budget_tokens >= 1024 且 max_tokens > budget_tokens；
-			// 默认能力挑战 max_tokens=512，这里自动抬高输出上限避免必被 400 拒绝。
-			const budget = 1024
-			if cfg.MaxTokens < budget+1024 {
-				body["max_tokens"] = budget + 1024
-			}
-			body["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
-			applied = true
-		}
-		if applied {
-			// 开启 thinking（含 adaptive）时官方只允许 temperature=1 或不传；
-			// 统一省略，避免携带默认 temperature=0 触发 400。
-			delete(body, "temperature")
-		}
-	}
 	return body
 }
 
-func geminiBody(modelName string, contents []any, cfg ChallengeConfig, tools bool, force bool, thinking bool) map[string]any {
+func geminiBody(modelName string, contents []any, cfg RequestConfig) map[string]any {
 	gen := map[string]any{
 		"maxOutputTokens": cfg.MaxTokens,
 	}
@@ -660,33 +557,10 @@ func geminiBody(modelName string, contents []any, cfg ChallengeConfig, tools boo
 	if cfg.Temperature != nil && geminiSupportsTemperature(modelName) {
 		gen["temperature"] = *cfg.Temperature
 	}
-	if thinking {
-		if geminiMajor(modelName) >= 3 || geminiMajor(modelName) == 0 {
-			gen["thinkingConfig"] = map[string]any{"thinkingLevel": "HIGH"}
-		} else if strings.HasPrefix(strings.TrimPrefix(normalizeModel(modelName), "gemini-"), "2.5") {
-			gen["thinkingConfig"] = map[string]any{"thinkingBudget": 1024}
-		}
-	}
-	body := map[string]any{
+	return map[string]any{
 		"contents":         contents,
 		"generationConfig": gen,
 	}
-	if tools {
-		td := toolDefinition(cfg)
-		body["tools"] = []any{map[string]any{
-			"functionDeclarations": []any{map[string]any{
-				"name":        td["name"],
-				"description": td["description"],
-				"parameters":  td["parameters"],
-			}},
-		}}
-		cfgMap := map[string]any{"mode": "AUTO"}
-		if force {
-			cfgMap = map[string]any{"mode": "ANY", "allowedFunctionNames": []string{cfg.ToolName}}
-		}
-		body["toolConfig"] = map[string]any{"functionCallingConfig": cfgMap}
-	}
-	return body
 }
 
 // claudeSupportsTemperature 判断模型是否仍接受 temperature。

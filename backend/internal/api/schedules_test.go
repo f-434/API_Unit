@@ -97,8 +97,8 @@ func TestSchedulesAPIAndEmailSettings(t *testing.T) {
 		"targets": []any{map[string]any{"targetId": target.ID, "models": []string{"gpt-4o-test"}}},
 		"modules": []string{"authenticity"},
 		"moduleConfigs": map[string]any{"authenticity": map[string]any{"checks": map[string]any{
-			"fingerprint": false, "source": false, "capability": false, "identity": false,
-			"consistency": false, "signature": false, "tokenizer": false,
+			"fingerprint": false, "source": false, "identity": false,
+			"consistency": false, "signature": false,
 			"intelligence": false, "advisor": false,
 		}}},
 	}, nil); code != http.StatusBadRequest {

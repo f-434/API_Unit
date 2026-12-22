@@ -15,12 +15,9 @@ func judge(r *modelRun) (string, string) {
 	if hasAnyReal == 0 {
 		return VerdictInconclusive, "low"
 	}
-	capFail := hasGroupFail(r.checks, GroupCapability)
-	capPass := hasCapabilityLoopPass(r.checks)
-	if r.errorMsg != "" && !capPass {
+	if r.errorMsg != "" {
 		return VerdictError, "low"
 	}
-	nonceFail := hasAnyFail(r.checks, "P3-7", "P3-8", "P3-9")
 	identityMismatch := hasAnyFail(r.checks, "P4-1")
 	sourceConflict := hasAnyFail(r.checks, "P2-2") &&
 		(r.source.Confidence == "high" || r.source.Confidence == "medium")
@@ -43,30 +40,6 @@ func judge(r *modelRun) (string, string) {
 		return VerdictSuspicious, "medium"
 	}
 
-	if capFail {
-		if nonceFail && (identityMismatch || sourceConflict) {
-			return VerdictCounterfeit, "high"
-		}
-		if nonceFail {
-			return VerdictSuspicious, "medium"
-		}
-		if identityMismatch || sourceConflict {
-			return VerdictSuspicious, "medium"
-		}
-		return VerdictSuspicious, "medium"
-	}
-
-	if capPass {
-		if identityMismatch || sourceConflict {
-			return VerdictSuspicious, "medium"
-		}
-		if hardPass || officialSource || signatureStrong || hostedStrongPass(r.checks) {
-			return VerdictAuthentic, "high"
-		}
-		return VerdictLikely, "medium"
-	}
-
-	// Capability was disabled or not applicable: fall back to source/identity.
 	if identityMismatch || sourceConflict {
 		return VerdictSuspicious, "low"
 	}
@@ -94,24 +67,6 @@ func hostedStrongPass(checks []CheckReport) bool {
 		}
 	}
 	return passes >= 2
-}
-
-func hasGroupFail(checks []CheckReport, group string) bool {
-	for _, c := range checks {
-		if c.Group == group && c.Status == StatusFail {
-			return true
-		}
-	}
-	return false
-}
-
-func hasCapabilityLoopPass(checks []CheckReport) bool {
-	for _, c := range checks {
-		if c.ID == "P3-11" && c.Status == StatusPass {
-			return true
-		}
-	}
-	return false
 }
 
 func hasAnyFail(checks []CheckReport, ids ...string) bool {

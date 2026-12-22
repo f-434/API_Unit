@@ -13,7 +13,6 @@ import (
 
 	"apiunit/internal/engine"
 	"apiunit/internal/model"
-	"apiunit/internal/protocol"
 	"apiunit/internal/store"
 )
 
@@ -42,13 +41,12 @@ type modelRun struct {
 	lastText         string
 	lastReason       string
 	lastUsage        usageInfo
-	lastMessages     []protocol.ChatMessage
 	lastSignatures   []string
 	lastThinking     []string
 	lastThoughtSigs  []string
 	lastThoughtParts int
-	// Claude 的 thinking 证据需要跨请求累计：能力挑战第 2 轮、篡改回放等
-	// 后续响应不会携带 thinking/signature，不能覆盖前面已经观察到的证据。
+	// Claude 的 thinking 证据需要跨请求累计：后续非 thinking 响应或篡改回放
+	// 不会携带 thinking/signature，不能覆盖前面已经观察到的证据。
 	claudeThinkingBlocks     int
 	claudeThinkingSignatures int
 	claudeThinkingTokens     int
@@ -56,9 +54,8 @@ type modelRun struct {
 	lastGrounding            []any
 	lastWebQueries           []string
 	lastCaseID               string
-	challengePrompt          string
-	lastSuccess              bool
 	errorMsg                 string
+	baseResponseAttempted    bool
 
 	// sourceSamples 保存本次运行中所有成功（2xx）响应的样本。来源识别只使用
 	// 成功响应，避免最后一次请求失败时用错误体误判来源；同时保留产生证据的
@@ -105,20 +102,16 @@ func runModel(ctx context.Context, sess *engine.Session, st *store.Store, cfg *C
 		endpoint:     endpoint,
 		headers:      authHeaders(j.target, j.spec, proto, endpoint),
 	}
-	r.challenge = newChallenge(cfg.Challenge.NonceLength)
-	r.challenge.ToolName = cfg.Challenge.ToolName
+	r.challenge = newChallenge(24)
 	rep.Challenge = r.challenge
 
 	if cfg.Checks.Fingerprint {
 		r.stage("接口指纹校验")
 		r.runFingerprint()
 	}
-	if cfg.Checks.Capability {
-		r.stage("真实能力挑战")
-		r.runChallenge()
-	} else if needsBaseResponse(cfg) {
-		// 只有依赖一次成功响应的检查才需要连通性探测；仅开启智力测试、
-		// 指纹或工具调用时不再隐式多发一次 ping。
+	if needsBaseResponse(cfg) {
+		// 只有依赖一次成功响应的检查才需要连通性探测；仅开启指纹、
+		// 签名、智力测试或工具调用时不再隐式多发一次 ping。
 		r.stage("连通性探测")
 		r.runPing()
 	}
@@ -136,10 +129,6 @@ func runModel(ctx context.Context, sess *engine.Session, st *store.Store, cfg *C
 		r.stage("数据一致性检查")
 		r.ensureResponse()
 		r.runConsistency()
-	}
-	if cfg.Checks.Tokenizer {
-		r.stage("本地分词器对比")
-		r.runTokenizer()
 	}
 	if cfg.Checks.Signature {
 		r.stage("思维签名真实性")
@@ -207,21 +196,20 @@ func runModel(ctx context.Context, sess *engine.Session, st *store.Store, cfg *C
 	return rep
 }
 
-// needsBaseResponse 表示关闭能力挑战后，是否仍有检查依赖一次成功的
-// 基础响应（来源识别、身份特征、usage 一致性、本地分词器对比）。
+// needsBaseResponse 表示是否有检查依赖一次成功的基础响应
+// （来源识别、身份特征或 usage 一致性）。
 func needsBaseResponse(cfg *Config) bool {
-	return cfg.Checks.Source || cfg.Checks.Identity || cfg.Checks.Consistency || cfg.Checks.Tokenizer
+	return cfg.Checks.Source || cfg.Checks.Identity || cfg.Checks.Consistency
 }
 
 func newChallenge(nonceLen int) ChallengeReport {
 	if nonceLen < 8 {
 		nonceLen = 8
 	}
-	nonce := randomHex(nonceLen)
-	secret := randomHex(nonceLen)
-	a := randomInt(10, 99)
-	b := randomInt(10, 99)
-	return ChallengeReport{ToolName: "", Nonce: nonce, Secret: secret, A: a, B: b, Sum: a + b}
+	return ChallengeReport{
+		Nonce:  randomHex(nonceLen),
+		Secret: randomHex(nonceLen),
+	}
 }
 
 func randomHex(n int) string {
@@ -232,19 +220,6 @@ func randomHex(n int) string {
 		s = s[:n]
 	}
 	return s
-}
-
-func randomInt(min, max int) int {
-	if max <= min {
-		return min
-	}
-	buf := make([]byte, 4)
-	_, _ = rand.Read(buf)
-	v := int(buf[0])<<24 | int(buf[1])<<16 | int(buf[2])<<8 | int(buf[3])
-	if v < 0 {
-		v = -v
-	}
-	return min + v%(max-min+1)
 }
 
 func (r *modelRun) add(checks ...CheckReport) {
@@ -303,7 +278,7 @@ func countChecks(checks []CheckReport) (pass, fail, na, total int) {
 }
 
 func dimensions(checks []CheckReport) []DimensionReport {
-	order := []string{GroupFingerprint, GroupSource, GroupCapability, GroupIdentity, GroupConsistency, GroupSignature, GroupIntelligence, GroupAdvisor, GroupHosted, GroupCustom}
+	order := []string{GroupFingerprint, GroupSource, GroupIdentity, GroupConsistency, GroupSignature, GroupIntelligence, GroupAdvisor, GroupHosted, GroupCustom}
 	index := map[string]*DimensionReport{}
 	out := make([]DimensionReport, 0, len(order))
 	for _, g := range order {
@@ -359,9 +334,6 @@ func (r *modelRun) observe(res httpResult) {
 	}
 	r.lastStatus = res.Status
 	r.lastLatency = res.LatencyMs
-	if res.statusOK() {
-		r.lastSuccess = true
-	}
 }
 
 // recordSourceProbe 保存来源探针的请求/响应，但不像 record 那样回写
@@ -622,7 +594,7 @@ func previewText(s string) string {
 }
 
 func (r *modelRun) ensureResponse() {
-	if r.lastBody != nil {
+	if r.lastBody != nil || r.baseResponseAttempted {
 		return
 	}
 	r.runPing()
@@ -630,15 +602,14 @@ func (r *modelRun) ensureResponse() {
 
 func (r *modelRun) runPing() {
 	r.stage("连通性探测")
+	r.baseResponseAttempted = true
 	caseID := "ping"
-	r.lastMessages = []protocol.ChatMessage{{Role: "user", Content: "ping"}}
 	var res httpResult
 	switch r.protocolName {
 	case model.ProtocolClaude:
 		req := claudeBody(r.job.model, []any{
 			map[string]any{"role": "user", "content": "ping"},
-		}, "", ChallengeConfig{MaxTokens: 8, Temperature: floatPtr(0)}, false, false, false)
-		r.challenge.ToolName = r.cfg.Challenge.ToolName
+		}, "", RequestConfig{MaxTokens: 8, Temperature: floatPtr(0)})
 		res = r.postWithRetry(r.ctx, r.endpoint, r.headers, req, r.timeout())
 		r.observe(res)
 		parsed := parseClaude(res.Body)
@@ -646,7 +617,7 @@ func (r *modelRun) runPing() {
 	case model.ProtocolGemini:
 		req := geminiBody(r.job.model, []any{
 			map[string]any{"role": "user", "parts": []any{map[string]any{"text": "ping"}}},
-		}, ChallengeConfig{MaxTokens: 8, Temperature: floatPtr(0)}, false, false, false)
+		}, RequestConfig{MaxTokens: 8, Temperature: floatPtr(0)})
 		res = r.postWithRetry(r.ctx, r.endpoint, r.headers, req, r.timeout())
 		r.observe(res)
 		parsed := parseGemini(res.Body)
@@ -654,7 +625,7 @@ func (r *modelRun) runPing() {
 	default:
 		req := openAIChatBody(r.job.model, []any{
 			map[string]any{"role": "user", "content": "ping"},
-		}, ChallengeConfig{MaxTokens: 8, Temperature: floatPtr(0)}, false, false, false)
+		}, RequestConfig{MaxTokens: 8, Temperature: floatPtr(0)})
 		res = r.postWithRetry(r.ctx, r.endpoint, r.headers, req, r.timeout())
 		r.observe(res)
 		parsed := parseOpenAIChat(res.Body)

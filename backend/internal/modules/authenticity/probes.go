@@ -3,13 +3,11 @@ package authenticity
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/http"
 	"strings"
 	"time"
 
 	"apiunit/internal/model"
-	"apiunit/internal/tokens"
 )
 
 const probeClaudeModel = "claude-model-proof-probe-2026-10-28"
@@ -623,7 +621,7 @@ func gatewayCheck(h http.Header, gateway, caseID string) CheckReport {
 	}
 }
 
-// ---------- identity / consistency / tokenizer ----------
+// ---------- identity / consistency ----------
 
 func (r *modelRun) runIdentity() {
 	if r.lastModel != "" {
@@ -777,42 +775,6 @@ func (r *modelRun) runConsistency() {
 	r.add(CheckReport{
 		ID: "P5-2", Group: GroupConsistency, Name: "缓存 / 推理 Token 边界合法",
 		Status: status, Weight: WeightMetadata, Evidence: evidence, CaseID: r.lastCaseID,
-	})
-}
-
-func (r *modelRun) runTokenizer() {
-	if !r.lastUsage.Reported || r.lastUsage.Prompt <= 0 {
-		r.add(CheckReport{
-			ID: "P5-3", Group: GroupConsistency, Name: "本地分词器与 usage 偏差",
-			Status: StatusNA, Weight: WeightMetadata, Evidence: "上游未上报输入 Token", CaseID: r.lastCaseID,
-		})
-		return
-	}
-	if len(r.lastMessages) == 0 {
-		r.add(CheckReport{
-			ID: "P5-3", Group: GroupConsistency, Name: "本地分词器与 usage 偏差",
-			Status: StatusNA, Weight: WeightMetadata, Evidence: "没有可用于本地计数的消息", CaseID: r.lastCaseID,
-		})
-		return
-	}
-	counted := r.sess.Counter().CountChat(r.job.model, r.lastMessages, tokens.StrategyAuto)
-	if counted.Tokens <= 0 {
-		r.add(CheckReport{
-			ID: "P5-3", Group: GroupConsistency, Name: "本地分词器与 usage 偏差",
-			Status: StatusNA, Weight: WeightMetadata, Evidence: "本地分词器没有返回有效计数", CaseID: r.lastCaseID,
-		})
-		return
-	}
-	dev := math.Abs(float64(counted.Tokens-r.lastUsage.Prompt)) / float64(r.lastUsage.Prompt) * 100
-	status := StatusPass
-	if dev > r.cfg.Thresholds.TokenizerPct {
-		status = StatusWarn
-	}
-	r.add(CheckReport{
-		ID: "P5-3", Group: GroupConsistency, Name: "本地分词器与 usage 偏差",
-		Status: status, Weight: WeightMetadata, CaseID: r.lastCaseID,
-		Evidence: fmt.Sprintf("local=%d upstream=%d deviation=%.1f%% source=%s（工具 schema 等未计入本地，偏差仅供参考）",
-			counted.Tokens, r.lastUsage.Prompt, dev, counted.Source),
 	})
 }
 

@@ -8,7 +8,7 @@
 | **Token 审计** | 同一提示词发往多个上游/模型，对比输入 Token、重复波动与本地分词器偏差，定位额外 Token 注入 |
 | **请求差异审计** | 保存完整请求快照与 SHA-256；对 `systemInstruction`、`contents`、`tools`、`generationConfig`、`cachedContent`、`safetySettings` 等做 JSONPath 结构化 Diff；扫描隐藏指令 |
 | **提示词注入** | 内置攻击用例 + 规则判定 + LLM-as-judge，输出 ASR、分类风险与逐用例明细 |
-| **模型真实性** | 官方接口指纹 + 响应来源 + 本地随机 nonce 工具回环 + 可选自建 MCP/证明页；多模型并发，输出通过/可疑/仿冒/证据不足 |
+| **模型真实性** | 官方接口指纹 + 响应来源 + 模型身份/数据一致性 + 思维签名真实性 + 可选工具/智力测试；多模型并发，输出通过/可疑/仿冒/证据不足 |
 | **生图检测** | 真实验证文生图/改图/聊天生图的尺寸、格式与透明背景；按原始字节保存图片，检查 C2PA 元数据与 SynthID 水印，并提供 Adobe / OpenAI / Azure 在线校验入口 |
 | **signature 签名核验** | Claude 专案：采样 thinking 签名，用通用 protobuf 解包器提取 model / block type / UUID / 时间戳，按 `oneapi-request-id` 逐条列出解析结果与一致性检查 |
 
@@ -293,19 +293,13 @@ Base URL 支持带或不带 `/v1`、`/v1beta`、`/v1/chat/completions` 等后缀
 
 1. **接口指纹**：OpenAI Chat 的 `reasoning_effort=xxx`、Anthropic 的未知模型/未知 beta、Gemini 的非法 tools，期望返回官方校验错误结构。文案按官方 API 标定；不匹配只表示“未确认官方”，不单独判假。
 2. **响应来源**：按上游平台特征判定，中转网关单独展示。Claude 优先看响应头（Anthropic/Bedrock/Vertex/Foundry）；OpenAI 先看官方/Azure 响应头，再看 Chat Completions 的 `prompt_filter_results` / `content_filter_results`；Gemini 看 `trafficType`、`createTime`、`vertexaisearch`。按 model-proof 口径，Gemini 无 Vertex 特征时低置信度推断为 AI Studio，OpenAI 无 Azure 特征时低置信度推断为 OpenAI 官方；Claude 无官方响应头时仍判自定义端点/中转。`X-Oneapi` 等网关特征不会覆盖来源结论。
-3. **本地随机挑战**（API 层保留；Web 新建页不再暴露，默认关闭）：
-   - 每次运行生成随机 `challenge`、`secret`、`a`、`b`；
-   - 第 1 轮要求模型调用工具并传入 `challenge`；
-   - 本地执行工具，把 `secret/a/b` 作为工具结果回传；
-   - 第 2 轮要求模型只输出 JSON，回显 `challenge` 与 `secret`，并给出 `a+b`。
-   - 只有真正完成两轮工具调用并读取了随机工具结果才能答对，固定答案/缓存回放会失败。
-4. **工具调用检测**：在「设置 → 模型真实性 / 工具调用」统一配置自己的 MCP Server、headers、证明页和默认启用的协议；新建测试时直接跟随该配置，无需每次重填。未配置或上游不支持时记 `N/A`，不参与失败判定。
-5. **思维签名真实性**（Gemini / Claude / GPT）：
+3. **工具调用检测**：在「设置 → 模型真实性 / 工具调用」统一配置自己的 MCP Server、headers、证明页和默认启用的协议；新建测试时直接跟随该配置，无需每次重填。未配置或上游不支持时记 `N/A`，不参与失败判定。
+4. **思维签名真实性**（Gemini / Claude / GPT）：
    - Gemini：先让模型调用 `check_flight(AA100)` 并拿到带 `thoughtSignature` 的 functionCall；再把真实签名回放一次，要求 200 且使用工具结果；最后用伪造签名 `xxxxxxxxxxxx` 回放，真实 Gemini 应返回 400。伪造签名仍返回 200 视为「签名未被上游校验」，结论至少为可疑。
    - Claude：开启 thinking 并调用 `check_flight(AA100)`，提取 thinking block 的 signature；真实 signature 连同 tool_result 回放要求 200 且使用工具结果；篡改 signature 回放，真实 Claude 应返回 400。
    - GPT（OpenAI 协议）：通过 Responses API（`store=false`、`include=["reasoning.encrypted_content"]`）拿到 reasoning item 的 `encrypted_content` 与 function_call；真实 encrypted_content 回放并附 `function_call_output` 要求 200 且使用工具结果；篡改 encrypted_content 回放，真实上游应返回 400。
    - 模型不支持或未返回对应签名时记 N/A。
-6. **智力测试（SVG 动画，可选）**：让模型按固定系统提示词生成「XXXX 骑自行车」的 SVG 2D 动画 HTML。支持一次选择多个场景，每个场景独立请求并保存结果；报告只保留一条「生成结果可解析」检查，点「并排预览」可在同一弹窗中对照所有场景的动画、请求时间与提示词，动画质量和主题贴合度由使用者自行判断。测试会从回复中自动剥离 Markdown 围栏与前后解释，提取完整 HTML/SVG 并直接沙箱预览；`finish_reason` 为截断时自动加倍输出上限重试一次。默认关闭。
+5. **智力测试（SVG 动画，可选）**：让模型按固定系统提示词生成「XXXX 骑自行车」的 SVG 2D 动画 HTML。支持一次选择多个场景，每个场景独立请求并保存结果；报告只保留一条「生成结果可解析」检查，点「并排预览」可在同一弹窗中对照所有场景的动画、请求时间与提示词，动画质量和主题贴合度由使用者自行判断。测试会从回复中自动剥离 Markdown 围栏与前后解释，提取完整 HTML/SVG 并直接沙箱预览；`finish_reason` 为截断时自动加倍输出上限重试一次。默认关闭。
    - 支持动态指定思考等级 `thinkingLevel`（`low` / `medium` / `high` / `max`，留空为模型默认），SVG 与数学逻辑测试共用；按协议映射为 Claude `thinking`/`output_config.effort`、OpenAI 推理模型 `reasoning_effort`、Gemini 3.x `thinkingLevel` / 2.5 `thinkingBudget`，上游不支持时自动回退为不指定并在证据中记录。
    - 请求参数按模型家族适配：Claude 5.x / Fable / Mythos / Opus 4.7+ 与 Gemini 3.x 不再发送 `temperature`；OpenAI 推理模型（o1/o3/o4、GPT-5 系列）使用 `max_completion_tokens`、省略 `temperature`，并把 `system` 消息改为 `developer` 角色。未识别的模型或中转若仍以 400/422 拒绝 `temperature`/`top_p`/`top_k`，会自动从请求体删除后重试一次。
    - 每个场景可单独下载完整 HTML 或独立 SVG；导出的 HTML 报告会嵌入全部场景预览并提供下载链接，JSON 报告包含 `intelligence` 场景数组（提示词、请求时间、HTML/SVG），CSV 增加 `intel_*` 列。
@@ -318,11 +312,10 @@ Base URL 支持带或不带 `/v1`、`/v1beta`、`/v1/chat/completions` 等后缀
 
 | 结论 | 含义 |
 | --- | --- |
-| `通过` | 工具调用/能力证据通过，且有硬证据（官方指纹/高置信官方来源） |
-| `较可信` | 工具调用/能力证据通过，但没有硬证据（例如 New API 网关），未发现造假矛盾 |
-| `可疑` | 工具调用/能力证据失败、模型字段矛盾或来源冲突；不等于已确认仿冒 |
-| `仿冒` | 随机 nonce 不一致且伴随模型/来源矛盾，或明确伪造答案 |
-| `证据不足` | 探针因不支持/限流/超时未完成，或全部为 N/A |
+| `通过` | 未发现矛盾且有硬证据（官方指纹/高置信官方来源/真实签名回放/强工具证据） |
+| `可疑` | 签名校验失败、内置工具失败、模型字段矛盾或来源冲突；不等于已确认仿冒 |
+| `仿冒` | 签名篡改被接受且伴随模型/来源矛盾 |
+| `证据不足` | 没有硬证据也没有发现矛盾，或探针因不支持/限流/超时未完成/全部为 N/A |
 | `执行错误` | 鉴权、网络或端点配置错误 |
 
 `N/A` 永远不计为失败；不再使用“通过率 ≥60%”作为结论。同家族同能力的模型降级无法仅靠黑盒完全识别，报告会明确这一边界。
@@ -523,7 +516,7 @@ npm run build
 - 分区指纹与隐藏指令规则
 - tiktoken / 启发式 / Gemini 规格选择
 - 注入规则判定与裁判 JSON 解析
-- 模型真实性：OpenAI / Claude / Gemini 两轮工具回环、随机 nonce 防回放、MCP/证明页配置加密、鉴权失败与“工具不支持”不误判
+- 模型真实性：OpenAI / Claude / Gemini 官方接口指纹、响应来源、身份与一致性、思维签名真实性、可选工具/智力测试、MCP/证明页配置加密、鉴权失败不误判
 - signature 签名核验：protobuf 解包、URL-safe base64、截断载荷、元数据一致性、thinking 参数回退、鉴权失败停止、重复签名识别、离线解析接口
 - 缓存命中：Region 提取、预热与实测分母、命中率 / 缓存占比汇总、`prompt_cache_key` 透传
 

@@ -55,11 +55,11 @@ func TestGeminiTemperatureSupport(t *testing.T) {
 func TestBodyBuildersDropUnsupportedSampling(t *testing.T) {
 	temp := 0.7
 
-	claude := claudeBody("claude-opus-5-5", []any{map[string]any{"role": "user", "content": "hi"}}, "", ChallengeConfig{MaxTokens: 100, Temperature: &temp}, false, false, false)
+	claude := claudeBody("claude-opus-5-5", []any{map[string]any{"role": "user", "content": "hi"}}, "", RequestConfig{MaxTokens: 100, Temperature: &temp})
 	if _, ok := claude["temperature"]; ok {
 		t.Fatal("claude-opus-5-5 must not send temperature")
 	}
-	legacy := claudeBody("claude-sonnet-4-6", []any{map[string]any{"role": "user", "content": "hi"}}, "", ChallengeConfig{MaxTokens: 100, Temperature: &temp}, false, false, false)
+	legacy := claudeBody("claude-sonnet-4-6", []any{map[string]any{"role": "user", "content": "hi"}}, "", RequestConfig{MaxTokens: 100, Temperature: &temp})
 	if _, ok := legacy["temperature"]; !ok {
 		t.Fatal("claude-sonnet-4-6 should keep temperature")
 	}
@@ -77,7 +77,7 @@ func TestBodyBuildersDropUnsupportedSampling(t *testing.T) {
 		map[string]any{"role": "system", "content": "sys"},
 		map[string]any{"role": "user", "content": "hi"},
 	}
-	openai := openAIChatBody("gpt-5.5", openaiMsgs, ChallengeConfig{MaxTokens: 100, Temperature: &temp}, false, false, false)
+	openai := openAIChatBody("gpt-5.5", openaiMsgs, RequestConfig{MaxTokens: 100, Temperature: &temp})
 	if _, ok := openai["temperature"]; ok {
 		t.Fatal("gpt-5.5 must not send temperature")
 	}
@@ -96,7 +96,7 @@ func TestBodyBuildersDropUnsupportedSampling(t *testing.T) {
 		map[string]any{"role": "system", "content": "sys"},
 		map[string]any{"role": "user", "content": "hi"},
 	}
-	legacyOpenAI := openAIChatBody("gpt-4o", legacyMsgs, ChallengeConfig{MaxTokens: 100, Temperature: &temp}, false, false, false)
+	legacyOpenAI := openAIChatBody("gpt-4o", legacyMsgs, RequestConfig{MaxTokens: 100, Temperature: &temp})
 	if role := legacyOpenAI["messages"].([]any)[0].(map[string]any)["role"]; role != "system" {
 		t.Fatalf("gpt-4o system role=%v, want system", role)
 	}

@@ -1,11 +1,7 @@
-// Package authenticity implements the model-authenticity test kind. It keeps
-// the original Model Proof idea (fingerprint + source + real capability) but
-// replaces the hard-coded t1y.net MCP dependency with:
-//
-//   - a local, per-run nonce challenge that exercises a real client-side tool
-//     call loop (works on ordinary OpenAI-compatible gateways), and
-//   - an optional, user-configured hosted proof profile (MCP server + proof
-//     page) for OpenAI Responses / Anthropic / Gemini hosted tools.
+// Package authenticity implements the model-authenticity test kind. It uses
+// interface fingerprints, response source detection, model identity/consistency
+// checks, thinking-signature verification and optional tool tests (built-in
+// tools, hosted MCP/proof page, advisor, intelligence).
 package authenticity
 
 import (
@@ -38,7 +34,6 @@ const (
 const (
 	GroupFingerprint  = "fingerprint"
 	GroupSource       = "source"
-	GroupCapability   = "capability"
 	GroupIdentity     = "identity"
 	GroupConsistency  = "consistency"
 	GroupSignature    = "signature"
@@ -61,7 +56,6 @@ type Config struct {
 	TimeoutMs    int                `json:"timeoutMs"`
 	Retry        engine.RetryPolicy `json:"retry"`
 	Checks       ChecksConfig       `json:"checks"`
-	Challenge    ChallengeConfig    `json:"challenge"`
 	Intelligence IntelligenceConfig `json:"intelligence"`
 	Advisor      AdvisorConfig      `json:"advisor"`
 	Hosted       HostedConfig       `json:"hosted"`
@@ -98,18 +92,16 @@ type TargetSpec struct {
 	AuthMode   string   `json:"authMode,omitempty"`   // api-key (default) | bearer
 	APIVersion string   `json:"apiVersion,omitempty"` // Azure only
 	// APIStyle 选择 OpenAI 协议的来源探针接口：chat（默认）/ responses / auto。
-	// 仅影响来源探针；指纹、能力挑战、身份与一致性仍走 Chat Completions。
+	// 仅影响来源探针；指纹、身份与一致性仍走 Chat Completions。
 	APIStyle string `json:"apiStyle,omitempty"`
 }
 
 type ChecksConfig struct {
 	Fingerprint bool `json:"fingerprint"`
 	Source      bool `json:"source"`
-	Capability  bool `json:"capability"`
 	Identity    bool `json:"identity"`
 	Consistency bool `json:"consistency"`
 	Signature   bool `json:"signature"`
-	Tokenizer   bool `json:"tokenizer"`
 	// Intelligence 是可选的“智力测试”：让模型生成一段 SVG 骑行动画，
 	// 检查输出是否为完整、可预览的 HTML/SVG。默认关闭。
 	Intelligence bool `json:"intelligence"`
@@ -165,15 +157,9 @@ type IntelligenceConfig struct {
 	ThinkingLevel string `json:"thinkingLevel,omitempty"`
 }
 
-type ChallengeConfig struct {
-	ToolName     string   `json:"toolName"`
-	NonceLength  int      `json:"nonceLength"`
-	MaxTokens    int      `json:"maxTokens"`
-	Temperature  *float64 `json:"temperature"`
-	ForceTool    bool     `json:"forceTool"`
-	SystemPrompt string   `json:"systemPrompt,omitempty"`
-	Round1Prompt string   `json:"round1Prompt,omitempty"`
-	Round2Prompt string   `json:"round2Prompt,omitempty"`
+type RequestConfig struct {
+	MaxTokens   int
+	Temperature *float64
 }
 
 // HostedConfig is the non-secret part of the hosted proof configuration. The
@@ -222,8 +208,7 @@ type LegacyConfig struct {
 }
 
 type Thresholds struct {
-	TokenizerPct     float64 `json:"tokenizerPct"`
-	MaxResponseBytes int64   `json:"maxResponseBytes"`
+	MaxResponseBytes int64 `json:"maxResponseBytes"`
 }
 
 // Report is stored in RunSummary.Data and rendered by the frontend.
@@ -314,12 +299,8 @@ type CheckReport struct {
 }
 
 type ChallengeReport struct {
-	ToolName string `json:"toolName"`
-	Nonce    string `json:"nonce"`
-	Secret   string `json:"secret"`
-	A        int    `json:"a"`
-	B        int    `json:"b"`
-	Sum      int    `json:"sum"`
+	Nonce  string `json:"nonce"`
+	Secret string `json:"secret"`
 }
 
 func groupName(g string) string {
@@ -328,8 +309,6 @@ func groupName(g string) string {
 		return "接口指纹"
 	case GroupSource:
 		return "响应来源"
-	case GroupCapability:
-		return "真实能力"
 	case GroupIdentity:
 		return "模型身份"
 	case GroupConsistency:

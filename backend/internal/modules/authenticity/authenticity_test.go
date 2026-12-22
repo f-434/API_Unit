@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -39,9 +38,8 @@ func testStore(t *testing.T) (*store.Store, string) {
 func runModule(t *testing.T, st *store.Store, targetID string) *Report {
 	t.Helper()
 	return runModuleWith(t, st, targetID, Config{
-		Targets:   []TargetSpec{{TargetID: targetID, Models: []string{"gpt-6-luna"}, Protocol: "openai"}},
-		Checks:    ChecksConfig{Fingerprint: true, Source: true, Capability: true, Identity: true, Consistency: true},
-		Challenge: ChallengeConfig{ToolName: "proof_lookup", NonceLength: 16, MaxTokens: 256, ForceTool: true},
+		Targets: []TargetSpec{{TargetID: targetID, Models: []string{"gpt-6-luna"}, Protocol: "openai"}},
+		Checks:  ChecksConfig{Fingerprint: true, Source: true, Identity: true, Consistency: true},
 	})
 }
 
@@ -81,74 +79,25 @@ func runModuleWithID(t *testing.T, st *store.Store, targetID string, cfg Config)
 	return report, runID
 }
 
-func TestOpenAIChallengeAuthentic(t *testing.T) {
-	nonceRe := regexp.MustCompile(`严格等于 "([^"]+)"`)
-	var sawRound2 bool
+func TestOpenAIBasicAuthentic(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("OpenAI-Organization", "org-test")
-		msgs, _ := body["messages"].([]any)
-		// Fingerprint probe.
 		if body["reasoning_effort"] == "xxx" {
 			w.WriteHeader(400)
 			_, _ = w.Write([]byte(`{"error":{"message":"Invalid value: 'xxx'. Supported values are: 'low', 'medium', 'high'.","type":"invalid_request_error","param":"reasoning_effort","code":"invalid_value"}}`))
 			return
 		}
-		if len(msgs) >= 4 {
-			// Round 2: read the tool result and echo its values.
-			sawRound2 = true
-			var toolContent string
-			for _, item := range msgs {
-				m, _ := item.(map[string]any)
-				if m["role"] == "tool" {
-					toolContent, _ = m["content"].(string)
-				}
-			}
-			var tr map[string]any
-			_ = json.Unmarshal([]byte(toolContent), &tr)
-			out, _ := json.Marshal(map[string]any{
-				"challenge": tr["challenge"],
-				"secret":    tr["secret"],
-				"sum":       int(tr["a"].(float64)) + int(tr["b"].(float64)),
-			})
-			resp := map[string]any{
-				"id": "chatcmpl-round2", "model": "gpt-6-luna",
-				"choices": []any{map[string]any{
-					"message":       map[string]any{"role": "assistant", "content": string(out)},
-					"finish_reason": "stop",
-				}},
-				"usage": map[string]any{"prompt_tokens": 40, "completion_tokens": 20, "total_tokens": 60},
-			}
-			_ = json.NewEncoder(w).Encode(resp)
-			return
-		}
-		// Round 1: emit a tool call with the challenge parsed from the prompt.
-		prompt := ""
-		if len(msgs) > 0 {
-			last, _ := msgs[len(msgs)-1].(map[string]any)
-			prompt, _ = last["content"].(string)
-		}
-		m := nonceRe.FindStringSubmatch(prompt)
-		if len(m) != 2 {
-			t.Fatalf("round1 prompt missing nonce: %s", prompt)
-		}
-		resp := map[string]any{
-			"id": "chatcmpl-round1", "model": "gpt-6-luna",
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "chatcmpl-basic", "model": "gpt-6-luna",
 			"choices": []any{map[string]any{
-				"message": map[string]any{
-					"role": "assistant", "content": "",
-					"tool_calls": []any{map[string]any{
-						"id": "call_1", "type": "function",
-						"function": map[string]any{"name": "proof_lookup", "arguments": `{"challenge":"` + m[1] + `"}`},
-					}},
-				},
-				"finish_reason": "tool_calls",
+				"message":       map[string]any{"role": "assistant", "content": "pong"},
+				"finish_reason": "stop",
 			}},
 			"usage": map[string]any{"prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30},
-		}
-		_ = json.NewEncoder(w).Encode(resp)
+		})
 	}))
 	defer srv.Close()
 
@@ -157,9 +106,6 @@ func TestOpenAIChallengeAuthentic(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := runModule(t, st, targetID)
-	if !sawRound2 {
-		t.Fatal("round 2 was not called")
-	}
 	r := report.Models[0]
 	if r.Verdict != VerdictAuthentic {
 		t.Fatalf("verdict=%s, want %s; checks=%+v", r.Verdict, VerdictAuthentic, r.Checks)
@@ -180,42 +126,12 @@ func TestOpenAIChallengeAuthentic(t *testing.T) {
 	}
 }
 
-func TestOpenAINoToolCallIsSuspicious(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		// Fingerprint "passes": a relay that echoes the official error but does
-		// not actually support tools must not be reported as warn/pass.
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		if body["reasoning_effort"] == "xxx" {
-			w.WriteHeader(400)
-			_, _ = w.Write([]byte(`{"error":{"message":"Invalid value: 'xxx'. Supported values are: 'low'.","type":"invalid_request_error","param":"reasoning_effort","code":"invalid_value"}}`))
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id": "chatcmpl-x", "model": "gpt-6-luna",
-			"choices": []any{map[string]any{
-				"message":       map[string]any{"role": "assistant", "content": "I cannot call tools."},
-				"finish_reason": "stop",
-			}},
-			"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
-		})
-	}))
-	defer srv.Close()
-
+func TestRemovedChecksAreRejected(t *testing.T) {
 	st, targetID := testStore(t)
-	if err := st.SaveTarget(&model.Target{ID: targetID, Name: "mock", BaseURL: srv.URL, Protocol: model.ProtocolOpenAI}, "sk-test"); err != nil {
-		t.Fatal(err)
-	}
-	report := runModule(t, st, targetID)
-	r := report.Models[0]
-	if r.Verdict != VerdictSuspicious {
-		t.Fatalf("verdict=%s, want %s; checks=%+v", r.Verdict, VerdictSuspicious, r.Checks)
-	}
-	for _, c := range r.Checks {
-		if c.ID == "P3-11" && c.Status != StatusFail {
-			t.Fatalf("P3-11 status=%s, want fail", c.Status)
-		}
+	mod := New(st)
+	raw := []byte(`{"targets":[{"targetId":"` + targetID + `","models":["gpt-6-luna"],"protocol":"openai"}],"checks":{"capability":true,"tokenizer":true}}`)
+	if _, err := mod.Validate(raw); err == nil || !strings.Contains(err.Error(), "至少启用一个检测项") {
+		t.Fatalf("removed-only checks should be rejected, got err=%v", err)
 	}
 }
 
@@ -231,4 +147,45 @@ func legacyOpenAIPromptForTest() string {
 		Legacy: LegacyConfig{Collection: "users", EnvVar: "MODEL_AUTHENTICITY_STATUS"},
 	}}
 	return r.legacyOpenAIPrompt("example.com")
+}
+
+func TestOpenAIChatBodyWithoutTemperature(t *testing.T) {
+	body := openAIChatBody("gpt-4o", []any{map[string]any{"role": "user", "content": "hi"}}, RequestConfig{MaxTokens: 16})
+	if _, ok := body["temperature"]; ok {
+		t.Fatalf("nil temperature should be omitted: %v", body)
+	}
+	if body["max_tokens"] != 16 {
+		t.Fatalf("max_tokens=%v", body["max_tokens"])
+	}
+}
+
+func TestPingAttemptedOnceOnNetworkError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	url := srv.URL
+	srv.Close()
+
+	st, targetID := testStore(t)
+	if err := st.SaveTarget(&model.Target{ID: targetID, Name: "mock", BaseURL: url, Protocol: model.ProtocolOpenAI}, "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	report, runID := runModuleWithID(t, st, targetID, Config{
+		Targets: []TargetSpec{{TargetID: targetID, Models: []string{"gpt-6-luna"}, Protocol: "openai"}},
+		Checks:  ChecksConfig{Source: true, Identity: true, Consistency: true},
+	})
+	if report.Models[0].Verdict != VerdictError {
+		t.Fatalf("verdict=%s, want error", report.Models[0].Verdict)
+	}
+	items, _, err := st.ListItems(store.ItemFilter{RunID: runID, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pingItems := 0
+	for _, it := range items {
+		if it.CaseID == "ping" {
+			pingItems++
+		}
+	}
+	if pingItems != 1 {
+		t.Fatalf("ping items=%d, want 1", pingItems)
+	}
 }

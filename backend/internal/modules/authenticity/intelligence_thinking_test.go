@@ -41,7 +41,7 @@ func TestApplyClaudeIntelThinking(t *testing.T) {
 	temp := 0.7
 	msgs := []any{map[string]any{"role": "user", "content": "hi"}}
 
-	adaptive := claudeBody("claude-opus-4-6", msgs, "sys", ChallengeConfig{MaxTokens: 16384, Temperature: &temp}, false, false, false)
+	adaptive := claudeBody("claude-opus-4-6", msgs, "sys", RequestConfig{MaxTokens: 16384, Temperature: &temp})
 	if !applyClaudeIntelThinking(adaptive, "claude-opus-4-6", "high", 16384) {
 		t.Fatal("adaptive 模型应应用思考等级")
 	}
@@ -55,7 +55,7 @@ func TestApplyClaudeIntelThinking(t *testing.T) {
 		t.Fatal("开启思考时不应发送 temperature")
 	}
 
-	legacy := claudeBody("claude-sonnet-4-5", msgs, "sys", ChallengeConfig{MaxTokens: 16384, Temperature: &temp}, false, false, false)
+	legacy := claudeBody("claude-sonnet-4-5", msgs, "sys", RequestConfig{MaxTokens: 16384, Temperature: &temp})
 	if !applyClaudeIntelThinking(legacy, "claude-sonnet-4-5", "max", 16384) {
 		t.Fatal("旧模型应应用思考等级")
 	}
@@ -67,7 +67,7 @@ func TestApplyClaudeIntelThinking(t *testing.T) {
 	}
 
 	// 输出上限过小时抬高请求 max_tokens，保证 budget >= 1024 且小于 max_tokens。
-	small := claudeBody("claude-sonnet-4-5", msgs, "sys", ChallengeConfig{MaxTokens: 1024, Temperature: &temp}, false, false, false)
+	small := claudeBody("claude-sonnet-4-5", msgs, "sys", RequestConfig{MaxTokens: 1024, Temperature: &temp})
 	applyClaudeIntelThinking(small, "claude-sonnet-4-5", "low", 1024)
 	if small["max_tokens"] != 2048 {
 		t.Fatalf("max_tokens=%v, want 2048", small["max_tokens"])
@@ -77,14 +77,14 @@ func TestApplyClaudeIntelThinking(t *testing.T) {
 	}
 
 	// maxTokens=2048 + high：budget 必须给正文留出空间，不能占满 2048。
-	tight := claudeBody("claude-sonnet-4-5", msgs, "sys", ChallengeConfig{MaxTokens: 2048, Temperature: &temp}, false, false, false)
+	tight := claudeBody("claude-sonnet-4-5", msgs, "sys", RequestConfig{MaxTokens: 2048, Temperature: &temp})
 	applyClaudeIntelThinking(tight, "claude-sonnet-4-5", "high", 2048)
 	if th, _ := tight["thinking"].(map[string]any); th["budget_tokens"] != 1024 {
 		t.Fatalf("tight thinking=%v, want budget 1024", tight["thinking"])
 	}
 
 	// Claude 3.5 不支持 thinking，不应写入参数。
-	oldClaude := claudeBody("claude-3-5-sonnet", msgs, "sys", ChallengeConfig{MaxTokens: 4096, Temperature: &temp}, false, false, false)
+	oldClaude := claudeBody("claude-3-5-sonnet", msgs, "sys", RequestConfig{MaxTokens: 4096, Temperature: &temp})
 	if applyClaudeIntelThinking(oldClaude, "claude-3-5-sonnet", "low", 4096) {
 		t.Fatal("claude-3-5 不应应用 thinking 参数")
 	}
@@ -99,14 +99,14 @@ func TestApplyOpenAIIntelThinking(t *testing.T) {
 		map[string]any{"role": "system", "content": "sys"},
 		map[string]any{"role": "user", "content": "hi"},
 	}
-	reasoning := openAIChatBody("gpt-5.6-terra", msgs, ChallengeConfig{MaxTokens: 1024, Temperature: &temp}, false, false, false)
+	reasoning := openAIChatBody("gpt-5.6-terra", msgs, RequestConfig{MaxTokens: 1024, Temperature: &temp})
 	if !applyOpenAIIntelThinking(reasoning, "gpt-5.6-terra", "max") {
 		t.Fatal("推理模型应应用思考等级")
 	}
 	if reasoning["reasoning_effort"] != "high" {
 		t.Fatalf("reasoning_effort=%v, want high (max 映射)", reasoning["reasoning_effort"])
 	}
-	nonReasoning := openAIChatBody("gpt-4o", msgs, ChallengeConfig{MaxTokens: 1024, Temperature: &temp}, false, false, false)
+	nonReasoning := openAIChatBody("gpt-4o", msgs, RequestConfig{MaxTokens: 1024, Temperature: &temp})
 	if applyOpenAIIntelThinking(nonReasoning, "gpt-4o", "high") {
 		t.Fatal("非推理模型不应应用 reasoning_effort")
 	}

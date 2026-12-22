@@ -132,7 +132,7 @@ func runSignatureModule(t *testing.T, baseURL string) *Report {
 	raw, _ := json.Marshal(Config{
 		Targets: []TargetSpec{{TargetID: targetID, Models: []string{"gemini-3.6-flash"}, Protocol: "gemini"}},
 		Checks: ChecksConfig{
-			Fingerprint: true, Source: true, Capability: false,
+			Fingerprint: true, Source: true,
 			Identity: true, Consistency: true, Signature: true,
 		},
 	})

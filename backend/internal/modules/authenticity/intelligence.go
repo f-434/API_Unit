@@ -265,9 +265,9 @@ func tokenLimitRejected(body []byte) bool {
 func (r *modelRun) intelGenerate(systemPrompt, prompt string, maxTokens int, temperature float64, thinkingLevel, caseID string) (httpResult, string, string, bool, int) {
 	switch r.protocolName {
 	case model.ProtocolClaude:
-		cfg := ChallengeConfig{MaxTokens: maxTokens, Temperature: &temperature}
+		cfg := RequestConfig{MaxTokens: maxTokens, Temperature: &temperature}
 		messages := []any{map[string]any{"role": "user", "content": prompt}}
-		body := claudeBody(r.job.model, messages, systemPrompt, cfg, false, false, false)
+		body := claudeBody(r.job.model, messages, systemPrompt, cfg)
 		applied := applyClaudeIntelThinking(body, r.job.model, thinkingLevel, maxTokens)
 		usedMax := maxTokens
 		if v, ok := body["max_tokens"].(int); ok && v > 0 {
@@ -290,12 +290,12 @@ func (r *modelRun) intelGenerate(systemPrompt, prompt string, maxTokens int, tem
 		r.captureGemini(parsed)
 		return res, parsed.Text, parsed.FinishReason, applied, maxTokens
 	default:
-		cfg := ChallengeConfig{MaxTokens: maxTokens, Temperature: &temperature}
+		cfg := RequestConfig{MaxTokens: maxTokens, Temperature: &temperature}
 		messages := []any{
 			map[string]any{"role": "system", "content": systemPrompt},
 			map[string]any{"role": "user", "content": prompt},
 		}
-		body := openAIChatBody(r.job.model, messages, cfg, false, false, false)
+		body := openAIChatBody(r.job.model, messages, cfg)
 		applied := applyOpenAIIntelThinking(body, r.job.model, thinkingLevel)
 		usedMax := maxTokens
 		if v, ok := body["max_completion_tokens"].(int); ok && v > 0 {

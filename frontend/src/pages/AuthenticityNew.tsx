@@ -30,11 +30,9 @@ const emptyRow = (): Row => ({ targetId: '', models: [], label: '', protocol: 'a
 interface CheckState {
   fingerprint: boolean
   source: boolean
-  capability: boolean
   identity: boolean
   consistency: boolean
   signature: boolean
-  tokenizer: boolean
   intelligence: boolean
   advisor: boolean
   /** 工具调用由后端 hosted.enabled 控制，这里统一成一个模块开关。 */
@@ -45,11 +43,9 @@ interface CheckState {
 const defaultChecks: CheckState = {
   fingerprint: true,
   source: true,
-  capability: false,
   identity: true,
   consistency: true,
   signature: true,
-  tokenizer: false,
   intelligence: false,
   advisor: false,
   hosted: false,
@@ -58,7 +54,7 @@ const defaultChecks: CheckState = {
 
 const checkKeys: (keyof CheckState)[] = [
   'fingerprint', 'source', 'identity', 'consistency', 'signature',
-  'advisor', 'capability', 'hosted', 'builtinTool', 'intelligence', 'tokenizer',
+  'advisor', 'hosted', 'builtinTool', 'intelligence',
 ]
 
 const defaultAdvisorPrompt = '请先咨询 advisor：Go Worker Pool 优雅关闭的关键要点是什么？然后用不超过 3 条要点回答。'
@@ -145,12 +141,7 @@ export default function AuthenticityNew() {
   useEffect(() => {
     if (!hostedSettings || hostedDefaultsApplied.current) return
     hostedDefaultsApplied.current = true
-    setChecks(prev => {
-      const next = { ...prev, hosted: !!hostedSettings.defaultEnabled }
-      // 已保存为默认启用工具调用时，本地能力挑战作为辅助项默认关闭，仍可手动开启。
-      if (hostedSettings.defaultEnabled && hostedReady) next.capability = false
-      return next
-    })
+    setChecks(prev => ({ ...prev, hosted: !!hostedSettings.defaultEnabled }))
   }, [hostedSettings, hostedReady])
 
   useEffect(() => {
@@ -203,7 +194,6 @@ export default function AuthenticityNew() {
     if (checks.identity) out.push('身份')
     if (checks.consistency) out.push('一致性')
     if (checks.signature) out.push('签名')
-    if (checks.capability) out.push('能力')
     if (checks.intelligence) {
       const svgCount = intelModes.includes('svg') ? intelPrompts.length : 0
       const mathCount = intelModes.includes('math') ? intelMathTasks.length : 0
@@ -213,7 +203,6 @@ export default function AuthenticityNew() {
     if (checks.hosted) out.push('工具调用')
     if (checks.builtinTool) out.push('内置工具')
     if (checks.advisor) out.push('Advisor')
-    if (checks.tokenizer) out.push('分词器')
     return out
   }, [checks, intelModes, intelPrompts, intelMathTasks])
   const hasAnyCheck = selectedCheckLabels.length > 0
@@ -280,17 +269,12 @@ export default function AuthenticityNew() {
         checks: {
           fingerprint: checks.fingerprint,
           source: checks.source,
-          capability: checks.capability,
           identity: checks.identity,
           consistency: checks.consistency,
           signature: checks.signature,
-          tokenizer: checks.tokenizer,
           intelligence: checks.intelligence,
           advisor: checks.advisor,
           builtinTool: checks.builtinTool,
-        },
-        thresholds: {
-          tokenizerPct: Number(v.tokenizerPct || 25),
         },
         intelligence: {
           modes: v.intelModes || [],
@@ -343,7 +327,7 @@ export default function AuthenticityNew() {
         layout="vertical"
         initialValues={{
           concurrency: 3, repetitions: 1, timeoutSec: 180,
-          hostedTimeoutSec: 300, tokenizerPct: 25,
+          hostedTimeoutSec: 300,
           maxRetries: 1, backoffMs: 800, maxBackoffMs: 5000,
           intelModes: ['svg', 'math'],
           intelPrompts: [intelPresets[0].value], intelMaxTokens: 16384,
@@ -395,7 +379,7 @@ export default function AuthenticityNew() {
                   />
                 </Col>
                 <Col xs={12} lg={3}>
-                  <Tooltip title="来源探针接口（仅 OpenAI 生效；能力挑战仍走 Chat Completions）">
+                  <Tooltip title="来源探针接口（仅 OpenAI 生效；指纹、身份与一致性仍走 Chat Completions）">
                     <Select
                       value={row.apiStyle}
                       onChange={v => setRow(i, { apiStyle: v })}
@@ -498,7 +482,6 @@ export default function AuthenticityNew() {
                 </Col>
               </Row>
             </CheckModule>
-            <CheckModule id="capability" label="能力挑战（本地工具回环）" checked={checks.capability} onChange={v => setCheck('capability', v)} />
             <CheckModule
               id="hosted"
               label="工具调用（MCP / 证明页）"
@@ -641,15 +624,6 @@ export default function AuthenticityNew() {
                   </Col>
                 </Row>
               )}
-            </CheckModule>
-            <CheckModule id="tokenizer" label="分词器偏差（参考证据）" checked={checks.tokenizer} onChange={v => setCheck('tokenizer', v)}>
-              <Row gutter={[12, 12]} align="top">
-                <Col xs={12} lg={6}>
-                  <Form.Item name="tokenizerPct" label="偏差阈值（%）" style={{ marginBottom: 0 }}>
-                    <InputNumber min={1} max={200} style={{ width: '100%' }} />
-                  </Form.Item>
-                </Col>
-              </Row>
             </CheckModule>
           </div>
         </div>

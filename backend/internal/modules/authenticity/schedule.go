@@ -38,8 +38,8 @@ func (m *Module) BuildScheduleConfig(st *store.Store, targetID string, models []
 		}},
 		"concurrency": 2, "repetitions": 1, "timeoutMs": 180000,
 		"checks": map[string]any{
-			"fingerprint": true, "source": true, "capability": false, "identity": true,
-			"consistency": true, "signature": true, "tokenizer": false,
+			"fingerprint": true, "source": true, "identity": true,
+			"consistency": true, "signature": true,
 			"intelligence": false, "advisor": false, "builtinTool": false,
 		},
 		"hosted": map[string]any{

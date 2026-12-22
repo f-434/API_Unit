@@ -95,51 +95,6 @@ func TestClaudeFingerprintAcceptsRewrittenErrorType(t *testing.T) {
 	}
 }
 
-func TestClaudeThinkingBodyOmitsTemperatureAndValidBudget(t *testing.T) {
-	temp := 0.0
-	adaptive := claudeBody("claude-sonnet-4-6", []any{map[string]any{"role": "user", "content": "hi"}},
-		"", ChallengeConfig{MaxTokens: 512, Temperature: &temp}, false, false, true)
-	if _, ok := adaptive["temperature"]; ok {
-		t.Fatal("adaptive thinking must omit temperature")
-	}
-	if adaptive["max_tokens"] != 2048 {
-		t.Fatalf("adaptive max_tokens=%v, want 2048", adaptive["max_tokens"])
-	}
-	if thinking, _ := adaptive["thinking"].(map[string]any); thinking["type"] != "adaptive" {
-		t.Fatalf("thinking=%v, want adaptive", adaptive["thinking"])
-	}
-
-	legacy := claudeBody("claude-haiku-4-5", []any{map[string]any{"role": "user", "content": "hi"}},
-		"", ChallengeConfig{MaxTokens: 512, Temperature: &temp}, false, false, true)
-	if _, ok := legacy["temperature"]; ok {
-		t.Fatal("enabled thinking must omit temperature")
-	}
-	if legacy["max_tokens"] != 2048 {
-		t.Fatalf("max_tokens=%v, want 2048 for budget 1024", legacy["max_tokens"])
-	}
-	thinking, _ := legacy["thinking"].(map[string]any)
-	if thinking["type"] != "enabled" || thinking["budget_tokens"] != 1024 {
-		t.Fatalf("thinking=%v, want enabled budget 1024", legacy["thinking"])
-	}
-
-	claude37 := claudeBody("claude-3-7-sonnet", []any{map[string]any{"role": "user", "content": "hi"}},
-		"", ChallengeConfig{MaxTokens: 2048, Temperature: &temp}, false, false, true)
-	if th, _ := claude37["thinking"].(map[string]any); th["type"] != "enabled" {
-		t.Fatalf("claude-3-7 thinking=%v, want enabled", claude37["thinking"])
-	}
-	claude2 := claudeBody("claude-2.1", []any{map[string]any{"role": "user", "content": "hi"}},
-		"", ChallengeConfig{MaxTokens: 2048, Temperature: &temp}, false, false, true)
-	if _, ok := claude2["thinking"]; ok {
-		t.Fatalf("claude-2 must not send thinking: %v", claude2["thinking"])
-	}
-
-	plain := claudeBody("claude-haiku-4-5", []any{map[string]any{"role": "user", "content": "hi"}},
-		"", ChallengeConfig{MaxTokens: 512, Temperature: &temp}, false, false, false)
-	if plain["temperature"] != 0.0 || plain["max_tokens"] != 512 {
-		t.Fatalf("non-thinking body changed unexpectedly: %v", plain)
-	}
-}
-
 func TestClaudeFeatureGateRequiresThinkingContent(t *testing.T) {
 	r := &modelRun{
 		protocolName:         model.ProtocolClaude,

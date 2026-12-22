@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -16,8 +15,7 @@ import (
 	"apiunit/internal/tokens"
 )
 
-func TestClaudeChallengeAuthentic(t *testing.T) {
-	nonceRe := regexp.MustCompile(`严格等于 "([^"]+)"`)
+func TestClaudeProtocolAuthentic(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -33,53 +31,11 @@ func TestClaudeChallengeAuthentic(t *testing.T) {
 			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"Unexpected value(s) for anthropic-beta: ` + probeBeta + `"}}`))
 			return
 		}
-		msgs, _ := body["messages"].([]any)
-		if len(msgs) >= 3 {
-			var toolContent string
-			for _, item := range msgs {
-				m, _ := item.(map[string]any)
-				if m["role"] != "user" {
-					continue
-				}
-				blocks, _ := m["content"].([]any)
-				for _, b := range blocks {
-					bm, _ := b.(map[string]any)
-					if bm["type"] == "tool_result" {
-						toolContent, _ = bm["content"].(string)
-					}
-				}
-			}
-			var tr map[string]any
-			_ = json.Unmarshal([]byte(toolContent), &tr)
-			out, _ := json.Marshal(map[string]any{
-				"challenge": tr["challenge"], "secret": tr["secret"],
-				"sum": int(tr["a"].(float64)) + int(tr["b"].(float64)),
-			})
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id": "msg_round2", "type": "message", "role": "assistant", "model": "claude-opus-5-5",
-				"content":     []any{map[string]any{"type": "text", "text": string(out)}},
-				"stop_reason": "end_turn",
-				"usage":       map[string]any{"input_tokens": 40, "output_tokens": 20},
-			})
-			return
-		}
-		prompt := ""
-		if len(msgs) > 0 {
-			last, _ := msgs[len(msgs)-1].(map[string]any)
-			prompt, _ = last["content"].(string)
-		}
-		m := nonceRe.FindStringSubmatch(prompt)
-		if len(m) != 2 {
-			t.Fatalf("round1 prompt missing nonce: %s", prompt)
-		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id": "msg_round1", "type": "message", "role": "assistant", "model": "claude-opus-5-5",
-			"content": []any{map[string]any{
-				"type": "tool_use", "id": "toolu_1", "name": "proof_lookup",
-				"input": map[string]any{"challenge": m[1]},
-			}},
-			"stop_reason": "tool_use",
-			"usage":       map[string]any{"input_tokens": 20, "output_tokens": 10},
+			"id": "msg_ping", "type": "message", "role": "assistant", "model": "claude-opus-5-5",
+			"content":     []any{map[string]any{"type": "text", "text": "pong"}},
+			"stop_reason": "end_turn",
+			"usage":       map[string]any{"input_tokens": 10, "output_tokens": 5},
 		})
 	}))
 	defer srv.Close()
@@ -95,8 +51,7 @@ func TestClaudeChallengeAuthentic(t *testing.T) {
 	}
 }
 
-func TestGeminiChallengeAuthentic(t *testing.T) {
-	nonceRe := regexp.MustCompile(`严格等于 "([^"]+)"`)
+func TestGeminiProtocolAuthentic(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -111,54 +66,9 @@ func TestGeminiChallengeAuthentic(t *testing.T) {
 				return
 			}
 		}
-		contents, _ := body["contents"].([]any)
-		if len(contents) >= 3 {
-			var resp map[string]any
-			last, _ := contents[len(contents)-1].(map[string]any)
-			parts, _ := last["parts"].([]any)
-			for _, p := range parts {
-				pm, _ := p.(map[string]any)
-				if fr, ok := pm["functionResponse"].(map[string]any); ok {
-					resp, _ = fr["response"].(map[string]any)
-				}
-			}
-			out, _ := json.Marshal(map[string]any{
-				"challenge": resp["challenge"], "secret": resp["secret"],
-				"sum": int(resp["a"].(float64)) + int(resp["b"].(float64)),
-			})
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"candidates": []any{map[string]any{
-					"content":      map[string]any{"role": "model", "parts": []any{map[string]any{"text": string(out)}}},
-					"finishReason": "STOP",
-				}},
-				// Gemini reports thoughts separately and includes them in the
-				// total: 32 + 3 + 5 = 40. reasoning may exceed candidates.
-				"usageMetadata": map[string]any{"promptTokenCount": 32, "candidatesTokenCount": 3, "totalTokenCount": 40, "thoughtsTokenCount": 5},
-				"modelVersion":  "gemini-3.6-flash",
-				"responseId":    "resp-gemini-1",
-			})
-			return
-		}
-		prompt := ""
-		if len(contents) > 0 {
-			last, _ := contents[len(contents)-1].(map[string]any)
-			parts, _ := last["parts"].([]any)
-			for _, p := range parts {
-				pm, _ := p.(map[string]any)
-				if s, ok := pm["text"].(string); ok {
-					prompt = s
-				}
-			}
-		}
-		m := nonceRe.FindStringSubmatch(prompt)
-		if len(m) != 2 {
-			t.Fatalf("round1 prompt missing nonce: %s", prompt)
-		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"candidates": []any{map[string]any{
-				"content": map[string]any{"role": "model", "parts": []any{map[string]any{
-					"functionCall": map[string]any{"name": "proof_lookup", "args": map[string]any{"challenge": m[1]}},
-				}}},
+				"content":      map[string]any{"role": "model", "parts": []any{map[string]any{"text": "pong"}}},
 				"finishReason": "STOP",
 			}},
 			"usageMetadata": map[string]any{"promptTokenCount": 20, "candidatesTokenCount": 10, "totalTokenCount": 30},
@@ -208,9 +118,8 @@ func runProtocolModule(t *testing.T, st *store.Store, targetID, protocolName, mo
 	sess.StartPumps()
 	mod := New(st)
 	raw, _ := json.Marshal(Config{
-		Targets:   []TargetSpec{{TargetID: targetID, Models: []string{modelName}, Protocol: protocolName}},
-		Checks:    ChecksConfig{Fingerprint: true, Source: true, Capability: true, Identity: true, Consistency: true},
-		Challenge: ChallengeConfig{ToolName: "proof_lookup", NonceLength: 16, MaxTokens: 512, ForceTool: true},
+		Targets: []TargetSpec{{TargetID: targetID, Models: []string{modelName}, Protocol: protocolName}},
+		Checks:  ChecksConfig{Fingerprint: true, Source: true, Identity: true, Consistency: true},
 	})
 	validated, err := mod.Validate(raw)
 	if err != nil {

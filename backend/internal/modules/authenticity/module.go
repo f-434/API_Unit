@@ -124,35 +124,9 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 	// 全 false 选择必须保留，交给后面的“至少一个检测项”校验处理。
 	if !checksProvided {
 		c.Checks = ChecksConfig{
-			Fingerprint: true, Source: true, Capability: true,
-			Identity: true, Consistency: true, Signature: true, Tokenizer: false,
+			Fingerprint: true, Source: true, Identity: true,
+			Consistency: true, Signature: true,
 		}
-	}
-
-	if c.Challenge.ToolName = strings.TrimSpace(c.Challenge.ToolName); c.Challenge.ToolName == "" {
-		c.Challenge.ToolName = "proof_lookup"
-	}
-	if len(c.Challenge.ToolName) > 64 {
-		return nil, fmt.Errorf("工具名不能超过 64 个字符")
-	}
-	if c.Challenge.NonceLength <= 0 {
-		c.Challenge.NonceLength = 24
-	}
-	if c.Challenge.NonceLength < 8 || c.Challenge.NonceLength > 96 {
-		return nil, fmt.Errorf("nonce 长度必须在 8-96 之间")
-	}
-	if c.Challenge.MaxTokens <= 0 {
-		c.Challenge.MaxTokens = 512
-	}
-	if c.Challenge.MaxTokens > 8192 {
-		return nil, fmt.Errorf("输出上限不能超过 8192")
-	}
-	if c.Challenge.Temperature == nil {
-		zero := 0.0
-		c.Challenge.Temperature = &zero
-	}
-	if *c.Challenge.Temperature < 0 || *c.Challenge.Temperature > 2 {
-		return nil, fmt.Errorf("temperature 必须在 0-2 之间")
 	}
 
 	// 智力测试：支持多场景，每个场景生成一次。Prompt 是旧版单场景字段，
@@ -254,12 +228,6 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 		}
 	}
 
-	if c.Thresholds.TokenizerPct <= 0 {
-		c.Thresholds.TokenizerPct = 25
-	}
-	if c.Thresholds.TokenizerPct > 200 {
-		return nil, fmt.Errorf("分词器偏差阈值不能超过 200%%")
-	}
 	if c.Thresholds.MaxResponseBytes <= 0 {
 		c.Thresholds.MaxResponseBytes = 8 << 20
 	}
@@ -306,10 +274,9 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 			}
 		}
 	}
-	anyCheck := c.Checks.Fingerprint || c.Checks.Source || c.Checks.Capability ||
+	anyCheck := c.Checks.Fingerprint || c.Checks.Source ||
 		c.Checks.Identity || c.Checks.Consistency || c.Checks.Signature ||
-		c.Checks.Tokenizer || c.Checks.Intelligence || c.Checks.Advisor ||
-		c.Checks.BuiltinTool
+		c.Checks.Intelligence || c.Checks.Advisor || c.Checks.BuiltinTool
 	if checksProvided && !anyCheck && !c.Hosted.Enabled && len(c.CustomProbes) == 0 {
 		return nil, fmt.Errorf("请至少启用一个检测项")
 	}
@@ -465,7 +432,7 @@ func notes(cfg *Config) []string {
 	out := []string{
 		"N/A 表示目标或模型不支持该探针，不参与通过率，也不等于造假。",
 		"官方指纹文案需要与目标 API 版本标定；不匹配只表示“未确认官方”，不会单独判为仿冒。",
-		"本地 nonce 挑战每次运行随机生成，可防止固定答案回放；同家族同能力的模型降级无法仅靠黑盒完全识别。",
+		"同家族同能力的模型降级无法仅靠黑盒完全识别。",
 		"响应来源按上游特征推断：Claude 只看响应头；Gemini / OpenAI 在没有明确上游特征时按 model-proof 口径回落为 AI Studio / OpenAI 官方，置信度为低。X-Oneapi 等中转特征单独展示，不代表来源本身。",
 	}
 	if cfg.Repetitions > 1 {
