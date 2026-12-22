@@ -15,6 +15,10 @@ const (
 	builtinToolDefaultTimeout  = 300000
 	builtinToolCaseID          = "builtin.code"
 	builtinToolName            = "内置工具调用：代码执行"
+	// Claude 内置代码执行沙箱偶尔在 HTTP 200 响应里返回
+	// bash_code_execution_tool_result_error(too_many_requests)，
+	// 此时执行输出为空，重试整个请求通常可以恢复。
+	builtinClaudeCodeToolRetries = 2
 )
 
 // claudeBuiltinToolVersions 按官方文档从新到旧排列；均不需要 beta header。
@@ -175,44 +179,65 @@ func (r *modelRun) builtinClaudeCode() {
 	for i, version := range claudeBuiltinToolVersions {
 		usedVersion = version
 		body["tools"] = []any{map[string]any{"type": version, "name": "code_execution"}}
-		delete(body, "container")
-		body["messages"] = userMessages
-		res = r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.builtinToolTimeout())
-		if res.Err == nil && (res.Status == 400 || res.Status == 422) && thinkingApplied && intelThinkingParamRejected(res.Body) {
-			delete(body, "thinking")
-			delete(body, "output_config")
-			thinkingApplied = false
-			notes = append(notes, "思考参数被拒绝，已回退为不指定")
+		nextVersion := false
+		for attempt := 0; attempt <= builtinClaudeCodeToolRetries; attempt++ {
+			delete(body, "container")
+			body["messages"] = userMessages
 			res = r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.builtinToolTimeout())
-		}
-		if res.Err == nil && (res.Status == 400 || res.Status == 404 || res.Status == 422) &&
-			claudeToolVersionRejected(res.Body) && i < len(claudeBuiltinToolVersions)-1 {
-			notes = append(notes, version+" 被拒绝，回退旧版本")
-			continue
-		}
-		parsed = parseClaude(res.Body)
-		// pause_turn：按官方要求把暂停响应原样追加为 assistant 消息后继续请求，
-		// 并复用响应返回的 container id。
-		messages := userMessages
-		for pause := 0; parsed.StopReason == "pause_turn" && res.Err == nil && res.statusOK() && pause < 4; pause++ {
-			content := getSlice(parsed.Raw, "content")
-			if len(content) == 0 {
+			if res.Err == nil && (res.Status == 400 || res.Status == 422) && thinkingApplied && intelThinkingParamRejected(res.Body) {
+				delete(body, "thinking")
+				delete(body, "output_config")
+				thinkingApplied = false
+				notes = append(notes, "思考参数被拒绝，已回退为不指定")
+				res = r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.builtinToolTimeout())
+			}
+			if res.Err == nil && (res.Status == 400 || res.Status == 404 || res.Status == 422) &&
+				claudeToolVersionRejected(res.Body) && i < len(claudeBuiltinToolVersions)-1 {
+				notes = append(notes, version+" 被拒绝，回退旧版本")
+				nextVersion = true
 				break
 			}
-			messages = append(append([]any(nil), messages...), map[string]any{"role": "assistant", "content": content})
-			body["messages"] = messages
-			if container := getMap(parsed.Raw, "container"); container != nil {
-				if id := getString(container, "id"); id != "" {
-					body["container"] = id
+			parsed = parseClaude(res.Body)
+			// pause_turn：按官方要求把暂停响应原样追加为 assistant 消息后继续请求，
+			// 并复用响应返回的 container id。
+			messages := userMessages
+			for pause := 0; parsed.StopReason == "pause_turn" && res.Err == nil && res.statusOK() && pause < 4; pause++ {
+				content := getSlice(parsed.Raw, "content")
+				if len(content) == 0 {
+					break
 				}
+				messages = append(append([]any(nil), messages...), map[string]any{"role": "assistant", "content": content})
+				body["messages"] = messages
+				if container := getMap(parsed.Raw, "container"); container != nil {
+					if id := getString(container, "id"); id != "" {
+						body["container"] = id
+					}
+				}
+				res = r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.builtinToolTimeout())
+				if res.Err != nil || !res.statusOK() {
+					break
+				}
+				next := parseClaude(res.Body)
+				mergeClaudeResults(&parsed, next)
+				notes = append(notes, fmt.Sprintf("pause_turn 续传 %d", pause+1))
 			}
-			res = r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.builtinToolTimeout())
-			if res.Err != nil || !res.statusOK() {
+			reason := claudeCodeToolRetryReason(parsed)
+			if reason == "" || res.Err != nil || !res.statusOK() || attempt == builtinClaudeCodeToolRetries {
 				break
 			}
-			next := parseClaude(res.Body)
-			mergeClaudeResults(&parsed, next)
-			notes = append(notes, fmt.Sprintf("pause_turn 续传 %d", pause+1))
+			delay := r.builtinCodeRetryDelay(attempt)
+			notes = append(notes, fmt.Sprintf("code_execution 返回 %s，%dms 后重试 %d/%d",
+				reason, delay.Milliseconds(), attempt+1, builtinClaudeCodeToolRetries))
+			select {
+			case <-time.After(delay):
+			case <-r.ctx.Done():
+			}
+			if r.ctx.Err() != nil {
+				break
+			}
+		}
+		if nextVersion {
+			continue
 		}
 		break
 	}
@@ -265,6 +290,52 @@ func (r *modelRun) builtinClaudeCode() {
 	checks := r.builtinCodeChecks(res, toolInvoked, evidence, strings.Join(outputs, "\n"), r.lastText, "")
 	r.add(checks...)
 	r.record(res, builtinToolCaseID, "内置工具调用：Claude code_execution", GroupHosted, r.lastText, checks...)
+}
+
+// claudeCodeToolRetryReason 仅在代码执行工具全部返回瞬时错误、且没有任何
+// 执行输出时才返回可重试的错误码；混合结果或工具正常执行时不重试。
+func claudeCodeToolRetryReason(parsed claudeResult) string {
+	if len(parsed.CodeResults) == 0 {
+		return ""
+	}
+	reason := ""
+	for _, result := range parsed.CodeResults {
+		if result.Stdout != "" || result.Stderr != "" || result.HasReturn || result.OutcomeError == "" {
+			return ""
+		}
+		switch strings.ToLower(result.OutcomeError) {
+		case "too_many_requests", "overloaded", "rate_limited", "unavailable",
+			"internal_error", "service_unavailable", "timeout",
+			"execution_time_exceeded", "sample_timeout":
+			reason = result.OutcomeError
+		default:
+			return ""
+		}
+	}
+	return reason
+}
+
+func (r *modelRun) builtinCodeRetryDelay(attempt int) time.Duration {
+	base := r.cfg.Retry.BackoffMs
+	if base <= 0 {
+		base = 800
+	}
+	max := r.cfg.Retry.MaxBackoffMs
+	if max <= 0 {
+		max = 5000
+	}
+	delay := base
+	for i := 0; i < attempt; i++ {
+		delay *= 2
+		if delay >= max {
+			delay = max
+			break
+		}
+	}
+	if delay > max {
+		delay = max
+	}
+	return time.Duration(delay) * time.Millisecond
 }
 
 func (r *modelRun) builtinOpenAICode() {

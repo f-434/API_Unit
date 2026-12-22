@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"apiunit/internal/engine"
 	"apiunit/internal/model"
 )
 
@@ -433,4 +434,79 @@ func TestBuiltinClaudePauseTurnResume(t *testing.T) {
 		t.Fatalf("calls=%d", calls)
 	}
 	assertBuiltinChecksPassed(t, report)
+}
+
+func TestBuiltinClaudeCodeToolRateLimitRetry(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			_, _ = w.Write([]byte(`{
+				"id":"msg_rl","model":"claude-opus-5-5","stop_reason":"end_turn",
+				"content":[
+					{"type":"server_tool_use","id":"srvtoolu_1","name":"bash_code_execution","input":{"command":"python3 -c 'print(320988850)'"}},
+					{"type":"bash_code_execution_tool_result","tool_use_id":"srvtoolu_1","content":{"type":"bash_code_execution_tool_result_error","error_code":"too_many_requests"}},
+					{"type":"text","text":"320988850"}
+				]
+			}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"id":"msg_ok","model":"claude-opus-5-5","stop_reason":"end_turn",
+			"content":[
+				{"type":"server_tool_use","id":"srvtoolu_2","name":"bash_code_execution","input":{"command":"python3 -c 'print(320988850)'"}},
+				{"type":"bash_code_execution_tool_result","tool_use_id":"srvtoolu_2","content":{"type":"bash_code_execution_result","stdout":"320988850\n","stderr":"","return_code":0}},
+				{"type":"text","text":"320988850"}
+			]
+		}`))
+	}))
+	defer srv.Close()
+
+	st, targetID := testStore(t)
+	if err := st.SaveTarget(&model.Target{ID: targetID, Name: "mock-claude", BaseURL: srv.URL, Protocol: model.ProtocolClaude}, "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	report := runModuleWith(t, st, targetID, Config{
+		Targets: []TargetSpec{{TargetID: targetID, Models: []string{"claude-opus-5-5"}, Protocol: "claude"}},
+		Retry:   engine.RetryPolicy{BackoffMs: 1, MaxBackoffMs: 5},
+		Checks:  ChecksConfig{BuiltinTool: true},
+	})
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Fatalf("calls=%d, want 2", got)
+	}
+	assertBuiltinChecksPassed(t, report)
+}
+
+func TestBuiltinClaudeCodeToolNonRetryableError(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id":"msg_bad","model":"claude-opus-5-5","stop_reason":"end_turn",
+			"content":[
+				{"type":"server_tool_use","id":"srvtoolu_1","name":"bash_code_execution","input":{"command":"bad"}},
+				{"type":"bash_code_execution_tool_result","tool_use_id":"srvtoolu_1","content":{"type":"bash_code_execution_tool_result_error","error_code":"invalid_tool_input"}},
+				{"type":"text","text":"320988850"}
+			]
+		}`))
+	}))
+	defer srv.Close()
+
+	st, targetID := testStore(t)
+	if err := st.SaveTarget(&model.Target{ID: targetID, Name: "mock-claude", BaseURL: srv.URL, Protocol: model.ProtocolClaude}, "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	report := runModuleWith(t, st, targetID, Config{
+		Targets: []TargetSpec{{TargetID: targetID, Models: []string{"claude-opus-5-5"}, Protocol: "claude"}},
+		Retry:   engine.RetryPolicy{BackoffMs: 1, MaxBackoffMs: 5},
+		Checks:  ChecksConfig{BuiltinTool: true},
+	})
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("calls=%d, want 1", got)
+	}
+	if bt3 := findCheck(report.Models[0].Checks, "BT3"); bt3 == nil || bt3.Status != StatusFail {
+		t.Fatalf("BT3=%+v", bt3)
+	}
 }
