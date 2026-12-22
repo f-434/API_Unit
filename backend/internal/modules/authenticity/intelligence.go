@@ -110,7 +110,7 @@ func (r *modelRun) runIntelligenceScene(index, total int, subject string) intelS
 
 	thinkingLevel := r.cfg.Intelligence.ThinkingLevel
 	res, text, finish, retryNote, thinkingApplied := r.intelGenerateWithRetry(
-		intelSystemPrompt, prompt, r.cfg.Intelligence.MaxTokens, *r.cfg.Intelligence.Temperature, thinkingLevel,
+		intelSystemPrompt, prompt, r.cfg.Intelligence.MaxTokens, *r.cfg.Intelligence.Temperature, thinkingLevel, caseID,
 	)
 	r.lastText = text
 	r.lastFinish = finish
@@ -182,8 +182,8 @@ func intelligencePrompts(cfg IntelligenceConfig) []string {
 
 // intelGenerateWithRetry 在输出被截断时用更高的输出上限重试一次，
 // 并返回本次采用的结果、重试说明与实际是否应用了思考等级。
-func (r *modelRun) intelGenerateWithRetry(systemPrompt, prompt string, maxTokens int, temperature float64, thinkingLevel string) (httpResult, string, string, string, bool) {
-	res, text, finish, note, applied, usedMax, hitCeiling := r.intelGenerateSafe(systemPrompt, prompt, maxTokens, temperature, thinkingLevel)
+func (r *modelRun) intelGenerateWithRetry(systemPrompt, prompt string, maxTokens int, temperature float64, thinkingLevel, caseID string) (httpResult, string, string, string, bool) {
+	res, text, finish, note, applied, usedMax, hitCeiling := r.intelGenerateSafe(systemPrompt, prompt, maxTokens, temperature, thinkingLevel, caseID)
 	retryNote := note
 	if finishTruncated(finish) && !hitCeiling && usedMax > 0 && usedMax < intelMaxTokensCap {
 		retryMax := usedMax * 2
@@ -196,7 +196,7 @@ func (r *modelRun) intelGenerateWithRetry(systemPrompt, prompt string, maxTokens
 			retryLevel = ""
 		}
 		retryRes, retryText, retryFinish, retryFallback, retryApplied, retryUsedMax, _ := r.intelGenerateSafe(
-			systemPrompt, prompt, retryMax, temperature, retryLevel,
+			systemPrompt, prompt, retryMax, temperature, retryLevel, caseID,
 		)
 		// 只在重试确实拿到不更短的输出时替换，避免第二次返回空内容把
 		// 第一次的可预览片段覆盖掉。
@@ -216,9 +216,9 @@ func (r *modelRun) intelGenerateWithRetry(systemPrompt, prompt string, maxTokens
 // （例如早期 Claude）单次输出上限只有 8K/4K，直接把默认的 16K 发过去
 // 会得到 400；回退后仍能完成生成。思考参数被上游拒绝时退回不指定等级。
 // 返回值：响应/正文/结束原因/说明/是否应用思考等级/实际请求上限/是否触发过上限回退。
-func (r *modelRun) intelGenerateSafe(systemPrompt, prompt string, maxTokens int, temperature float64, thinkingLevel string) (httpResult, string, string, string, bool, int, bool) {
+func (r *modelRun) intelGenerateSafe(systemPrompt, prompt string, maxTokens int, temperature float64, thinkingLevel, caseID string) (httpResult, string, string, string, bool, int, bool) {
 	attemptMax := maxTokens
-	res, text, finish, applied, usedMax := r.intelGenerate(systemPrompt, prompt, attemptMax, temperature, thinkingLevel)
+	res, text, finish, applied, usedMax := r.intelGenerate(systemPrompt, prompt, attemptMax, temperature, thinkingLevel, caseID)
 	hitCeiling := false
 	for _, fallback := range []int{8192, 4096} {
 		if res.Status != 400 || !tokenLimitRejected(res.Body) {
@@ -229,14 +229,14 @@ func (r *modelRun) intelGenerateSafe(systemPrompt, prompt string, maxTokens int,
 		}
 		attemptMax = fallback
 		hitCeiling = true
-		res, text, finish, applied, usedMax = r.intelGenerate(systemPrompt, prompt, attemptMax, temperature, thinkingLevel)
+		res, text, finish, applied, usedMax = r.intelGenerate(systemPrompt, prompt, attemptMax, temperature, thinkingLevel, caseID)
 	}
 	note := ""
 	if thinkingLevel != "" && applied && (res.Status == 400 || res.Status == 422) && intelThinkingParamRejected(res.Body) {
 		// 回退时使用调用方原始/已验证的 attemptMax，避免把思考模式自动抬高的
 		// max_tokens 带入非思考重试。
 		fallbackRes, fallbackText, fallbackFinish, fallbackApplied, fallbackMax := r.intelGenerate(
-			systemPrompt, prompt, attemptMax, temperature, "",
+			systemPrompt, prompt, attemptMax, temperature, "", caseID,
 		)
 		if fallbackRes.Err == nil && fallbackRes.statusOK() {
 			note = fmt.Sprintf("思考等级 %s 被上游拒绝，已回退为不指定", thinkingLevel)
@@ -262,7 +262,7 @@ func tokenLimitRejected(body []byte) bool {
 
 // intelGenerate 按协议发送一次生成请求，并返回响应、正文、结束原因、
 // 本次请求是否实际写入了思考等级参数，以及请求体实际使用的输出上限。
-func (r *modelRun) intelGenerate(systemPrompt, prompt string, maxTokens int, temperature float64, thinkingLevel string) (httpResult, string, string, bool, int) {
+func (r *modelRun) intelGenerate(systemPrompt, prompt string, maxTokens int, temperature float64, thinkingLevel, caseID string) (httpResult, string, string, bool, int) {
 	switch r.protocolName {
 	case model.ProtocolClaude:
 		cfg := ChallengeConfig{MaxTokens: maxTokens, Temperature: &temperature}
@@ -276,7 +276,7 @@ func (r *modelRun) intelGenerate(systemPrompt, prompt string, maxTokens int, tem
 		res := r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.timeout())
 		r.observe(res)
 		parsed := parseClaude(res.Body)
-		r.captureClaude(parsed)
+		r.captureClaude(parsed, caseID)
 		return res, parsed.Text, parsed.StopReason, applied, usedMax
 	case model.ProtocolGemini:
 		body := intelGeminiBodyWithThinking(r.job.model, systemPrompt, prompt, maxTokens, temperature, thinkingLevel)

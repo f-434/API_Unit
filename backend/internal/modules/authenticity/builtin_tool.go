@@ -217,7 +217,7 @@ func (r *modelRun) builtinClaudeCode() {
 		break
 	}
 	r.observe(res)
-	r.captureClaude(parsed)
+	r.captureClaude(parsed, builtinToolCaseID)
 	if skip, reason := builtinUnsupportedReason(res, r.protocolName); skip {
 		r.builtinSkipped(res, "内置工具调用：Claude code_execution", reason)
 		return

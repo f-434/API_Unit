@@ -19,10 +19,10 @@ const (
 	advisorDefaultModel            = "claude-opus-5-5"
 	advisorDefaultMaxUses          = 3
 	advisorDefaultAdvisorMaxTokens = 4096
-	advisorDefaultMaxTokens        = 16000
+	advisorDefaultMaxTokens        = 4096
 	advisorDefaultBetaHeader       = "advisor-tool-2026-03-01"
 	advisorDefaultAnthropicVersion = "2026-10-21"
-	advisorDefaultPrompt           = "帮我设计一个高并发 Go Worker Pool，需要支持优雅关闭、任务重试和动态扩容。"
+	advisorDefaultPrompt           = "请先咨询 advisor：Go Worker Pool 优雅关闭的关键要点是什么？然后用不超过 3 条要点回答。"
 )
 
 var (
@@ -261,23 +261,28 @@ func (r *modelRun) runClaudeAdvisor() {
 	headers["anthropic-version"] = cfg.AnthropicVersion
 	headers["anthropic-beta"] = joinBeta(headers["anthropic-beta"], cfg.BetaHeader)
 
+	// 当前 advisor_20260301 工具定义不再接受 max_tokens（会返回
+	// "Extra inputs are not permitted"）；配置字段继续保留用于兼容旧配置。
+	prompt := cfg.Prompt
+	if cfg.ToolName != advisorDefaultToolName && prompt == advisorDefaultPrompt {
+		prompt = strings.Replace(prompt, advisorDefaultToolName, cfg.ToolName, 1)
+	}
 	body := map[string]any{
 		"model":      r.job.model,
 		"max_tokens": cfg.MaxTokens,
 		"tools": []any{map[string]any{
-			"type":       cfg.ToolType,
-			"name":       cfg.ToolName,
-			"model":      cfg.AdvisorModel,
-			"max_uses":   cfg.MaxUses,
-			"max_tokens": cfg.AdvisorMaxTokens,
+			"type":     cfg.ToolType,
+			"name":     cfg.ToolName,
+			"model":    cfg.AdvisorModel,
+			"max_uses": cfg.MaxUses,
 		}},
-		"messages": []any{map[string]any{"role": "user", "content": cfg.Prompt}},
+		"messages": []any{map[string]any{"role": "user", "content": prompt}},
 	}
 
 	res := r.postWithRetry(r.ctx, r.endpoint, headers, body, r.timeout())
 	r.observe(res)
 	parsed, info := parseAdvisorResponse(res.Body, cfg.ToolName)
-	r.captureClaude(parsed)
+	r.captureClaude(parsed, advisorCaseID)
 
 	meta := map[string]any{
 		"advisor":                 true,
@@ -286,10 +291,11 @@ func (r *modelRun) runClaudeAdvisor() {
 		"advisorModel":            cfg.AdvisorModel,
 		"advisorMaxUses":          cfg.MaxUses,
 		"advisorMaxTokens":        cfg.AdvisorMaxTokens,
+		"advisorMaxTokensSent":    false,
 		"advisorRequestMaxTokens": cfg.MaxTokens,
 		"advisorBeta":             cfg.BetaHeader,
 		"advisorAnthropicVersion": cfg.AnthropicVersion,
-		"advisorPrompt":           cfg.Prompt,
+		"advisorPrompt":           prompt,
 		"advisorServerToolUses":   info.ServerToolUses,
 		"advisorResultFound":      info.ResultFound,
 		"advisorResultKind":       info.ResultKind,

@@ -19,7 +19,7 @@ func (r *modelRun) runClaudeSignature() {
 	round1 := r.claudeSignatureRound1(prompt)
 	res, parsed, prompt, thinkingMode, fallback := round1.res, round1.parsed, round1.prompt, round1.mode, round1.fallback
 	r.observe(res)
-	r.captureClaude(parsed)
+	r.captureClaude(parsed, "sig.claude.turn1")
 
 	tool, args, funcOK := claudeSignatureToolCall(parsed)
 	sig := claudeThinkingSignature(parsed.Content)
@@ -86,7 +86,7 @@ func (r *modelRun) runClaudeSignature() {
 	// 真实 signature 回放。
 	validRes := r.claudeSignatureReplay(prompt, assistant, tool, string(rawResult), thinkingMode)
 	r.observe(validRes)
-	r.captureClaude(parseClaude(validRes.Body))
+	r.captureClaude(parseClaude(validRes.Body), "sig.claude.turn2.valid")
 	validChecks := evaluateValidReplay(validRes, r.lastText, "sig.claude.turn2.valid")
 	r.add(validChecks...)
 	r.record(validRes, "sig.claude.turn2.valid", "思维签名：Claude 真实 signature 回放", GroupSignature, r.lastText, validChecks...)
@@ -108,7 +108,7 @@ func (r *modelRun) runClaudeSignature() {
 	}
 	tamperRes := r.claudeSignatureReplay(prompt, tampered, tool, string(rawResult), thinkingMode)
 	r.observe(tamperRes)
-	r.captureClaude(parseClaude(tamperRes.Body))
+	r.captureClaude(parseClaude(tamperRes.Body), "sig.claude.turn2.tamper")
 	tamperChecks := evaluateTamperedReplay(tamperRes, model.ProtocolClaude, "sig.claude.turn2.tamper")
 	r.add(tamperChecks...)
 	r.record(tamperRes, "sig.claude.turn2.tamper", "思维签名：Claude 伪造 signature 回放", GroupSignature, "", tamperChecks...)

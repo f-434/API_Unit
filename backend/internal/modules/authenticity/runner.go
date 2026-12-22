@@ -47,12 +47,18 @@ type modelRun struct {
 	lastThinking     []string
 	lastThoughtSigs  []string
 	lastThoughtParts int
-	lastGrounding    []any
-	lastWebQueries   []string
-	lastCaseID       string
-	challengePrompt  string
-	lastSuccess      bool
-	errorMsg         string
+	// Claude 的 thinking 证据需要跨请求累计：能力挑战第 2 轮、篡改回放等
+	// 后续响应不会携带 thinking/signature，不能覆盖前面已经观察到的证据。
+	claudeThinkingBlocks     int
+	claudeThinkingSignatures int
+	claudeThinkingTokens     int
+	claudeThinkingCaseID     string
+	lastGrounding            []any
+	lastWebQueries           []string
+	lastCaseID               string
+	challengePrompt          string
+	lastSuccess              bool
+	errorMsg                 string
 
 	// sourceSamples 保存本次运行中所有成功（2xx）响应的样本。来源识别只使用
 	// 成功响应，避免最后一次请求失败时用错误体误判来源；同时保留产生证据的
@@ -171,6 +177,15 @@ func runModel(ctx context.Context, sess *engine.Session, st *store.Store, cfg *C
 	if len(cfg.CustomProbes) > 0 {
 		r.stage("自定义探针")
 		r.runCustomProbes()
+	}
+	// Claude 的 thinking 特征可能只在思维签名/智力测试/内置工具等后续阶段
+	// 才被观察到，因此把 P4-3 放到所有探针结束后再判定，避免误报“未观察到”。
+	if cfg.Checks.Identity && r.protocolName == model.ProtocolClaude {
+		caseID := r.claudeThinkingCaseID
+		if caseID == "" {
+			caseID = r.lastCaseID
+		}
+		r.add(r.featureGateCheck(caseID))
 	}
 
 	rep.Source = r.source
@@ -627,7 +642,7 @@ func (r *modelRun) runPing() {
 		res = r.postWithRetry(r.ctx, r.endpoint, r.headers, req, r.timeout())
 		r.observe(res)
 		parsed := parseClaude(res.Body)
-		r.captureClaude(parsed)
+		r.captureClaude(parsed, caseID)
 	case model.ProtocolGemini:
 		req := geminiBody(r.job.model, []any{
 			map[string]any{"role": "user", "parts": []any{map[string]any{"text": "ping"}}},
@@ -702,7 +717,7 @@ func (r *modelRun) captureOpenAI(res openAIChatResult) {
 	}
 }
 
-func (r *modelRun) captureClaude(res claudeResult) {
+func (r *modelRun) captureClaude(res claudeResult, caseID string) {
 	if res.ID != "" {
 		r.lastID = res.ID
 	}
@@ -720,6 +735,16 @@ func (r *modelRun) captureClaude(res claudeResult) {
 	}
 	r.lastSignatures = res.Signatures
 	r.lastThinking = res.Thinking
+	hasThinkingEvidence := len(res.Signatures) > 0 || res.ThinkingBlocks > 0 ||
+		(res.Usage.Reported && res.Usage.Reasoning > 0)
+	if hasThinkingEvidence && caseID != "" && r.claudeThinkingCaseID == "" {
+		r.claudeThinkingCaseID = caseID
+	}
+	r.claudeThinkingBlocks += res.ThinkingBlocks
+	r.claudeThinkingSignatures += len(res.Signatures)
+	if res.Usage.Reported && res.Usage.Reasoning > 0 {
+		r.claudeThinkingTokens += res.Usage.Reasoning
+	}
 }
 
 func (r *modelRun) captureGemini(res geminiResult) {

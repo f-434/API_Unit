@@ -228,13 +228,12 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
     ] },
     { path: 'advisor.advisorModel', label: '顾问模型', type: 'text', defaultValue: 'claude-opus-5-5', span: 6 },
     { path: 'advisor.maxUses', label: 'Advisor max_uses', type: 'number', min: 1, max: 20, defaultValue: 3, span: 4 },
-    { path: 'advisor.advisorMaxTokens', label: '顾问 max_tokens', type: 'number', min: 1024, max: 32768, step: 1024, defaultValue: 4096, span: 4 },
-    { path: 'advisor.maxTokens', label: '主模型 max_tokens', type: 'number', min: 1024, max: 32768, step: 1024, defaultValue: 16000, span: 4 },
+    { path: 'advisor.maxTokens', label: '主模型 max_tokens', type: 'number', min: 1024, max: 32768, step: 1024, defaultValue: 4096, span: 4 },
     { path: 'advisor.toolType', label: '工具 type', type: 'text', defaultValue: 'advisor_20260301', span: 6 },
     { path: 'advisor.toolName', label: '工具 name', type: 'text', defaultValue: 'advisor', span: 6 },
     { path: 'advisor.betaHeader', label: 'anthropic-beta', type: 'text', defaultValue: 'advisor-tool-2026-03-01', span: 6 },
     { path: 'advisor.anthropicVersion', label: 'anthropic-version', type: 'text', defaultValue: '2026-10-21', span: 6 },
-    { path: 'advisor.prompt', label: '提示词', type: 'textarea', defaultValue: '帮我设计一个高并发 Go Worker Pool，需要支持优雅关闭、任务重试和动态扩容。', span: 24 },
+    { path: 'advisor.prompt', label: '提示词', type: 'textarea', defaultValue: '请先咨询 advisor：Go Worker Pool 优雅关闭的关键要点是什么？然后用不超过 3 条要点回答。', span: 24 },
     ...RETRY_FIELDS,
   ],
   image_detection: [
@@ -318,7 +317,7 @@ const MODULE_SECTIONS: Record<string, FieldSection[]> = {
       'builtinTool.thinkingLevel', 'builtinTool.timeoutMs',
     ], when: get => !!get('checks.builtinTool') },
     { title: 'Claude Advisor Tool 参数', paths: [
-      'advisor.advisorModel', 'advisor.maxUses', 'advisor.advisorMaxTokens', 'advisor.maxTokens',
+      'advisor.advisorModel', 'advisor.maxUses', 'advisor.maxTokens',
       'advisor.toolType', 'advisor.toolName', 'advisor.betaHeader', 'advisor.anthropicVersion', 'advisor.prompt',
     ], when: get => !!get('checks.advisor') },
     { title: '智力测试参数', paths: [

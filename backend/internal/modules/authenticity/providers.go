@@ -61,6 +61,7 @@ type claudeResult struct {
 	ServerToolUses []claudeServerToolUse
 	CodeResults    []claudeCodeExecutionResult
 	Thinking       []string
+	ThinkingBlocks int
 	Signatures     []string
 	StopReason     string
 	Usage          usageInfo
@@ -232,22 +233,35 @@ func parseClaude(raw []byte) claudeResult {
 				out.CodeResults = append(out.CodeResults, *result)
 			}
 		case "thinking":
+			out.ThinkingBlocks++
 			if s := getString(block, "thinking"); s != "" {
 				out.Thinking = append(out.Thinking, s)
 			}
 			if s := getString(block, "signature"); s != "" {
 				out.Signatures = append(out.Signatures, s)
 			}
+		case "redacted_thinking":
+			if getString(block, "data") != "" {
+				out.ThinkingBlocks++
+			}
 		}
 	}
 	u := getMap(out.Raw, "usage")
 	if u != nil {
+		input := getInt(u, "input_tokens")
+		cacheRead := getInt(u, "cache_read_input_tokens")
+		cacheWrite := getInt(u, "cache_creation_input_tokens")
+		output := getInt(u, "output_tokens")
+		// Anthropic 的 input_tokens 不包含缓存读取/写入的 Token；Prompt 按
+		// 总输入计，便于与本地分词器和缓存边界检查保持一致。
+		prompt := input + cacheRead + cacheWrite
 		out.Usage = usageInfo{
-			Prompt:     getInt(u, "input_tokens"),
-			Completion: getInt(u, "output_tokens"),
-			Total:      getInt(u, "input_tokens") + getInt(u, "output_tokens"),
-			Cached:     getInt(u, "cache_read_input_tokens"),
-			CacheWrite: getInt(u, "cache_creation_input_tokens"),
+			Prompt:     prompt,
+			Completion: output,
+			Total:      prompt + output,
+			Cached:     cacheRead,
+			CacheWrite: cacheWrite,
+			Reasoning:  getInt(u, "output_tokens_details", "thinking_tokens"),
 			Reported:   true,
 		}
 	}
@@ -612,16 +626,27 @@ func claudeBody(modelName string, messages []any, system string, cfg ChallengeCo
 		}
 	}
 	if thinking {
+		applied := false
 		if claudeAdaptive(modelName) {
 			body["thinking"] = map[string]any{"type": "adaptive"}
-		} else if !strings.HasPrefix(normalizeModel(modelName), "claude-3") {
-			budget := 1024
-			if budget >= cfg.MaxTokens {
-				budget = cfg.MaxTokens / 2
+			if cfg.MaxTokens < 2048 {
+				body["max_tokens"] = 2048
 			}
-			if budget > 0 {
-				body["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
+			applied = true
+		} else if claudeIntelSupportsThinking(modelName) {
+			// 官方要求 budget_tokens >= 1024 且 max_tokens > budget_tokens；
+			// 默认能力挑战 max_tokens=512，这里自动抬高输出上限避免必被 400 拒绝。
+			const budget = 1024
+			if cfg.MaxTokens < budget+1024 {
+				body["max_tokens"] = budget + 1024
 			}
+			body["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
+			applied = true
+		}
+		if applied {
+			// 开启 thinking（含 adaptive）时官方只允许 temperature=1 或不传；
+			// 统一省略，避免携带默认 temperature=0 触发 400。
+			delete(body, "temperature")
 		}
 	}
 	return body

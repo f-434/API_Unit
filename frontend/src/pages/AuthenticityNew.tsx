@@ -61,7 +61,7 @@ const checkKeys: (keyof CheckState)[] = [
   'advisor', 'capability', 'hosted', 'builtinTool', 'intelligence', 'tokenizer',
 ]
 
-const defaultAdvisorPrompt = '帮我设计一个高并发 Go Worker Pool，需要支持优雅关闭、任务重试和动态扩容。'
+const defaultAdvisorPrompt = '请先咨询 advisor：Go Worker Pool 优雅关闭的关键要点是什么？然后用不超过 3 条要点回答。'
 const defaultBuiltinToolPrompt = 'Use the built-in code execution tool to calculate the sum of squares of integers from 1 through 987. Output only the integer.'
 const defaultBuiltinToolExpected = '320988850'
 
@@ -163,7 +163,6 @@ export default function AuthenticityNew() {
     }
     setIf('advAdvisorModel', a.advisorModel)
     setIf('advMaxUses', a.maxUses)
-    setIf('advAdvisorMaxTokens', a.advisorMaxTokens)
     setIf('advMaxTokens', a.maxTokens)
     setIf('advToolType', a.toolType)
     setIf('advToolName', a.toolName)
@@ -305,8 +304,7 @@ export default function AuthenticityNew() {
           toolName: v.advToolName || undefined,
           advisorModel: v.advAdvisorModel || undefined,
           maxUses: Number(v.advMaxUses || 3),
-          advisorMaxTokens: Number(v.advAdvisorMaxTokens || 4096),
-          maxTokens: Number(v.advMaxTokens || 16000),
+          maxTokens: Number(v.advMaxTokens || 4096),
           prompt: v.advPrompt || undefined,
           betaHeader: v.advBeta || undefined,
           anthropicVersion: v.advAnthropicVersion || undefined,
@@ -352,8 +350,7 @@ export default function AuthenticityNew() {
           intelMathTasks: ['count_3_5_9'], intelThinkingLevel: '',
           advAdvisorModel: 'claude-opus-5-5',
           advMaxUses: 3,
-          advAdvisorMaxTokens: 4096,
-          advMaxTokens: 16000,
+          advMaxTokens: 4096,
           advToolType: 'advisor_20260301',
           advToolName: 'advisor',
           advBeta: 'advisor-tool-2026-03-01',
@@ -463,11 +460,6 @@ export default function AuthenticityNew() {
                 <Col xs={12} lg={4}>
                   <Form.Item name="advMaxUses" label="max_uses" style={{ marginBottom: 0 }}>
                     <InputNumber min={1} max={20} style={{ width: '100%' }} />
-                  </Form.Item>
-                </Col>
-                <Col xs={12} lg={6}>
-                  <Form.Item name="advAdvisorMaxTokens" label="顾问 max_tokens" style={{ marginBottom: 0 }}>
-                    <InputNumber min={1024} max={32768} step={1024} style={{ width: '100%' }} />
                   </Form.Item>
                 </Col>
                 <Col xs={12} lg={6}>

@@ -104,6 +104,7 @@ func (r *modelRun) fingerprintClaudeUnknownModel() {
 		Type  string `json:"type"`
 		Error struct {
 			Type    string `json:"type"`
+			Code    string `json:"code"`
 			Message string `json:"message"`
 		} `json:"error"`
 	}
@@ -112,11 +113,21 @@ func (r *modelRun) fingerprintClaudeUnknownModel() {
 	ok := res.Status == http.StatusNotFound && parsed.Type == "error" &&
 		parsed.Error.Type == "not_found_error" &&
 		strings.HasPrefix(strings.TrimSpace(msg), "model:") && strings.Contains(msg, probeClaudeModel)
+	// New API 等中转会先校验模型是否已配置，未知模型不会转发到官方；
+	// 这是网关层拦截，不能据此判模型指纹失败。
+	gatewayIntercept := res.Status == http.StatusNotFound &&
+		(parsed.Error.Code == "model_not_found" ||
+			strings.EqualFold(strings.TrimSpace(parsed.Error.Type), "new_api_error") ||
+			strings.Contains(strings.ToLower(msg), "not configured for any group"))
 	status := StatusFail
-	evidence := fmt.Sprintf("HTTP %d; type=%q error.type=%q message=%q", res.Status, parsed.Type, parsed.Error.Type, truncateText(msg, 300))
+	evidence := fmt.Sprintf("HTTP %d; type=%q error.type=%q code=%q message=%q",
+		res.Status, parsed.Type, parsed.Error.Type, parsed.Error.Code, truncateText(msg, 300))
 	if ok {
 		status = StatusPass
 		evidence = "匹配 Anthropic 官方 not_found_error 结构"
+	} else if gatewayIntercept {
+		status = StatusWarn
+		evidence += "（中转网关拦截了未知模型请求，未到达官方，无法确认官方指纹）"
 	} else if res.Status == http.StatusNotFound && parsed.Error.Type == "not_found_error" {
 		status = StatusWarn
 		evidence += "（404 结构部分匹配，但消息不符合官方格式）"
@@ -155,18 +166,26 @@ func (r *modelRun) fingerprintClaudeUnknownBeta() {
 	}
 	_ = json.Unmarshal(res.Body, &parsed)
 	msg := parsed.Error.Message
-	ok := res.Status >= 400 && res.Status < 500 && parsed.Type == "error" &&
-		parsed.Error.Type == "invalid_request_error" &&
-		strings.Contains(msg, "Unexpected value") && strings.Contains(msg, probeBeta) &&
-		strings.Contains(msg, "anthropic-beta")
+	// 部分中转会把上游错误信封的 error.type 改写成空值（Go 序列化后是
+	// "<nil>"），但官方校验文案会原样保留；与 Gemini 指纹一致，文案是
+	// 稳定指纹，信封字段缺失/被改写时不直接判失败。
+	errorTypeOK := parsed.Error.Type == "invalid_request_error" || claudeErrorTypeMissing(parsed.Error.Type)
+	messageMentionsBeta := strings.Contains(msg, "Unexpected value") &&
+		strings.Contains(msg, probeBeta) && strings.Contains(msg, "anthropic-beta")
+	ok := res.Status >= 400 && res.Status < 500 && parsed.Type == "error" && messageMentionsBeta
 	status := StatusFail
 	evidence := fmt.Sprintf("HTTP %d; type=%q error.type=%q message=%q", res.Status, parsed.Type, parsed.Error.Type, truncateText(msg, 300))
 	if ok {
 		status = StatusPass
 		evidence = "匹配 Anthropic 官方 beta 校验错误"
-	} else if res.Status >= 400 && res.Status < 500 && parsed.Error.Type == "invalid_request_error" {
+		if parsed.Error.Type != "invalid_request_error" {
+			evidence += fmt.Sprintf("（网关改写信封：error.type=%q）", parsed.Error.Type)
+		}
+	} else if res.Status >= 400 && res.Status < 500 &&
+		((parsed.Type == "error" && errorTypeOK) ||
+			strings.Contains(msg, "anthropic-beta") || strings.Contains(msg, probeBeta)) {
 		status = StatusWarn
-		evidence += "（4xx 结构部分匹配，但文案不符合官方格式）"
+		evidence += "（4xx 部分匹配，但结构或文案不符合官方格式）"
 	}
 	c := CheckReport{
 		ID: id, Group: GroupFingerprint, Name: "未知 anthropic-beta 应返回官方校验错误",
@@ -626,7 +645,10 @@ func (r *modelRun) runIdentity() {
 	}
 
 	r.add(responseIDCheck(r.protocolName, r.lastID, r.lastCaseID))
-	r.add(r.featureGateCheck(r.lastCaseID))
+	// Claude 的 P4-3 需要等思维签名等后续阶段完成后统一判定。
+	if r.protocolName != model.ProtocolClaude {
+		r.add(r.featureGateCheck(r.lastCaseID))
+	}
 }
 
 func responseIDCheck(proto model.Protocol, id, caseID string) CheckReport {
@@ -662,10 +684,24 @@ func (r *modelRun) featureGateCheck(caseID string) CheckReport {
 		if !claimed {
 			return CheckReport{ID: id, Group: GroupIdentity, Name: name, Status: StatusNA, Weight: WeightMetadata, Evidence: "Claude 3.x 未声称 thinking", CaseID: caseID}
 		}
-		if len(r.lastSignatures) > 0 {
-			return CheckReport{ID: id, Group: GroupIdentity, Name: name, Status: StatusPass, Weight: WeightMetadata, Evidence: fmt.Sprintf("thinking 签名 %d 个", len(r.lastSignatures)), CaseID: caseID}
+		if r.claudeThinkingSignatures > 0 || r.claudeThinkingBlocks > 0 {
+			parts := make([]string, 0, 3)
+			if r.claudeThinkingBlocks > 0 {
+				parts = append(parts, fmt.Sprintf("thinking 块 %d 个", r.claudeThinkingBlocks))
+			}
+			if r.claudeThinkingSignatures > 0 {
+				parts = append(parts, fmt.Sprintf("thinking 签名 %d 个", r.claudeThinkingSignatures))
+			}
+			if r.claudeThinkingTokens > 0 {
+				parts = append(parts, fmt.Sprintf("thinking_tokens=%d", r.claudeThinkingTokens))
+			}
+			return CheckReport{ID: id, Group: GroupIdentity, Name: name, Status: StatusPass, Weight: WeightMetadata, Evidence: strings.Join(parts, "；"), CaseID: caseID}
 		}
-		return CheckReport{ID: id, Group: GroupIdentity, Name: name, Status: StatusWarn, Weight: WeightMetadata, Evidence: "未观察到 thinking 签名；可能是网关剥离或模型不支持", CaseID: caseID}
+		evidence := "未观察到 thinking 签名；可能是网关剥离或模型不支持"
+		if r.claudeThinkingTokens > 0 {
+			evidence = fmt.Sprintf("usage 上报 thinking_tokens=%d，但响应未包含 thinking 块或签名（可能被网关剥离）", r.claudeThinkingTokens)
+		}
+		return CheckReport{ID: id, Group: GroupIdentity, Name: name, Status: StatusWarn, Weight: WeightMetadata, Evidence: evidence, CaseID: caseID}
 	case model.ProtocolGemini:
 		if geminiMajor(r.job.model) == 0 || geminiMajor(r.job.model) < 2 {
 			return CheckReport{ID: id, Group: GroupIdentity, Name: name, Status: StatusNA, Weight: WeightMetadata, Evidence: "未声称 thinking", CaseID: caseID}
@@ -809,6 +845,16 @@ func errorMessage(body []byte) string {
 		}
 	}
 	return string(body)
+}
+
+// claudeErrorTypeMissing 判断错误响应里的 error.type 是否被网关改写为
+// 空值（例如 Go 序列化 nil 得到的 "<nil>"）或直接缺失。
+func claudeErrorTypeMissing(t string) bool {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "", "<nil>", "nil", "null":
+		return true
+	}
+	return false
 }
 
 func absInt(v int) int {

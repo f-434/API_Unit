@@ -98,6 +98,8 @@ export default function Schedules() {
     }
     // Advisor 默认项按 advisor.<字段名> 动态映射，新增后端字段无需再改前端映射表。
     for (const [key, value] of Object.entries(adv)) {
+      // advisorMaxTokens 为兼容保留字段，当前官方工具定义已不再接收。
+      if (key === 'advisorMaxTokens') continue
       if (value !== undefined && value !== null && value !== '') {
         authenticityDefaults[`advisor.${key}`] = value
       }

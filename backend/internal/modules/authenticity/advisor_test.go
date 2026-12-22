@@ -28,7 +28,7 @@ func TestValidateAdvisorConfig(t *testing.T) {
 		cfg.Advisor.AdvisorModel != "claude-opus-5-5" ||
 		cfg.Advisor.MaxUses != 3 ||
 		cfg.Advisor.AdvisorMaxTokens != 4096 ||
-		cfg.Advisor.MaxTokens != 16000 ||
+		cfg.Advisor.MaxTokens != 4096 ||
 		cfg.Advisor.BetaHeader != "advisor-tool-2026-03-01" ||
 		cfg.Advisor.AnthropicVersion != "2026-10-21" ||
 		cfg.Advisor.Prompt == "" {
@@ -139,7 +139,7 @@ func TestAdvisorToolRunSuccess(t *testing.T) {
 	if gotHeaders.Get("x-api-key") != "sk-ant-test" {
 		t.Fatalf("x-api-key=%q", gotHeaders.Get("x-api-key"))
 	}
-	if gotBody["model"] != modelName || gotBody["max_tokens"] != float64(16000) {
+	if gotBody["model"] != modelName || gotBody["max_tokens"] != float64(4096) {
 		t.Fatalf("body model/max_tokens=%v/%v", gotBody["model"], gotBody["max_tokens"])
 	}
 	tools, _ := gotBody["tools"].([]any)
@@ -148,8 +148,11 @@ func TestAdvisorToolRunSuccess(t *testing.T) {
 	}
 	tool, _ := tools[0].(map[string]any)
 	if tool["type"] != "advisor_20260301" || tool["name"] != "advisor" || tool["model"] != "claude-opus-5-5" ||
-		tool["max_uses"] != float64(3) || tool["max_tokens"] != float64(4096) {
+		tool["max_uses"] != float64(3) {
 		t.Fatalf("tool=%v", tool)
+	}
+	if _, ok := tool["max_tokens"]; ok {
+		t.Fatalf("advisor tool must not send max_tokens: %v", tool)
 	}
 	if !strings.Contains(strings.TrimSpace(gotBody["messages"].([]any)[0].(map[string]any)["content"].(string)), "Go Worker Pool") {
 		t.Fatalf("unexpected prompt: %v", gotBody["messages"])
@@ -231,8 +234,11 @@ func TestAdvisorToolCustomParamsAndPlainResult(t *testing.T) {
 		t.Fatalf("anthropic-version=%q", gotHeaders.Get("anthropic-version"))
 	}
 	tool := gotBody["tools"].([]any)[0].(map[string]any)
-	if tool["type"] != "advisor_20260401" || tool["name"] != "advisor_v2" || tool["max_uses"] != float64(7) || tool["max_tokens"] != float64(8192) {
+	if tool["type"] != "advisor_20260401" || tool["name"] != "advisor_v2" || tool["max_uses"] != float64(7) {
 		t.Fatalf("custom tool=%v", tool)
+	}
+	if _, ok := tool["max_tokens"]; ok {
+		t.Fatalf("custom advisor tool must not send max_tokens: %v", tool)
 	}
 	if gotBody["max_tokens"] != float64(4096) {
 		t.Fatalf("max_tokens=%v", gotBody["max_tokens"])
@@ -412,5 +418,35 @@ func TestValidateAdvisorDisabledSkipsValidation(t *testing.T) {
 	})
 	if _, err := mod.Validate(raw); err != nil {
 		t.Fatalf("disabled advisor config must not block validation: %v", err)
+	}
+}
+
+func TestAdvisorDefaultPromptUsesCustomToolName(t *testing.T) {
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-5","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":1}}`))
+	}))
+	defer srv.Close()
+
+	st, targetID := testStore(t)
+	target, err := st.GetTarget(targetID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.BaseURL = srv.URL
+	target.Protocol = model.ProtocolClaude
+	if err := st.SaveTarget(&target.Target, "sk-ant-test"); err != nil {
+		t.Fatal(err)
+	}
+	_ = runModuleWith(t, st, targetID, Config{
+		Targets: []TargetSpec{{TargetID: targetID, Models: []string{"claude-sonnet-5"}, Protocol: "claude"}},
+		Checks:  ChecksConfig{Advisor: true},
+		Advisor: AdvisorConfig{ToolName: "advisor_v2"},
+	})
+	msg, _ := gotBody["messages"].([]any)[0].(map[string]any)["content"].(string)
+	if !strings.Contains(msg, "advisor_v2") || strings.Contains(msg, "咨询 advisor：") {
+		t.Fatalf("default prompt should target custom tool name, got %q", msg)
 	}
 }

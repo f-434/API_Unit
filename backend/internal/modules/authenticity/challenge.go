@@ -322,7 +322,7 @@ func (r *modelRun) challengeClaudeRound1(system, prompt string, thinking bool) (
 		parsed = parseClaude(res.Body)
 	}
 	r.observe(res)
-	r.captureClaude(parsed)
+	r.captureClaude(parsed, "cap.turn1")
 	if len(parsed.ToolUses) == 0 {
 		return toolCallInfo{}, res, parsed.Raw != nil, fallback
 	}
@@ -385,7 +385,7 @@ func (r *modelRun) challengeClaudeRound2(system, round1, round2 string, tool too
 	r.lastMessages = lastMessages
 	res := r.postWithRetry(r.ctx, r.endpoint, r.headers, claudeBody(r.job.model, messages, system, r.cfg.Challenge, false, false, false), r.timeout())
 	r.observe(res)
-	r.captureClaude(parseClaude(res.Body))
+	r.captureClaude(parseClaude(res.Body), "cap.turn2")
 	return res
 }
 

@@ -194,7 +194,7 @@ func (r *modelRun) runMathScene(index, total int, task intelMathTask) intelMathS
 	// 数学判定用温度 0，减少随机算术错误；与 SVG 生成共用输出上限与思考等级。
 	thinkingLevel := r.cfg.Intelligence.ThinkingLevel
 	res, text, finish, retryNote, thinkingApplied := r.intelGenerateWithRetry(
-		intelMathSystemPrompt, task.Prompt, r.cfg.Intelligence.MaxTokens, 0, thinkingLevel,
+		intelMathSystemPrompt, task.Prompt, r.cfg.Intelligence.MaxTokens, 0, thinkingLevel, caseID,
 	)
 	r.lastText = text
 	r.lastFinish = finish

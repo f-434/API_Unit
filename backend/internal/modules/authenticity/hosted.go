@@ -264,7 +264,7 @@ func (r *modelRun) hostedGenericClaude() {
 	res := r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.hostedTimeout())
 	r.observe(res)
 	parsed := parseClaude(res.Body)
-	r.captureClaude(parsed)
+	r.captureClaude(parsed, "hosted.claude")
 	search, encrypted, urls := claudeSearchInfo(res.Body)
 	checks := []CheckReport{
 		hostedHTTPCheck("H1", "工具调用请求返回 HTTP 200", res),
@@ -332,7 +332,7 @@ func (r *modelRun) hostedLegacyClaude() {
 	res := r.postWithRetry(r.ctx, r.endpoint, headers, body, r.hostedTimeout())
 	r.observe(res)
 	parsed := parseClaude(res.Body)
-	r.captureClaude(parsed)
+	r.captureClaude(parsed, "hosted.claude.legacy")
 	search, encrypted, urls := claudeSearchInfo(res.Body)
 	containerOK, skillOK, codeOK := claudeSkillInfo(res.Body)
 	keywordOK, keywordEvidence := legacyKeywordResult(r.lastText, r.hosted.Legacy.Keyword)
