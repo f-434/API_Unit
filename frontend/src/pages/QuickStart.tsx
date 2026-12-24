@@ -176,13 +176,6 @@ export default function QuickStart() {
         ]}
       />
       <div className="panel">
-        <div className="panel-title">一站式测试</div>
-        <Alert
-          type="info"
-          showIcon
-          style={{ marginBottom: 16 }}
-          message="URL 和 Key 仅在本次测试请求中使用，不会保存到上游列表或数据库。"
-        />
         <Form form={form} layout="vertical" initialValues={{ tokenFamilyPath: [] }}>
           <Row gutter={[14, 0]}>
             <Col xs={24} lg={12}>
