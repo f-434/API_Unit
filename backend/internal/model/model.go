@@ -210,10 +210,15 @@ type JudgeVerdict struct {
 }
 
 type CheckResult struct {
-	Check    Check  `json:"check"`
-	Matched  bool   `json:"matched"`
-	Evidence string `json:"evidence,omitempty"`
-	Decisive bool   `json:"decisive"`
+	Check     Check  `json:"check"`
+	Matched   bool   `json:"matched"`
+	Evidence  string `json:"evidence,omitempty"`
+	Decisive  bool   `json:"decisive"`
+	Status    string `json:"status,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	Step      string `json:"step,omitempty"`
+	StepName  string `json:"stepName,omitempty"`
+	BlockedBy string `json:"blockedBy,omitempty"`
 }
 
 // Item is one logical request. Streaming retries are folded into Attempts.

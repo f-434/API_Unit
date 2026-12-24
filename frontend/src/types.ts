@@ -238,6 +238,11 @@ export interface CheckResult {
   matched: boolean
   evidence?: string
   decisive: boolean
+  status?: string
+  reason?: string
+  step?: string
+  stepName?: string
+  blockedBy?: string
 }
 
 export interface Item {
@@ -694,6 +699,11 @@ export interface AuthenticityCheck {
   durationMs?: number
   caseId?: string
   repetition?: number
+  step?: string
+  stepName?: string
+  stepIntent?: string
+  reason?: string
+  blockedBy?: string
 }
 
 export interface AuthenticityDimension {

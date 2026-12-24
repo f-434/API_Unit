@@ -296,6 +296,13 @@ type CheckReport struct {
 	DurationMs int64  `json:"durationMs,omitempty"`
 	CaseID     string `json:"caseId,omitempty"`
 	Repetition int    `json:"repetition,omitempty"`
+	// 步骤化展示字段：用于前端把同一流程的检查项组织成步骤链，
+	// 并说明每一步的目的、结果、失败/未执行原因以及被哪一步阻塞。
+	Step       string `json:"step,omitempty"`
+	StepName   string `json:"stepName,omitempty"`
+	StepIntent string `json:"stepIntent,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	BlockedBy  string `json:"blockedBy,omitempty"`
 }
 
 type ChallengeReport struct {

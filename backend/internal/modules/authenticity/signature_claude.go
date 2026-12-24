@@ -27,45 +27,72 @@ func (r *modelRun) runClaudeSignature() {
 	if fallback != "" {
 		sigEvidence += "；" + fallback
 	}
+	sg3Reason := "thinking 块携带 signature"
+	if strings.TrimSpace(sig) == "" {
+		sg3Reason = "未返回 thinking 签名（模型可能不支持或中转剥离）"
+	}
 	sg3 := CheckReport{
 		ID: "SG3", Group: GroupSignature, Name: "thinking 块携带 signature",
-		Status: StatusPass, Weight: WeightCapability, Evidence: sigEvidence, CaseID: "sig.claude.turn1",
+		Status: StatusPass, Weight: WeightCapability, Evidence: sigEvidence, Reason: sg3Reason, CaseID: "sig.claude.turn1",
 	}
 	if strings.TrimSpace(sig) == "" {
 		// 模型不支持 thinking 或中转剥离签名时记 N/A，不判失败。
 		sg3.Status = StatusNA
-		sg3.Evidence = "未返回 thinking 签名（模型可能不支持或中转剥离）"
+		sg3.Evidence = sg3Reason
 	}
 	sg3b := CheckReport{
 		ID: "SG3b", Group: GroupSignature, Name: "thinking signature 格式合理",
 		Status: StatusNA, Weight: WeightMetadata,
-		Evidence: "无 signature", CaseID: "sig.claude.turn1",
+		Evidence: "无 signature", Reason: "未返回 thinking 签名，跳过格式校验", CaseID: "sig.claude.turn1",
 	}
 	if strings.TrimSpace(sig) != "" {
 		sg3b.Status = signatureFormatStatus(sig)
 		sg3b.Evidence = fmt.Sprintf("signature_len=%d", len(sig))
+		sg3b.Reason = "签名格式合理（仅含合法 base64 字符且长度充足）"
+		if sg3b.Status == StatusWarn {
+			sg3b.Reason = "签名格式异常（长度过短或包含非法字符）"
+		}
+	}
+	fallbackNote := ""
+	if fallback != "" {
+		fallbackNote = "；" + fallback
+	}
+	sg1Reason := fmt.Sprintf("第 1 轮请求成功（HTTP %d）%s", res.Status, fallbackNote)
+	sg1Status := boolStatus(res.Err == nil && res.statusOK(), "第 1 轮请求失败", sg1Reason)
+	if res.Err != nil {
+		sg1Reason = "第 1 轮网络错误：" + res.Err.Error() + fallbackNote
+	} else if !res.statusOK() {
+		sg1Reason = fmt.Sprintf("第 1 轮请求失败（HTTP %d）%s", res.Status, fallbackNote)
+	}
+	sg2Reason := "模型调用了 check_flight(flight=AA100)"
+	if !funcOK {
+		sg2Reason = fmt.Sprintf("模型未产生 check_flight(AA100) 调用：name=%q args=%v", tool.Name, args)
 	}
 	checks := []CheckReport{
 		{
 			ID: "SG1", Group: GroupSignature, Name: "签名探针第 1 轮请求成功",
-			Status: boolStatus(res.Err == nil && res.statusOK(), httpEvidence(res), fmt.Sprintf("HTTP %d", res.Status)),
-			Weight: WeightHard, Evidence: httpEvidence(res), CaseID: "sig.claude.turn1",
-			DurationMs: int64(res.LatencyMs),
+			Status: sg1Status, Weight: WeightHard, Evidence: httpEvidence(res) + fallbackNote, Reason: sg1Reason,
+			CaseID: "sig.claude.turn1", DurationMs: int64(res.LatencyMs),
 		},
 		{
 			ID: "SG2", Group: GroupSignature, Name: "实际产生 check_flight(AA100) 调用",
 			Status: boolStatus(funcOK, "未产生 check_flight(AA100) 调用", "check_flight(AA100)"),
-			Weight: WeightCapability, Evidence: fmt.Sprintf("name=%q args=%v", tool.Name, args),
-			CaseID: "sig.claude.turn1",
+			Weight: WeightCapability, Evidence: fmt.Sprintf("name=%q args=%v", tool.Name, args) + fallbackNote,
+			Reason: sg2Reason, CaseID: "sig.claude.turn1",
 		},
 		sg3, sg3b,
 	}
 	if signatureUnsupported(res) {
+		unsupported := "上游声明不支持 thinking / 工具调用: " + truncateText(strings.TrimSpace(string(res.Body)), 240)
 		for i := range checks {
 			checks[i].Status = StatusNA
-			checks[i].Evidence = "上游声明不支持 thinking / 工具调用: " + truncateText(strings.TrimSpace(string(res.Body)), 240)
+			checks[i].Evidence = unsupported
+			checks[i].Reason = unsupported
+			checks[i].BlockedBy = ""
 		}
 		r.add(checks...)
+		r.add(blockedValidReplayChecks("", "SG1", unsupported)...)
+		r.add(blockedTamperReplayChecks(model.ProtocolClaude, "", "SG1", unsupported)...)
 		r.record(res, "sig.claude.turn1", "思维签名：Claude 上游不支持", GroupSignature, "", checks...)
 		return
 	}
@@ -73,11 +100,19 @@ func (r *modelRun) runClaudeSignature() {
 	r.record(res, "sig.claude.turn1", "思维签名：Claude 第 1 轮工具调用", GroupSignature, "", checks...)
 
 	if !funcOK || strings.TrimSpace(sig) == "" {
-		r.add(CheckReport{
-			ID: "SG6", Group: GroupSignature, Name: "伪造 thinking signature 应被上游拒绝",
-			Status: StatusNA, Weight: WeightHard, CaseID: "sig.claude.turn1",
-			Evidence: "未拿到有效 thinking 签名，无法执行伪造回放",
-		})
+		blocker := "SG2"
+		reason := ""
+		switch {
+		case !funcOK && strings.TrimSpace(sig) == "":
+			reason = "未产生 check_flight 工具调用且未返回 thinking 签名，无法执行签名回放"
+		case !funcOK:
+			reason = "已取得 thinking 签名但未产生 check_flight 工具调用，无法执行签名回放"
+		default:
+			blocker = "SG3"
+			reason = "check_flight 工具调用成功但未返回 thinking 签名，无法执行签名回放"
+		}
+		r.add(blockedValidReplayChecks("", blocker, reason)...)
+		r.add(blockedTamperReplayChecks(model.ProtocolClaude, "", blocker, reason)...)
 		return
 	}
 
@@ -91,7 +126,8 @@ func (r *modelRun) runClaudeSignature() {
 	r.add(validChecks...)
 	r.record(validRes, "sig.claude.turn2.valid", "思维签名：Claude 真实 signature 回放", GroupSignature, r.lastText, validChecks...)
 	if validRes.Err != nil || !validRes.statusOK() {
-		r.add(replayFailedTamperCheck(model.ProtocolClaude, "sig.claude.turn2.tamper"))
+		r.add(blockedTamperReplayChecks(model.ProtocolClaude, "", "SG4",
+			"真实签名回放未成功，无法判断签名是否被校验，未执行篡改回放")...)
 		return
 	}
 

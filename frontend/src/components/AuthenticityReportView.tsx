@@ -145,6 +145,115 @@ function groupChecks(checks: AuthenticityCheck[]) {
   return ordered
 }
 
+const signatureStepDefs = [
+  {
+    key: 'probe',
+    fallbackName: '步骤 1：第 1 轮工具调用',
+    fallbackIntent: '向模型发起带 check_flight 工具声明的请求，尽量强制其产生工具调用并进入签名流程',
+  },
+  {
+    key: 'extract',
+    fallbackName: '步骤 2：提取并校验签名',
+    fallbackIntent: '从工具调用或推理块中提取签名，检查签名是否存在、载体是否正确、格式是否合理',
+  },
+  {
+    key: 'replay',
+    fallbackName: '步骤 3：真实签名回放',
+    fallbackIntent: '原样回放真实签名与工具结果，确认真实上游接受签名并实际使用工具结果',
+  },
+  {
+    key: 'tamper',
+    fallbackName: '步骤 4：伪造签名回放',
+    fallbackIntent: '保持签名长度与字符集但篡改内容后回放，确认真实上游会拒绝伪造签名',
+  },
+]
+
+const sigStepStatusLabel: Record<string, string> = {
+  pass: '通过', warn: '警告', fail: '失败', blocked: '未执行', na: 'N/A',
+}
+const sigStepStatusColor: Record<string, string> = {
+  pass: 'green', warn: 'gold', fail: 'red', blocked: 'orange', na: 'default',
+}
+
+// 兼容旧报告：旧数据没有 step 字段时按 SG 编号推断所属步骤。
+function signatureStepKey(check: AuthenticityCheck): string {
+  if (check.step) return check.step
+  if (check.id === 'SG1' || check.id === 'SG2') return 'probe'
+  if (check.id === 'SG3' || check.id === 'SG3b') return 'extract'
+  if (check.id === 'SG4' || check.id === 'SG5') return 'replay'
+  if (check.id === 'SG6' || check.id === 'SG7') return 'tamper'
+  return 'other'
+}
+
+function isSignatureGroup(name: string, checks: AuthenticityCheck[]) {
+  return name === '思维签名真实性' || checks.some(c => !!c.step)
+}
+
+interface SignatureStep {
+  key: string
+  name: string
+  intent: string
+  checks: AuthenticityCheck[]
+}
+
+function buildSignatureSteps(checks: AuthenticityCheck[]): SignatureStep[] {
+  const steps: SignatureStep[] = []
+  for (const def of signatureStepDefs) {
+    const list = checks.filter(c => signatureStepKey(c) === def.key)
+    if (!list.length) continue
+    const withMeta = list.find(c => c.stepName)
+    steps.push({
+      key: def.key,
+      name: withMeta?.stepName || def.fallbackName,
+      intent: withMeta?.stepIntent || def.fallbackIntent,
+      checks: list,
+    })
+  }
+  const others = checks.filter(c => signatureStepKey(c) === 'other')
+  if (others.length) {
+    steps.push({ key: 'other', name: '其他检查', intent: '', checks: others })
+  }
+  return steps
+}
+
+function signatureStepStatus(checks: AuthenticityCheck[]): string {
+  if (!checks.length) return 'na'
+  if (checks.some(c => c.status === 'fail')) return 'fail'
+  if (checks.some(c => c.blockedBy)) return 'blocked'
+  if (checks.some(c => c.status === 'warn')) return 'warn'
+  if (checks.some(c => c.status === 'pass')) return 'pass'
+  return 'na'
+}
+
+function signatureGroupStatus(checks: AuthenticityCheck[]): { label: string; color: string; hint?: string } {
+  const steps = buildSignatureSteps(checks)
+  const tamperStep = steps.find(s => s.key === 'tamper')
+  if (tamperStep && signatureStepStatus(tamperStep.checks) === 'fail') {
+    const failed = tamperStep.checks.find(c => c.status === 'fail')
+    return { label: '校验失败', color: 'red', hint: failed?.reason || failed?.evidence }
+  }
+  const hasReal = checks.some(c => c.status === 'pass' || c.status === 'fail' || c.status === 'warn')
+  if (!hasReal) {
+    return { label: 'N/A', color: 'default', hint: '上游不支持或未执行签名校验' }
+  }
+  const blocked = checks.find(c => c.blockedBy)
+  if (blocked) {
+    return { label: '未完成', color: 'orange', hint: blocked.reason || blocked.evidence }
+  }
+  const failed = checks.find(c => c.status === 'fail')
+  if (failed) {
+    return { label: '未通过', color: 'red', hint: failed.reason || failed.evidence }
+  }
+  const warn = checks.find(c => c.status === 'warn')
+  if (warn) {
+    return { label: '警告', color: 'gold', hint: warn.reason || warn.evidence }
+  }
+  if (checks.some(c => c.status === 'pass')) {
+    return { label: '通过', color: 'green' }
+  }
+  return { label: 'N/A', color: 'default' }
+}
+
 function CheckRow({
   check, runId, targetId, model, onOpen, onTemplate,
 }: {
@@ -226,11 +335,12 @@ function CheckRow({
     if (next && !detail && !loading) load()
   }
 
+  const blocked = !!check.blockedBy
   return (
     <div className={`auth-check-item is-${check.status}`}>
-      <div className={`auth-check-row is-${check.status}`}>
-        <Tag color={statusColor[check.status] || 'default'} style={{ marginTop: 1 }}>
-          {statusLabel[check.status] || check.status}
+      <div className={`auth-check-row is-${check.status}${blocked ? ' is-blocked' : ''}`}>
+        <Tag color={blocked ? 'orange' : (statusColor[check.status] || 'default')} style={{ marginTop: 1 }}>
+          {blocked ? '未执行' : (statusLabel[check.status] || check.status)}
         </Tag>
         <div className="auth-check-main">
           <div className="auth-check-name">{check.name}</div>
@@ -239,8 +349,12 @@ function CheckRow({
             <span>证据 {weightLabel[check.weight] || check.weight}</span>
             {!!check.repetition && <span>第 {check.repetition} 次</span>}
             {!!check.durationMs && <span>{check.durationMs} ms</span>}
+            {blocked && <span className="sig-blocked-meta">被 {check.blockedBy} 阻塞，未执行</span>}
           </div>
-          {check.evidence && <div className="auth-check-evidence">{check.evidence}</div>}
+          {check.reason && <div className="auth-check-reason">{check.reason}</div>}
+          {check.evidence && check.evidence !== check.reason && (
+            <div className="auth-check-evidence">{check.evidence}</div>
+          )}
         </div>
         <div className="auth-check-actions">
           {(check.id === 'IT1' || check.id === 'IT2') && (
@@ -269,9 +383,19 @@ function CheckRow({
           ) : detail?.item ? (
             <>
               <Descriptions size="small" column={3} style={{ marginBottom: 8 }}>
+                <Descriptions.Item label="步骤">{check.stepName || '-'}</Descriptions.Item>
+                <Descriptions.Item label="检查项">{check.id} · {check.name}</Descriptions.Item>
+                <Descriptions.Item label="检查结果">
+                  <Tag color={blocked ? 'orange' : (statusColor[check.status] || 'default')}>
+                    {blocked ? `未执行（被 ${check.blockedBy} 阻塞）` : (statusLabel[check.status] || check.status)}
+                  </Tag>
+                </Descriptions.Item>
                 <Descriptions.Item label="用例">{detail.item.caseName || check.caseId}</Descriptions.Item>
                 <Descriptions.Item label="HTTP / 状态">{detail.item.status || '-'}</Descriptions.Item>
                 <Descriptions.Item label="请求 ID"><span className="small-mono">{detail.item.requestId || '-'}</span></Descriptions.Item>
+                {check.reason && (
+                  <Descriptions.Item label="说明" span={3}>{check.reason}</Descriptions.Item>
+                )}
               </Descriptions>
               <Tabs
                 size="small"
@@ -348,6 +472,82 @@ function CheckRow({
           {previewItems.map((item, i) => <IntelPreviewCard key={item.id || i} item={item} index={i} runId={runId} />)}
         </div>
       </Modal>
+    </div>
+  )
+}
+
+function CheckGroupBlock({
+  group, runId, targetId, model, onOpen, onTemplate,
+}: {
+  group: { name: string; checks: AuthenticityCheck[] }
+  runId: string
+  targetId?: string
+  model: string
+  onOpen?: (c: AuthenticityCheck) => void
+  onTemplate?: (c: AuthenticityCheck) => void
+}) {
+  const signature = isSignatureGroup(group.name, group.checks)
+  const sigStatus = signature ? signatureGroupStatus(group.checks) : null
+  const steps = signature ? buildSignatureSteps(group.checks) : []
+  return (
+    <div className="auth-check-group">
+      <div className="auth-check-group-title">
+        <span>{group.name}</span>
+        {sigStatus && <Tag color={sigStatus.color} style={{ marginInlineEnd: 0 }}>{sigStatus.label}</Tag>}
+        <span className="count">{group.checks.length} 项</span>
+      </div>
+      {sigStatus?.hint && <div className="sig-group-reason">{sigStatus.hint}</div>}
+      {signature ? (
+        <div className="sig-steps">
+          {steps.map(step => {
+            const st = signatureStepStatus(step.checks)
+            const blockedCheck = st === 'blocked' ? step.checks.find(c => c.blockedBy) : undefined
+            const blockedReason = blockedCheck?.reason || blockedCheck?.evidence || ''
+            return (
+              <div className={`sig-step is-${st}`} key={step.key}>
+                <div className="sig-step-head">
+                  <div className="sig-step-title">
+                    <Tag color={sigStepStatusColor[st] || 'default'} style={{ marginInlineEnd: 0 }}>
+                      {sigStepStatusLabel[st] || st}
+                    </Tag>
+                    <b>{step.name}</b>
+                    <span className="sig-step-count">{step.checks.length} 项检查</span>
+                  </div>
+                  {step.intent && <div className="sig-step-intent">{step.intent}</div>}
+                  {st === 'blocked' && blockedReason && (
+                    <div className="sig-step-blocked">未执行原因：{blockedReason}</div>
+                  )}
+                </div>
+                <div className="sig-step-body">
+                  {step.checks.map((c, i) => (
+                    <CheckRow
+                      key={c.id + c.name + (c.repetition || 0) + i}
+                      check={c}
+                      runId={runId}
+                      targetId={targetId}
+                      model={model}
+                      onOpen={onOpen}
+                      onTemplate={onTemplate}
+                    />
+                  ))}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      ) : (
+        group.checks.map((c, i) => (
+          <CheckRow
+            key={c.id + c.name + (c.repetition || 0) + i}
+            check={c}
+            runId={runId}
+            targetId={targetId}
+            model={model}
+            onOpen={onOpen}
+            onTemplate={onTemplate}
+          />
+        ))
+      )}
     </div>
   )
 }
@@ -614,12 +814,7 @@ export default function AuthenticityReportView({
                 <div style={{ padding: '4px 0 10px' }}>
                   {m.error && <Alert type="error" showIcon style={{ marginBottom: 10 }} message="当前错误" description={m.error} />}
                   {groupChecks(m.checks || []).map(g => (
-                    <div className="auth-check-group" key={g.name}>
-                      <div className="auth-check-group-title">{g.name}<span className="count">{g.checks.length} 项</span></div>
-                      {g.checks.map((c, i) => (
-                        <CheckRow key={c.id + c.name + i} check={c} runId={runId} targetId={m.targetId} model={m.model} />
-                      ))}
-                    </div>
+                    <CheckGroupBlock key={g.name} group={g} runId={runId} targetId={m.targetId} model={m.model} />
                   ))}
                 </div>
               ),
@@ -726,20 +921,15 @@ export default function AuthenticityReportView({
                 <Descriptions.Item label="端点" span={2}><span className="small-mono">{row.modelReport.endpoint || '-'}</span></Descriptions.Item>
               </Descriptions>
               {groupChecks(row.checks).map(g => (
-                <div className="auth-check-group" key={g.name}>
-                  <div className="auth-check-group-title">{g.name}<span className="count">{g.checks.length} 项</span></div>
-                  {g.checks.map((c, i) => (
-                    <CheckRow
-                      key={c.id + c.name + (c.repetition || 0) + i}
-                      check={c}
-                      runId={runId}
-                      targetId={row.targetId}
-                      model={row.model}
-                      onOpen={cc => openCheck(row.modelReport, cc)}
-                      onTemplate={cc => openTemplateModal(row.modelReport, cc)}
-                    />
-                  ))}
-                </div>
+                <CheckGroupBlock
+                  key={g.name}
+                  group={g}
+                  runId={runId}
+                  targetId={row.targetId}
+                  model={row.model}
+                  onOpen={cc => openCheck(row.modelReport, cc)}
+                  onTemplate={cc => openTemplateModal(row.modelReport, cc)}
+                />
               ))}
               {row.checks.length === 0 && <EmptyPanel text="没有检查项" />}
             </div>

@@ -1048,7 +1048,8 @@ footer{color:var(--muted);text-align:center;font-size:12px;margin-top:28px}
 <h3>未通过检查</h3>
 {{range $m := .Authenticity.Models}}{{range $m.Checks}}{{if eq .Status "fail"}}
 <div class="meta" style="padding:4px 0;border-bottom:1px solid var(--line)">
-<b class="bad">{{authStatusLabel .Status}}</b> · <b>{{$m.Model}}</b>{{if .Repetition}}（第 {{.Repetition}} 次）{{end}} · {{authGroup .GroupName}} · {{.Name}}
+<b class="bad">{{authStatusLabel .Status}}</b> · <b>{{$m.Model}}</b>{{if .Repetition}}（第 {{.Repetition}} 次）{{end}} · {{authGroup .GroupName}} · {{if .StepName}}{{.StepName}} · {{end}}{{.Name}}
+{{if .Reason}}<div class="muted" style="margin-top:2px">{{.Reason}}</div>{{end}}
 {{if .Evidence}}<div class="muted mono">{{.Evidence}}</div>{{end}}
 </div>
 {{end}}{{end}}{{end}}
@@ -1058,26 +1059,26 @@ footer{color:var(--muted);text-align:center;font-size:12px;margin-top:28px}
 {{if $m.RepVerdicts}}
 {{range $rv := $m.RepVerdicts}}
 <h3>{{$m.Model}} · 第 {{$rv.Repetition}} 次 <span class="{{authVerdictClass $rv.Verdict}}">{{authVerdictLabel $rv.Verdict}}</span> <span class="muted">· {{$m.TargetName}} · {{$m.Source.Name}} · 通过率 {{authRate $rv.Passed $rv.Failed}}</span></h3>
-<table><tr><th>分组</th><th>检查</th><th>结果</th><th>证据等级</th><th>证据 / 原因</th></tr>
+<table><tr><th>分组</th><th>步骤 / 检查</th><th>结果</th><th>证据等级</th><th>原因 / 证据</th></tr>
 {{range $m.Checks}}{{if authSameRep .Repetition $rv.Repetition}}<tr>
 <td>{{authGroup .GroupName}}</td>
-<td>{{.Name}}</td>
+<td>{{if .StepName}}{{.StepName}} · {{end}}{{.Name}}{{if .BlockedBy}} <span class="muted">（被 {{.BlockedBy}} 阻塞）</span>{{end}}</td>
 <td class="{{authStatusClass .Status}}"><b>{{authStatusLabel .Status}}</b></td>
 <td>{{.Weight}}</td>
-<td class="mono">{{.Evidence}}</td>
+<td><div>{{.Reason}}</div><div class="mono muted">{{.Evidence}}</div></td>
 </tr>{{end}}{{end}}
 </table>
 {{end}}
 {{else}}
 <h3>{{$m.Model}} <span class="{{authVerdictClass $m.Verdict}}">{{authVerdictLabel $m.Verdict}}</span> <span class="muted">· {{$m.TargetName}} · {{$m.Source.Name}}</span></h3>
-<table><tr><th>轮次</th><th>分组</th><th>检查</th><th>结果</th><th>证据等级</th><th>证据 / 原因</th></tr>
+<table><tr><th>轮次</th><th>分组</th><th>步骤 / 检查</th><th>结果</th><th>证据等级</th><th>原因 / 证据</th></tr>
 {{range $m.Checks}}<tr>
 <td>{{if .Repetition}}第 {{.Repetition}} 次{{else}}-{{end}}</td>
 <td>{{authGroup .GroupName}}</td>
-<td>{{.Name}}</td>
+<td>{{if .StepName}}{{.StepName}} · {{end}}{{.Name}}{{if .BlockedBy}} <span class="muted">（被 {{.BlockedBy}} 阻塞）</span>{{end}}</td>
 <td class="{{authStatusClass .Status}}"><b>{{authStatusLabel .Status}}</b></td>
 <td>{{.Weight}}</td>
-<td class="mono">{{.Evidence}}</td>
+<td><div>{{.Reason}}</div><div class="mono muted">{{.Evidence}}</div></td>
 </tr>{{end}}
 </table>
 {{end}}

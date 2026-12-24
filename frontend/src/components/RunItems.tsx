@@ -36,6 +36,13 @@ function statusTag(it: Item) {
   return <Tag color="orange">{it.status}</Tag>
 }
 
+const authCheckStatusLabel: Record<string, string> = {
+  pass: '通过', fail: '失败', na: 'N/A', warn: '警告',
+}
+const authCheckStatusColor: Record<string, string> = {
+  pass: 'green', fail: 'red', na: 'default', warn: 'gold',
+}
+
 export function ItemDrawer({ runId, itemId, open, onClose }: { runId: string; itemId?: number; open: boolean; onClose: () => void }) {
   const { data, isLoading } = useQuery({
     queryKey: ['item', runId, itemId],
@@ -94,18 +101,66 @@ export function ItemDrawer({ runId, itemId, open, onClose }: { runId: string; it
           {!!it.checks?.length && (
             <div className="panel" style={{ marginBottom: 14 }}>
               <div className="panel-title">确定性检查</div>
-              <ScrollTable
-                size="small"
-                rowKey={(_, i) => String(i)}
-                pagination={false}
-                dataSource={it.checks}
-                columns={[
-                  { title: '类型', dataIndex: ['check', 'kind'], width: 130 },
-                  { title: '期望值', dataIndex: ['check', 'value'], render: (v: string) => <span className="small-mono">{v || '-'}</span> },
-                  { title: '命中', dataIndex: 'matched', width: 80, render: (v: boolean) => v ? <Tag color="red">命中</Tag> : <Tag>未命中</Tag> },
-                  { title: '证据', dataIndex: 'evidence', render: (v: string) => <span className="small-mono">{truncate(v, 180) || '-'}</span> },
-                ]}
-              />
+              {it.meta?.authenticity ? (
+                <ScrollTable
+                  size="small"
+                  rowKey={(_, i) => String(i)}
+                  pagination={false}
+                  dataSource={it.checks}
+                  scroll={{ x: 920 }}
+                  columns={[
+                    {
+                      title: '步骤', width: 180,
+                      render: (_: any, c: any) => <span>{c.stepName || c.step || '-'}</span>,
+                    },
+                    {
+                      title: '检查项', width: 220,
+                      render: (_: any, c: any) => (
+                        <div>
+                          <span className="small-mono muted">{c.check?.value}</span>{' '}
+                          <span>{c.check?.description || '-'}</span>
+                        </div>
+                      ),
+                    },
+                    {
+                      title: '状态', width: 130,
+                      render: (_: any, c: any) => {
+                        const status = c.status || (c.matched ? 'pass' : c.decisive ? 'fail' : 'na')
+                        const blocked = !!c.blockedBy
+                        const color = blocked ? 'orange' : (authCheckStatusColor[status] || 'default')
+                        const label = blocked ? '未执行' : (authCheckStatusLabel[status] || status)
+                        return (
+                          <Space direction="vertical" size={2}>
+                            <Tag color={color} style={{ marginInlineEnd: 0 }}>{label}</Tag>
+                            {blocked && <span className="muted" style={{ fontSize: 12 }}>被 {c.blockedBy} 阻塞</span>}
+                          </Space>
+                        )
+                      },
+                    },
+                    {
+                      title: '原因', width: 260,
+                      render: (_: any, c: any) => <span>{c.reason || '-'}</span>,
+                    },
+                    {
+                      title: '证据',
+                      render: (_: any, c: any) => <span className="small-mono">{truncate(c.evidence, 220) || '-'}</span>,
+                    },
+                  ]}
+                />
+              ) : (
+                <ScrollTable
+                  size="small"
+                  rowKey={(_, i) => String(i)}
+                  pagination={false}
+                  dataSource={it.checks}
+                  columns={[
+                    { title: '类型', dataIndex: ['check', 'kind'], width: 130 },
+                    { title: '期望值', dataIndex: ['check', 'value'], render: (v: string) => <span className="small-mono">{v || '-'}</span> },
+                    { title: '命中', dataIndex: 'matched', width: 80, render: (v: boolean) => v ? <Tag color="red">命中</Tag> : <Tag>未命中</Tag> },
+                    { title: '证据', dataIndex: 'evidence', render: (v: string) => <span className="small-mono">{truncate(v, 180) || '-'}</span> },
+                  ]}
+                />
+              )}
             </div>
           )}
           {!!it.meta?.imagePath && (

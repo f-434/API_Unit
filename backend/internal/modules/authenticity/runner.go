@@ -233,6 +233,8 @@ func (r *modelRun) add(checks ...CheckReport) {
 		if c.Repetition == 0 {
 			c.Repetition = r.job.repetition
 		}
+		// 思维签名检查项统一补齐步骤信息，供前端按步骤链展示。
+		annotateSignatureStep(&c)
 		r.checks = append(r.checks, c)
 		if r.pub != nil {
 			r.pub.addCheck(r.job, c)
@@ -457,11 +459,17 @@ func (r *modelRun) recordExtra(res httpResult, caseID, caseName, category, outpu
 	}
 	applyUsage(&it, r.lastUsage)
 	for _, c := range checks {
+		annotateSignatureStep(&c)
 		it.Checks = append(it.Checks, model.CheckResult{
-			Check:    model.Check{Kind: "authenticity", Value: c.ID, Description: c.Name},
-			Matched:  c.Status == StatusPass,
-			Evidence: c.Evidence,
-			Decisive: c.Weight == WeightHard || c.Weight == WeightCapability,
+			Check:     model.Check{Kind: "authenticity", Value: c.ID, Description: c.Name},
+			Matched:   c.Status == StatusPass,
+			Evidence:  c.Evidence,
+			Decisive:  c.Weight == WeightHard || c.Weight == WeightCapability,
+			Status:    c.Status,
+			Reason:    c.Reason,
+			Step:      c.Step,
+			StepName:  c.StepName,
+			BlockedBy: c.BlockedBy,
 		})
 	}
 	r.lastCaseID = caseID

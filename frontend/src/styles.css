@@ -417,4 +417,42 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   word-break: break-word;
   font-family: ui-monospace, Consolas, monospace;
 }
+.auth-check-reason {
+  margin-top: 4px;
+  color: #1d2129;
+  font-size: 12px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+.auth-check-row.is-blocked { background: #fafafa; border-style: dashed; }
+.sig-blocked-meta { color: #d46b08; font-weight: 500; }
+.sig-group-reason {
+  margin: -2px 0 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #fff7e6;
+  border: 1px solid #ffe7ba;
+  color: #ad4e00;
+  font-size: 12px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+.sig-steps { display: flex; flex-direction: column; gap: 10px; }
+.sig-step {
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #fcfcfd;
+  overflow: hidden;
+}
+.sig-step.is-fail { border-color: #fecaca; background: #fffafa; }
+.sig-step.is-blocked { border-style: dashed; background: #fafafa; }
+.sig-step.is-warn { border-color: #fde68a; background: #fffdf4; }
+.sig-step-head { padding: 8px 10px; border-bottom: 1px solid #eef0f3; }
+.sig-step.is-blocked .sig-step-head { border-bottom-style: dashed; }
+.sig-step-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: #1d2129; }
+.sig-step-count { color: #86909c; font-size: 12px; font-weight: 400; }
+.sig-step-intent { margin-top: 4px; color: #4e5969; font-size: 12px; line-height: 1.55; }
+.sig-step-blocked { margin-top: 4px; color: #ad4e00; font-size: 12px; line-height: 1.55; word-break: break-word; }
+.sig-step-body { padding: 8px 10px 2px; }
+.sig-step-body .auth-check-row { margin-bottom: 6px; }
 .auth-check-actions { flex: 0 0 auto; display: flex; gap: 2px; }

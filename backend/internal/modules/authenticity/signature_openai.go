@@ -17,11 +17,14 @@ import (
 func (r *modelRun) runOpenAISignature() {
 	endpoint, err := resolveEndpoint(r.job.target, r.job.spec, model.ProtocolOpenAI, r.job.model, "responses")
 	if err != nil {
+		reason := "Responses 端点解析失败: " + err.Error()
 		r.add(CheckReport{
 			ID: "SG1", Group: GroupSignature, Name: "签名探针第 1 轮请求成功",
 			Status: StatusFail, Weight: WeightHard, CaseID: "sig.openai.turn1",
-			Evidence: "Responses 端点解析失败: " + err.Error(),
+			Evidence: reason, Reason: reason,
 		})
+		r.add(blockedValidReplayChecks("", "SG1", "第 1 轮请求未发出，未执行签名回放")...)
+		r.add(blockedTamperReplayChecks(model.ProtocolOpenAI, "", "SG1", "第 1 轮请求未发出，未执行签名回放")...)
 		return
 	}
 	headers := authHeaders(r.job.target, r.job.spec, model.ProtocolOpenAI, endpoint)
@@ -39,7 +42,7 @@ func (r *modelRun) runOpenAISignature() {
 		parsed = parseResponses(res.Body)
 	}
 	if res.Err == nil && res.statusOK() && len(parsed.FunctionCalls) == 0 {
-		retryPrompt := "必须立即调用 check_flight 工具查询航班 AA100 的状态，不要直接回答。"
+		retryPrompt := flightSignatureStrongPrompt
 		fallback = appendFallback(fallback, "未产生工具调用，已用强化提示重试一次")
 		prompt = retryPrompt
 		input = []any{map[string]any{"role": "user", "content": prompt}}
@@ -52,49 +55,71 @@ func (r *modelRun) runOpenAISignature() {
 
 	call, args, funcOK := openaiSignatureFunctionCall(parsed)
 	sig := openaiReasoningEncryptedContent(parsed)
-	sigEvidence := fmt.Sprintf("encrypted_content_len=%d", len(sig))
+	fallbackNote := ""
 	if fallback != "" {
-		sigEvidence += "；" + fallback
+		fallbackNote = "；" + fallback
+	}
+	sigEvidence := fmt.Sprintf("encrypted_content_len=%d", len(sig)) + fallbackNote
+	sg3Status := boolStatus(sig != "", "未返回 reasoning encrypted_content（模型可能不支持推理或中转剥离）", "存在 encrypted_content")
+	sg3Reason := "reasoning item 携带 encrypted_content"
+	if sig == "" {
+		// 不支持推理/未返回加密推理状态的模型记 N/A，不判失败。
+		sg3Status = StatusNA
+		sg3Reason = "未返回 reasoning encrypted_content（模型可能不支持推理或中转剥离）"
 	}
 	sg3 := CheckReport{
 		ID: "SG3", Group: GroupSignature, Name: "reasoning item 携带 encrypted_content",
-		Status: boolStatus(sig != "", "未返回 reasoning encrypted_content（模型可能不支持推理或中转剥离）", "存在 encrypted_content"),
-		Weight: WeightCapability, Evidence: sigEvidence, CaseID: "sig.openai.turn1",
-	}
-	if sig == "" {
-		// 不支持推理/未返回加密推理状态的模型记 N/A，不判失败。
-		sg3.Status = StatusNA
+		Status: sg3Status, Weight: WeightCapability, Evidence: sigEvidence, Reason: sg3Reason, CaseID: "sig.openai.turn1",
 	}
 	sg3b := CheckReport{
 		ID: "SG3b", Group: GroupSignature, Name: "encrypted_content 格式合理",
 		Status: StatusNA, Weight: WeightMetadata, Evidence: "无 encrypted_content",
-		CaseID: "sig.openai.turn1",
+		Reason: "未返回 encrypted_content，跳过格式校验", CaseID: "sig.openai.turn1",
 	}
 	if sig != "" {
 		sg3b.Status = signatureFormatStatus(sig)
 		sg3b.Evidence = fmt.Sprintf("encrypted_content_len=%d", len(sig))
+		sg3b.Reason = "encrypted_content 格式合理（仅含合法 base64 字符且长度充足）"
+		if sg3b.Status == StatusWarn {
+			sg3b.Reason = "encrypted_content 格式异常（长度过短或包含非法字符）"
+		}
+	}
+	sg1Reason := fmt.Sprintf("第 1 轮请求成功（HTTP %d）%s", res.Status, fallbackNote)
+	sg1Status := boolStatus(res.Err == nil && res.statusOK(), "第 1 轮请求失败", sg1Reason)
+	if res.Err != nil {
+		sg1Reason = "第 1 轮网络错误：" + res.Err.Error() + fallbackNote
+	} else if !res.statusOK() {
+		sg1Reason = fmt.Sprintf("第 1 轮请求失败（HTTP %d）%s", res.Status, fallbackNote)
+	}
+	sg2Reason := "模型调用了 check_flight(flight=AA100)"
+	if !funcOK {
+		sg2Reason = fmt.Sprintf("模型未产生 check_flight(AA100) 调用：name=%q args=%v", call.Name, args)
 	}
 	checks := []CheckReport{
 		{
 			ID: "SG1", Group: GroupSignature, Name: "签名探针第 1 轮请求成功",
-			Status: boolStatus(res.Err == nil && res.statusOK(), httpEvidence(res), fmt.Sprintf("HTTP %d", res.Status)),
-			Weight: WeightHard, Evidence: httpEvidence(res), CaseID: "sig.openai.turn1",
-			DurationMs: int64(res.LatencyMs),
+			Status: sg1Status, Weight: WeightHard, Evidence: httpEvidence(res) + fallbackNote, Reason: sg1Reason,
+			CaseID: "sig.openai.turn1", DurationMs: int64(res.LatencyMs),
 		},
 		{
 			ID: "SG2", Group: GroupSignature, Name: "实际产生 check_flight(AA100) 调用",
 			Status: boolStatus(funcOK, "未产生 check_flight(AA100) 调用", "check_flight(AA100)"),
-			Weight: WeightCapability, Evidence: fmt.Sprintf("name=%q args=%v", call.Name, args),
-			CaseID: "sig.openai.turn1",
+			Weight: WeightCapability, Evidence: fmt.Sprintf("name=%q args=%v", call.Name, args) + fallbackNote,
+			Reason: sg2Reason, CaseID: "sig.openai.turn1",
 		},
 		sg3, sg3b,
 	}
 	if openaiSignatureUnsupported(res) {
+		unsupported := "上游不支持 Responses / reasoning 加密内容: " + truncateText(strings.TrimSpace(string(res.Body)), 240)
 		for i := range checks {
 			checks[i].Status = StatusNA
-			checks[i].Evidence = "上游不支持 Responses / reasoning 加密内容: " + truncateText(strings.TrimSpace(string(res.Body)), 240)
+			checks[i].Evidence = unsupported
+			checks[i].Reason = unsupported
+			checks[i].BlockedBy = ""
 		}
 		r.add(checks...)
+		r.add(blockedValidReplayChecks("", "SG1", unsupported)...)
+		r.add(blockedTamperReplayChecks(model.ProtocolOpenAI, "", "SG1", unsupported)...)
 		r.record(res, "sig.openai.turn1", "思维签名：OpenAI 上游不支持", GroupSignature, "", checks...)
 		return
 	}
@@ -102,11 +127,19 @@ func (r *modelRun) runOpenAISignature() {
 	r.record(res, "sig.openai.turn1", "思维签名：OpenAI 第 1 轮工具调用", GroupSignature, "", checks...)
 
 	if !funcOK || sig == "" {
-		r.add(CheckReport{
-			ID: "SG6", Group: GroupSignature, Name: "篡改 encrypted_content 应被上游拒绝",
-			Status: StatusNA, Weight: WeightHard, CaseID: "sig.openai.turn1",
-			Evidence: "未拿到有效 encrypted_content，无法执行篡改回放",
-		})
+		blocker := "SG2"
+		reason := ""
+		switch {
+		case !funcOK && sig == "":
+			reason = "未产生 check_flight 工具调用且未返回 encrypted_content，无法执行签名回放"
+		case !funcOK:
+			reason = "已取得 encrypted_content 但未产生 check_flight 工具调用，无法执行签名回放"
+		default:
+			blocker = "SG3"
+			reason = "check_flight 工具调用成功但未返回 encrypted_content，无法执行签名回放"
+		}
+		r.add(blockedValidReplayChecks("", blocker, reason)...)
+		r.add(blockedTamperReplayChecks(model.ProtocolOpenAI, "", blocker, reason)...)
 		return
 	}
 
@@ -118,7 +151,8 @@ func (r *modelRun) runOpenAISignature() {
 	r.add(validChecks...)
 	r.record(validRes, "sig.openai.turn2.valid", "思维签名：OpenAI 真实 encrypted_content 回放", GroupSignature, r.lastText, validChecks...)
 	if validRes.Err != nil || !validRes.statusOK() {
-		r.add(replayFailedTamperCheck(model.ProtocolOpenAI, "sig.openai.turn2.tamper"))
+		r.add(blockedTamperReplayChecks(model.ProtocolOpenAI, "", "SG4",
+			"真实签名回放未成功，无法判断签名是否被校验，未执行篡改回放")...)
 		return
 	}
 
@@ -129,7 +163,6 @@ func (r *modelRun) runOpenAISignature() {
 	r.add(tamperChecks...)
 	r.record(tamperRes, "sig.openai.turn2.tamper", "思维签名：OpenAI 篡改 encrypted_content 回放", GroupSignature, "", tamperChecks...)
 }
-
 func openaiSignatureBody(modelName string, input []any, toolChoice string) map[string]any {
 	body := map[string]any{
 		"model":   modelName,
