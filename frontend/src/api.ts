@@ -113,7 +113,7 @@ export const api = {
   createQuickScheme: (body: any) => post<{ item: QuickScheme }>('/api/quick-schemes', body),
   updateQuickScheme: (id: string, body: any) => put<{ item: QuickScheme }>(`/api/quick-schemes/${id}`, body),
   deleteQuickScheme: (id: string) => del<{ ok: boolean }>(`/api/quick-schemes/${id}`),
-  quickStart: (body: { name?: string; baseUrl: string; apiKey: string; tokenFamily?: string; schemeId: string; models: string[] }) =>
+  quickStart: (body: { name?: string; baseUrl: string; apiKey: string; tokenFamily?: string; schemeId?: string; models: string[]; modules?: Kind[]; moduleConfigs?: Record<string, any> }) =>
     post<QuickStartResponse>('/api/quick-start', body),
   authenticityConfig: () => get<{
     settings: any

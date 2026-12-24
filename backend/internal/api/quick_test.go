@@ -149,4 +149,46 @@ func TestQuickSchemeAndQuickStartFlow(t *testing.T) {
 	if code := doJSON(t, http.MethodDelete, apiSrv.URL+"/api/quick-schemes/"+schemeResp.Item.ID, nil, nil); code != http.StatusOK {
 		t.Fatalf("delete scheme HTTP %d", code)
 	}
+
+	// 高级模式：不指定方案，直接传入测试项目与模块配置。
+	var advResp struct {
+		BatchID   string `json:"batchId"`
+		BatchName string `json:"batchName"`
+		Runs      []struct {
+			ID   string        `json:"id"`
+			Kind model.RunKind `json:"kind"`
+		} `json:"runs"`
+	}
+	if code := doJSON(t, http.MethodPost, apiSrv.URL+"/api/quick-start", map[string]any{
+		"name": "高级批次", "baseUrl": upstream.URL, "apiKey": "sk-advanced",
+		"models":  []string{"mock-model"},
+		"modules": []string{"stress"},
+		"moduleConfigs": map[string]any{
+			"stress": map[string]any{
+				"request": map[string]any{"stream": false, "prompt": "hi"},
+				"load":    map[string]any{"mode": "fixed", "totalRequests": 1, "concurrency": 1},
+			},
+		},
+	}, &advResp); code != http.StatusCreated {
+		t.Fatalf("advanced quick start HTTP %d", code)
+	}
+	if advResp.BatchName != "高级批次" || len(advResp.Runs) != 1 {
+		t.Fatalf("advanced quick start resp=%+v", advResp)
+	}
+	deadline = time.Now().Add(8 * time.Second)
+	var advRun *model.Run
+	for time.Now().Before(deadline) {
+		run, err := st.GetRun(advResp.Runs[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.Status == model.StatusCompleted || run.Status == model.StatusFailed {
+			advRun = run
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if advRun == nil || advRun.Status != model.StatusCompleted || advRun.Source != "quick_start" {
+		t.Fatalf("advanced quick run=%+v", advRun)
+	}
 }

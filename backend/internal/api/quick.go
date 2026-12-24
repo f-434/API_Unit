@@ -161,12 +161,14 @@ func (s *Server) handleQuickSchemeDelete(w http.ResponseWriter, r *http.Request)
 }
 
 type quickStartReq struct {
-	Name        string   `json:"name"`
-	BaseURL     string   `json:"baseUrl"`
-	APIKey      string   `json:"apiKey"`
-	TokenFamily string   `json:"tokenFamily"`
-	SchemeID    string   `json:"schemeId"`
-	Models      []string `json:"models"`
+	Name          string         `json:"name"`
+	BaseURL       string         `json:"baseUrl"`
+	APIKey        string         `json:"apiKey"`
+	TokenFamily   string         `json:"tokenFamily"`
+	SchemeID      string         `json:"schemeId"`
+	Models        []string       `json:"models"`
+	Modules       []string       `json:"modules"`
+	ModuleConfigs map[string]any `json:"moduleConfigs"`
 }
 
 type quickRunPlan struct {
@@ -181,15 +183,33 @@ func (s *Server) handleQuickStart(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	schemeID := strings.TrimSpace(req.SchemeID)
-	if schemeID == "" {
-		apiError(w, http.StatusBadRequest, "请选择测试方案")
-		return
-	}
-	scheme, err := s.store.GetQuickScheme(schemeID)
-	if err != nil {
-		apiError(w, http.StatusBadRequest, "测试方案不存在")
-		return
+	// 普通模式使用项目配置中的测试方案；高级模式直接由请求提供模块与模块参数。
+	modules := make([]model.RunKind, 0)
+	var moduleConfigs map[string]any
+	sourceName := "自定义配置"
+	if schemeID := strings.TrimSpace(req.SchemeID); schemeID != "" {
+		scheme, err := s.store.GetQuickScheme(schemeID)
+		if err != nil {
+			apiError(w, http.StatusBadRequest, "测试方案不存在")
+			return
+		}
+		modules = scheme.Modules
+		moduleConfigs = scheme.ModuleConfigs
+		sourceName = scheme.Name
+	} else {
+		if len(req.Modules) == 0 {
+			apiError(w, http.StatusBadRequest, "请选择测试方案或配置测试项目")
+			return
+		}
+		normalized, err := s.normalizeQuickSchemeReq(quickSchemeReq{
+			Name: "custom", Modules: req.Modules, ModuleConfigs: req.ModuleConfigs,
+		})
+		if err != nil {
+			apiError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		modules = normalized.Modules
+		moduleConfigs = normalized.ModuleConfigs
 	}
 	name := strings.TrimSpace(req.Name)
 	if len([]rune(name)) > 120 {
@@ -198,7 +218,7 @@ func (s *Server) handleQuickStart(w http.ResponseWriter, r *http.Request) {
 	}
 	batchName := name
 	if batchName == "" {
-		batchName = fmt.Sprintf("快速测试 · %s · %s", scheme.Name, time.Now().Format("01-02 15:04"))
+		batchName = fmt.Sprintf("快速测试 · %s · %s", sourceName, time.Now().Format("01-02 15:04"))
 	}
 	seenModels := map[string]bool{}
 	models := make([]string, 0, len(req.Models))
@@ -251,10 +271,10 @@ func (s *Server) handleQuickStart(w http.ResponseWriter, r *http.Request) {
 
 	spec := model.ScheduleTaskTarget{TargetID: t.ID, TargetName: batchName, Models: models}
 	batchID := model.NewID("qb_")
-	plans := make([]quickRunPlan, 0, len(scheme.Modules))
-	for _, kind := range scheme.Modules {
+	plans := make([]quickRunPlan, 0, len(modules))
+	for _, kind := range modules {
 		var override map[string]any
-		if m, ok := scheme.ModuleConfigs[string(kind)].(map[string]any); ok {
+		if m, ok := moduleConfigs[string(kind)].(map[string]any); ok {
 			override = m
 		}
 		raw, err := scheduler.BuildRunConfig(s.store, s.manager, kind, spec, override)
