@@ -54,6 +54,10 @@ import TargetFormModal from "./components/TargetFormModal";
 
 const { Sider, Header, Content } = Layout;
 
+const claudeSuiteItems = ([
+  { key: "/claude/signature", label: "signature 签名核验" },
+] as const).filter((i) => !HIDDEN_ROUTES.has(i.key));
+
 const menuItems = ([
   { key: "/quick-start", icon: <RocketOutlined />, label: "快速开始" },
   {
@@ -69,8 +73,13 @@ const menuItems = ([
       { key: "/authenticity/new", icon: <SafetyCertificateOutlined />, label: "模型真实性" },
       { key: "/authenticity/templates", icon: <FileSearchOutlined />, label: "真实性用例" },
       { key: "/image-detection/new", icon: <PictureOutlined />, label: "生图检测" },
-      { key: "/claude/signature", icon: <ApiOutlined />, label: "Claude 专案" },
-    ].filter((i) => !HIDDEN_ROUTES.has(i.key)),
+      {
+        key: "claude-suite",
+        icon: <ApiOutlined />,
+        label: "Claude 专案",
+        children: claudeSuiteItems,
+      },
+    ].filter((i) => !("key" in i) || !HIDDEN_ROUTES.has(i.key)),
   },
   { key: "/project-configs", icon: <ProjectOutlined />, label: "项目配置" },
   { key: "/runs", icon: <HistoryOutlined />, label: "测试历史" },
@@ -107,6 +116,7 @@ function Shell({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [targetModalOpen, setTargetModalOpen] = useState(false);
+  const [openKeys, setOpenKeys] = useState<string[]>([]);
   const quickActions = useMemo<QuickAction[]>(() => [
     {
       key: "add-target",
@@ -174,7 +184,8 @@ function Shell({ children }: { children: React.ReactNode }) {
             mode="inline"
             inlineIndent={16}
             selectedKeys={selected}
-            defaultOpenKeys={["tests"]}
+            openKeys={openKeys}
+            onOpenChange={keys => setOpenKeys(keys as string[])}
             items={menuItems as any}
             onClick={({ key }) => navigate(key)}
           />
