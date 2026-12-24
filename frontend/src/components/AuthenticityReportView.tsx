@@ -32,6 +32,18 @@ const verdictLabel: Record<string, string> = {
   error: '执行错误',
 }
 
+function formatStreamSeconds(ms: number): string {
+  const s = ms / 1000
+  return s < 1 ? `${s.toFixed(3)}s` : `${s.toFixed(2)}s`
+}
+
+// 兼容旧报告中以 ms 保存的流式证据，展示时统一转换为秒。
+function checkEvidenceText(check: AuthenticityCheck): string {
+  const text = check.evidence || ''
+  if (check.group !== 'stream' || !/\d\s*ms\b/.test(text)) return text
+  return text.replace(/(\d+(?:\.\d+)?)\s*ms\b/g, (_, num: string) => formatStreamSeconds(Number(num)))
+}
+
 const statusColor: Record<string, string> = { pass: 'green', fail: 'red', na: 'default', warn: 'gold' }
 const statusLabel: Record<string, string> = { pass: '通过', fail: '失败', na: 'N/A', warn: '警告' }
 const weightLabel: Record<string, string> = {
@@ -358,7 +370,7 @@ function CheckRow({
           </div>
           {check.reason && <div className="auth-check-reason">{check.reason}</div>}
           {check.evidence && check.evidence !== check.reason && (
-            <div className="auth-check-evidence">{check.evidence}</div>
+            <div className="auth-check-evidence">{checkEvidenceText(check)}</div>
           )}
         </div>
         <div className="auth-check-actions">
@@ -862,7 +874,8 @@ export default function AuthenticityReportView({
                 title: '最近失败', width: 300, ellipsis: { showTitle: false },
                 render: (_: any, m: AuthenticityLiveModel) => {
                   const failed = (m.checks || []).filter(c => c.status === 'fail')
-                  const text = failed.length ? `${failed[failed.length - 1].name}: ${failed[failed.length - 1].evidence || ''}` : ''
+                  const lastFailed = failed[failed.length - 1]
+                  const text = lastFailed ? `${lastFailed.name}: ${checkEvidenceText(lastFailed)}` : ''
                   return <Tooltip title={text || '-'}><span className="small-mono" style={{ color: text ? '#dc2626' : undefined }}>{text || '-'}</span></Tooltip>
                 },
               },
@@ -993,7 +1006,7 @@ export default function AuthenticityReportView({
             render: (_: any, r: ExecRow) => {
               const failed = (r.checks || []).filter(c => c.status === 'fail')
               const last = failed[failed.length - 1]
-              const text = r.error || (last ? `${last.name}: ${last.evidence || ''}` : '')
+              const text = r.error || (last ? `${last.name}: ${checkEvidenceText(last)}` : '')
               return (
                 <Tooltip title={<div style={{ whiteSpace: 'pre-wrap', maxWidth: 720 }}>{text || '-'}</div>}>
                   <span className="small-mono" style={{ color: text ? '#dc2626' : undefined }}>{text || '-'}</span>
