@@ -8,7 +8,7 @@
 | **Token 审计** | 同一提示词发往多个上游/模型，对比输入 Token、重复波动与本地分词器偏差，定位额外 Token 注入 |
 | **请求差异审计** | 保存完整请求快照与 SHA-256；对 `systemInstruction`、`contents`、`tools`、`generationConfig`、`cachedContent`、`safetySettings` 等做 JSONPath 结构化 Diff；扫描隐藏指令 |
 | **提示词注入** | 内置攻击用例 + 规则判定 + LLM-as-judge，输出 ASR、分类风险与逐用例明细 |
-| **模型真实性** | 官方接口指纹 + 响应来源 + 模型身份/数据一致性 + 思维签名真实性 + 可选工具/智力测试；多模型并发，输出通过/可疑/仿冒/证据不足 |
+| **模型真实性** | 官方接口指纹 + 响应来源 + 模型身份/数据一致性 + 思维签名真实性 + 可选工具/智力/流式响应测试；多模型并发，输出通过/可疑/仿冒/证据不足 |
 | **生图检测** | 真实验证文生图/改图/聊天生图的尺寸、格式与透明背景；按原始字节保存图片，检查 C2PA 元数据与 SynthID 水印，并提供 Adobe / OpenAI / Azure 在线校验入口 |
 | **signature 签名核验** | Claude 专案：采样 thinking 签名，用通用 protobuf 解包器提取 model / block type / UUID / 时间戳，按 `oneapi-request-id` 逐条列出解析结果与一致性检查 |
 
@@ -299,7 +299,8 @@ Base URL 支持带或不带 `/v1`、`/v1beta`、`/v1/chat/completions` 等后缀
    - Claude：开启 thinking 并调用 `check_flight(AA100)`，提取 thinking block 的 signature；真实 signature 连同 tool_result 回放要求 200 且使用工具结果；篡改 signature 回放，真实 Claude 应返回 400。
    - GPT（OpenAI 协议）：通过 Responses API（`store=false`、`include=["reasoning.encrypted_content"]`）拿到 reasoning item 的 `encrypted_content` 与 function_call；真实 encrypted_content 回放并附 `function_call_output` 要求 200 且使用工具结果；篡改 encrypted_content 回放，真实上游应返回 400。
    - 模型不支持或未返回对应签名时记 N/A。
-5. **智力测试（SVG 动画，可选）**：让模型按固定系统提示词生成「XXXX 骑自行车」的 SVG 2D 动画 HTML。支持一次选择多个场景，每个场景独立请求并保存结果；报告只保留一条「生成结果可解析」检查，点「并排预览」可在同一弹窗中对照所有场景的动画、请求时间与提示词，动画质量和主题贴合度由使用者自行判断。测试会从回复中自动剥离 Markdown 围栏与前后解释，提取完整 HTML/SVG 并直接沙箱预览；`finish_reason` 为截断时自动加倍输出上限重试一次。默认关闭。
+5. **流式响应真实性（可选，默认关闭）**：发起一次真实流式请求（OpenAI / Azure 走 Chat Completions，Claude 走 Messages，Gemini 走 `streamGenerateContent?alt=sse`，自动识别 AI Studio 与 Vertex），记录每个 SSE 事件到达时间并校验官方字段、内容增量分块数与时间分布。整段回答仅 1 个内容块，或内容块全部集中在响应末尾窗口且分块明显偏少时判为伪流式，模型结论标为「可疑」；仅有时间集中但分块正常时只作警告。Vertex 目标需将 Base URL 配到 `/v1/projects/{project}/locations/{location}/publishers/google` 资源根路径，并使用 Bearer access token。
+6. **智力测试（SVG 动画，可选）**：让模型按固定系统提示词生成「XXXX 骑自行车」的 SVG 2D 动画 HTML。支持一次选择多个场景，每个场景独立请求并保存结果；报告只保留一条「生成结果可解析」检查，点「并排预览」可在同一弹窗中对照所有场景的动画、请求时间与提示词，动画质量和主题贴合度由使用者自行判断。测试会从回复中自动剥离 Markdown 围栏与前后解释，提取完整 HTML/SVG 并直接沙箱预览；`finish_reason` 为截断时自动加倍输出上限重试一次。默认关闭。
    - 支持动态指定思考等级 `thinkingLevel`（`low` / `medium` / `high` / `max`，留空为模型默认），SVG 与数学逻辑测试共用；按协议映射为 Claude `thinking`/`output_config.effort`、OpenAI 推理模型 `reasoning_effort`、Gemini 3.x `thinkingLevel` / 2.5 `thinkingBudget`，上游不支持时自动回退为不指定并在证据中记录。
    - 请求参数按模型家族适配：Claude 5.x / Fable / Mythos / Opus 4.7+ 与 Gemini 3.x 不再发送 `temperature`；OpenAI 推理模型（o1/o3/o4、GPT-5 系列）使用 `max_completion_tokens`、省略 `temperature`，并把 `system` 消息改为 `developer` 角色。未识别的模型或中转若仍以 400/422 拒绝 `temperature`/`top_p`/`top_k`，会自动从请求体删除后重试一次。
    - 每个场景可单独下载完整 HTML 或独立 SVG；导出的 HTML 报告会嵌入全部场景预览并提供下载链接，JSON 报告包含 `intelligence` 场景数组（提示词、请求时间、HTML/SVG），CSV 增加 `intel_*` 列。
@@ -313,7 +314,7 @@ Base URL 支持带或不带 `/v1`、`/v1beta`、`/v1/chat/completions` 等后缀
 | 结论 | 含义 |
 | --- | --- |
 | `通过` | 未发现矛盾且有硬证据（官方指纹/高置信官方来源/真实签名回放/强工具证据） |
-| `可疑` | 签名校验失败、内置工具失败、模型字段矛盾或来源冲突；不等于已确认仿冒 |
+| `可疑` | 签名校验失败、内置工具失败、伪流式、模型字段矛盾或来源冲突；不等于已确认仿冒 |
 | `仿冒` | 签名篡改被接受且伴随模型/来源矛盾 |
 | `证据不足` | 没有硬证据也没有发现矛盾，或探针因不支持/限流/超时未完成/全部为 N/A |
 | `执行错误` | 鉴权、网络或端点配置错误 |
@@ -322,7 +323,7 @@ Base URL 支持带或不带 `/v1`、`/v1beta`、`/v1/chat/completions` 等后缀
 
 **结果与并发**
 
-- 运行中通过 SSE 实时推送每个模型当前环节（指纹 / 来源 / 身份 / 一致性 / 思维签名 / 智力测试 / 工具调用情况）、已完成的检查项与失败证据，不必等整轮结束。
+- 运行中通过 SSE 实时推送每个模型当前环节（指纹 / 来源 / 身份 / 一致性 / 思维签名 / 流式响应 / 智力测试 / 工具调用情况）、已完成的检查项与失败证据，不必等整轮结束。
 - 新建页可勾选同一上游的多个模型；`concurrency` 控制同时测试的模型数（1–16），`repetitions` 控制每个模型完整重复几轮（1–5），报告中会显示每轮结论与汇总结论。
 - 检测项严格按勾选执行：显式全部取消时启动会提示「至少启用一个检测项」，不会再静默恢复默认检测项。「工具调用（MCP / 证明页）」与检测项在同一区域勾选，默认跟随设置；勾选后显示超时、配置状态和「去设置」入口。启动摘要会列出本次实际执行的项目。
 - 测试完成后先按「模型 × 轮次」列表展示通过率；点击行展开逐条检查，按接口指纹、响应来源、工具调用情况、模型身份、数据一致性分组，显示通过/失败/警告/N/A、证据，并可点击「请求/响应」行内展开该检查对应的请求体、响应体与白名单响应头。
@@ -516,7 +517,7 @@ npm run build
 - 分区指纹与隐藏指令规则
 - tiktoken / 启发式 / Gemini 规格选择
 - 注入规则判定与裁判 JSON 解析
-- 模型真实性：OpenAI / Claude / Gemini 官方接口指纹、响应来源、身份与一致性、思维签名真实性、可选工具/智力测试、MCP/证明页配置加密、鉴权失败不误判
+- 模型真实性：OpenAI / Claude / Gemini 官方接口指纹、响应来源、身份与一致性、思维签名真实性、可选工具/智力/流式响应测试、MCP/证明页配置加密、鉴权失败不误判
 - signature 签名核验：protobuf 解包、URL-safe base64、截断载荷、元数据一致性、thinking 参数回退、鉴权失败停止、重复签名识别、离线解析接口
 - 缓存命中：Region 提取、预热与实测分母、命中率 / 缓存占比汇总、`prompt_cache_key` 透传
 

@@ -73,6 +73,7 @@ interface CheckState {
   /** 工具调用由后端 hosted.enabled 控制，这里统一成一个模块开关。 */
   hosted: boolean
   builtinTool: boolean
+  stream: boolean
 }
 
 const defaultChecks: CheckState = {
@@ -85,16 +86,18 @@ const defaultChecks: CheckState = {
   advisor: false,
   hosted: false,
   builtinTool: false,
+  stream: false,
 }
 
 const checkKeys: (keyof CheckState)[] = [
   'fingerprint', 'source', 'identity', 'consistency', 'signature',
-  'advisor', 'hosted', 'builtinTool', 'intelligence',
+  'advisor', 'hosted', 'builtinTool', 'stream', 'intelligence',
 ]
 
 const defaultAdvisorPrompt = '请先咨询 advisor：Go Worker Pool 优雅关闭的关键要点是什么？然后用不超过 3 条要点回答。'
 const defaultBuiltinToolPrompt = 'Use the built-in code execution tool to calculate the sum of squares of integers from 1 through 987. Output only the integer.'
 const defaultBuiltinToolExpected = '320988850'
+const defaultStreamPrompt = '请用英文逐行写出从 1 到 200 的每个数字的英文写法（例如 one, two, three ...），每行一个，不要省略，不要解释。'
 
 /** 单个检测模块卡片：标题行即主开关，开启后在卡片内部展开该模块的配置区。 */
 function CheckModule({ id, label, checked, onChange, extra, children }: {
@@ -172,6 +175,7 @@ export default function AuthenticityNew() {
   const hostedDefaultsApplied = useRef(false)
   const advisorDefaultsApplied = useRef(false)
   const builtinDefaultsApplied = useRef(false)
+  const streamDefaultsApplied = useRef(false)
 
   useEffect(() => {
     if (!hostedSettings || hostedDefaultsApplied.current) return
@@ -214,6 +218,22 @@ export default function AuthenticityNew() {
     if (Object.keys(patch).length) form.setFieldsValue(patch)
   }, [configData, form])
 
+  useEffect(() => {
+    const s = configData?.streamDefaults
+    if (!s || streamDefaultsApplied.current) return
+    streamDefaultsApplied.current = true
+    const patch: Record<string, any> = {}
+    const setIf = (field: string, value: any) => {
+      if (value !== undefined && value !== null && !form.isFieldTouched(field)) patch[field] = value
+    }
+    setIf('streamPrompt', s.prompt)
+    setIf('streamMaxTokens', s.maxTokens)
+    if (s.timeoutMs) setIf('streamTimeoutSec', Math.max(1, Math.round(s.timeoutMs / 1000)))
+    setIf('streamMinTotalMs', s.minTotalMs)
+    setIf('streamBurstWindowMs', s.burstWindowMs)
+    if (Object.keys(patch).length) form.setFieldsValue(patch)
+  }, [configData, form])
+
   const validRows = useMemo(
     () => rows.filter(r => r.targetId && r.models.length > 0),
     [rows],
@@ -237,6 +257,7 @@ export default function AuthenticityNew() {
     }
     if (checks.hosted) out.push('工具调用')
     if (checks.builtinTool) out.push('内置工具')
+    if (checks.stream) out.push('流式')
     if (checks.advisor) out.push('Advisor')
     return out
   }, [checks, intelModes, intelPrompts, intelMathTasks])
@@ -288,6 +309,11 @@ export default function AuthenticityNew() {
           return
         }
       }
+      if (checks.stream && !String(v.streamPrompt || '').trim()) {
+        message.error('请输入流式响应检测提示词')
+        setSubmitting(false)
+        return
+      }
       const config = {
         targets: validRows.map(r => ({
           targetId: r.targetId,
@@ -310,6 +336,7 @@ export default function AuthenticityNew() {
           intelligence: checks.intelligence,
           advisor: checks.advisor,
           builtinTool: checks.builtinTool,
+          stream: checks.stream,
         },
         intelligence: {
           modes: v.intelModes || [],
@@ -340,6 +367,13 @@ export default function AuthenticityNew() {
           maxTokens: Number(v.btMaxTokens || 2048),
           thinkingLevel: typeof v.btThinkingLevel === 'string' ? v.btThinkingLevel : undefined,
           timeoutMs: Number(v.btTimeoutSec || 300) * 1000,
+        } : undefined,
+        stream: checks.stream ? {
+          prompt: String(v.streamPrompt || '').trim() || undefined,
+          maxTokens: Number(v.streamMaxTokens || 4096),
+          timeoutMs: Number(v.streamTimeoutSec || 180) * 1000,
+          minTotalMs: Number(v.streamMinTotalMs || 1500),
+          burstWindowMs: Number(v.streamBurstWindowMs || 150),
         } : undefined,
         retry: buildRetryConfig(v, { maxRetries: 1, backoffMs: 800 }),
       }
@@ -380,6 +414,11 @@ export default function AuthenticityNew() {
           btMaxTokens: 2048,
           btThinkingLevel: 'low',
           btTimeoutSec: 300,
+          streamPrompt: defaultStreamPrompt,
+          streamMaxTokens: 4096,
+          streamTimeoutSec: 180,
+          streamMinTotalMs: 1500,
+          streamBurstWindowMs: 150,
         }}
       >
         <div className="panel">
@@ -596,6 +635,40 @@ export default function AuthenticityNew() {
                   </Form.Item>
                 </Col>
               </Row>
+            </CheckModule>
+            <CheckModule id="stream" label="流式响应真实性（识别伪流式）" checked={checks.stream} onChange={v => setCheck('stream', v)}>
+              <Row gutter={[12, 12]} align="top">
+                <Col xs={24}>
+                  <Form.Item name="streamPrompt" label="提示词" style={{ marginBottom: 0 }}>
+                    <Input.TextArea autoSize={{ minRows: 2, maxRows: 4 }} />
+                  </Form.Item>
+                </Col>
+              </Row>
+              <Row gutter={[12, 12]} align="top" style={{ marginTop: 12 }}>
+                <Col xs={12} lg={4}>
+                  <Form.Item name="streamMaxTokens" label="输出上限（tokens）" style={{ marginBottom: 0 }}>
+                    <InputNumber min={256} max={16384} step={256} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+                <Col xs={12} lg={4}>
+                  <Form.Item name="streamTimeoutSec" label="超时（秒）" style={{ marginBottom: 0 }}>
+                    <InputNumber min={1} max={900} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+                <Col xs={12} lg={4}>
+                  <Form.Item name="streamMinTotalMs" label="最短判定时长（ms）" style={{ marginBottom: 0 }}>
+                    <InputNumber min={100} max={600000} step={100} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+                <Col xs={12} lg={4}>
+                  <Form.Item name="streamBurstWindowMs" label="突发窗口（ms）" style={{ marginBottom: 0 }}>
+                    <InputNumber min={10} max={60000} step={10} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+              </Row>
+              <div className="muted" style={{ marginTop: 8, fontSize: 12 }}>
+                发起真实流式请求，检查 SSE 官方字段、回答分块数量与各事件到达时间分布；强证据伪流式会判失败并使模型结论变为可疑。
+              </div>
             </CheckModule>
             <CheckModule id="intelligence" label="智力测试（SVG / 数学）" checked={checks.intelligence} onChange={v => setCheck('intelligence', v)}>
               <Row gutter={[12, 12]} align="top">

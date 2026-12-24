@@ -19,6 +19,7 @@ func (s *Server) handleAuthenticityConfigGet(w http.ResponseWriter, r *http.Requ
 		"mathTasks":           authenticity.IntelMathTaskOptions(),
 		"advisorDefaults":     authenticity.DefaultAdvisorConfig(),
 		"builtinToolDefaults": authenticity.DefaultBuiltinToolConfig(),
+		"streamDefaults":      authenticity.DefaultStreamConfig(),
 	})
 }
 

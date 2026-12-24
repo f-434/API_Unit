@@ -68,6 +68,148 @@ func isAzureEndpoint(base string) bool {
 		strings.Contains(host, "azure-api.net")
 }
 
+// isVertexHostName 判断主机是否为 Google Vertex AI 原生端点。Vertex 的
+// 区域端点形如 us-central1-aiplatform.googleapis.com，global 端点为
+// aiplatform.googleapis.com，多区域端点形如 aiplatform.us.rep.googleapis.com。
+func isVertexHostName(host string) bool {
+	h := strings.ToLower(host)
+	return strings.Contains(h, "aiplatform") && strings.HasSuffix(h, "googleapis.com")
+}
+
+// isVertexURL 判断完整 URL 是否指向 Vertex AI。
+func isVertexURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	return isVertexHostName(u.Host)
+}
+
+// geminiEndpoint 按 AI Studio 或 Vertex AI 的原生路径构造 Gemini 端点。
+// Vertex 目标需要把 Base URL 配到资源根路径，例如：
+// https://us-central1-aiplatform.googleapis.com/v1/projects/{project}/locations/{location}/publishers/google
+// 或者把完整模型资源路径写在模型名中；project/location 会从 Base URL 自动解析。
+func geminiEndpoint(root, modelName string, stream bool) (string, error) {
+	u, err := url.Parse(root)
+	if err != nil {
+		return "", err
+	}
+	rawName := strings.TrimSpace(modelName)
+	modelID := strings.TrimPrefix(rawName, "models/")
+	action := ":generateContent"
+	if stream {
+		action = ":streamGenerateContent?alt=sse"
+	}
+	if isVertexHostName(u.Host) {
+		basePath, parsedModel, err := vertexResourcePath(u.Path, rawName)
+		if err != nil {
+			return "", err
+		}
+		if modelID == "" || strings.Contains(modelID, "/") {
+			modelID = parsedModel
+			if modelID == "" {
+				modelID = findVertexModel(splitPath(rawName))
+			}
+		}
+		if modelID == "" {
+			return "", fmt.Errorf("Vertex 模型名不能为空")
+		}
+		if at := strings.IndexByte(modelID, ':'); at >= 0 {
+			modelID = modelID[:at]
+		}
+		return u.Scheme + "://" + u.Host + basePath + "/models/" + url.PathEscape(modelID) + action, nil
+	}
+	return root + "/v1beta/models/" + url.PathEscape(modelID) + action, nil
+}
+
+// vertexResourcePath 从 Base URL 路径（或完整模型资源名）中提取 Vertex 的
+// 版本、project、location 与 publisher，返回资源根路径和可选的模型 ID。
+func vertexResourcePath(rawPath, modelName string) (string, string, error) {
+	parts := splitPath(rawPath)
+	version, idx := "", -1
+	for i := 0; i+1 < len(parts); i++ {
+		if (parts[i] == "v1" || parts[i] == "v1beta1") && parts[i+1] == "projects" {
+			version, idx = parts[i], i
+			break
+		}
+	}
+	prefix := parts
+	search := parts
+	if idx >= 0 {
+		prefix = parts[:idx]
+		search = parts[idx:]
+	}
+	project, location := findVertexLocation(search)
+	modelID := findVertexModel(search)
+	// Base URL 只配到主机/版本时，允许模型名携带完整资源路径。
+	if project == "" || location == "" {
+		nameParts := splitPath(modelName)
+		p2, l2 := findVertexLocation(nameParts)
+		if p2 != "" && l2 != "" {
+			project, location = p2, l2
+			if modelID == "" {
+				modelID = findVertexModel(nameParts)
+			}
+		}
+	}
+	if project == "" || location == "" {
+		return "", "", fmt.Errorf("Vertex Base URL 缺少 project/location，请填写形如 https://{region}-aiplatform.googleapis.com/v1/projects/{project}/locations/{location}/publishers/google 的地址")
+	}
+	if version == "" {
+		version = "v1"
+	}
+	publisher := "google"
+	for i := 0; i+1 < len(search); i++ {
+		if search[i] == "publishers" && search[i+1] != "" && search[i+1] != "models" {
+			publisher = search[i+1]
+			break
+		}
+	}
+	base := append([]string{}, prefix...)
+	base = append(base, version, "projects", project, "locations", location, "publishers", publisher)
+	return "/" + strings.Join(base, "/"), modelID, nil
+}
+
+func splitPath(p string) []string {
+	p = strings.TrimSpace(p)
+	p = strings.Trim(p, "/")
+	if p == "" {
+		return nil
+	}
+	return strings.Split(p, "/")
+}
+
+func findVertexLocation(parts []string) (string, string) {
+	for i := 0; i+1 < len(parts); i++ {
+		if parts[i] != "projects" || parts[i+1] == "" {
+			continue
+		}
+		project := parts[i+1]
+		for j := i + 2; j+1 < len(parts); j++ {
+			if parts[j] == "locations" && parts[j+1] != "" {
+				return project, parts[j+1]
+			}
+		}
+	}
+	return "", ""
+}
+
+func findVertexModel(parts []string) string {
+	for i := 0; i+1 < len(parts); i++ {
+		if parts[i] != "models" {
+			continue
+		}
+		id := parts[i+1]
+		if at := strings.IndexByte(id, ':'); at >= 0 {
+			id = id[:at]
+		}
+		if id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
 func resolveEndpoint(target model.TargetSecret, spec TargetSpec, protocolName model.Protocol, modelName, kind string) (string, error) {
 	root, err := protocol.NormalizeBaseURL(target.BaseURL)
 	if err != nil {
@@ -87,8 +229,7 @@ func resolveEndpoint(target model.TargetSecret, spec TargetSpec, protocolName mo
 	case model.ProtocolClaude:
 		return root + "/v1/messages", nil
 	case model.ProtocolGemini:
-		geminiModel := strings.TrimPrefix(modelName, "models/")
-		return root + "/v1beta/models/" + url.PathEscape(geminiModel) + ":generateContent", nil
+		return geminiEndpoint(root, modelName, false)
 	default:
 		if azure {
 			prefix := strings.TrimSuffix(root, "/openai")
@@ -101,6 +242,23 @@ func resolveEndpoint(target model.TargetSecret, spec TargetSpec, protocolName mo
 			return root + "/v1/responses", nil
 		}
 		return root + "/v1/chat/completions", nil
+	}
+}
+
+// resolveStreamEndpoint 构造各协议的流式端点。OpenAI / Azure 仍走 Chat
+// Completions；Claude 走 Messages；Gemini 走 streamGenerateContent?alt=sse。
+func resolveStreamEndpoint(target model.TargetSecret, spec TargetSpec, protocolName model.Protocol, modelName string) (string, error) {
+	root, err := protocol.NormalizeBaseURL(target.BaseURL)
+	if err != nil {
+		return "", err
+	}
+	switch protocolName {
+	case model.ProtocolClaude:
+		return root + "/v1/messages", nil
+	case model.ProtocolGemini:
+		return geminiEndpoint(root, modelName, true)
+	default:
+		return resolveEndpoint(target, spec, protocolName, modelName, "chat")
 	}
 }
 
@@ -119,7 +277,7 @@ func authHeaders(target model.TargetSecret, spec TargetSpec, protocolName model.
 			h["x-api-key"] = key
 		}
 	case model.ProtocolGemini:
-		if mode == "bearer" {
+		if mode == "bearer" || isVertexURL(endpoint) {
 			h["Authorization"] = bearerValue(key)
 		} else {
 			h["x-goog-api-key"] = key

@@ -111,6 +111,13 @@ export default function Schedules() {
         if (value !== undefined && value !== null) authenticityDefaults[`builtinTool.${key}`] = value
       }
     }
+    const st = authConfig?.streamDefaults
+    if (st) {
+      for (const key of ['prompt', 'maxTokens', 'timeoutMs', 'minTotalMs', 'burstWindowMs'] as const) {
+        const value = st[key]
+        if (value !== undefined && value !== null) authenticityDefaults[`stream.${key}`] = value
+      }
+    }
     return {
       prompts: promptData?.items || [],
       attacks: attackData?.items || [],

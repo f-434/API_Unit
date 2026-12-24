@@ -40,6 +40,7 @@ const (
 	GroupIntelligence = "intelligence"
 	GroupAdvisor      = "advisor"
 	GroupHosted       = "hosted"
+	GroupStream       = "stream"
 	GroupCustom       = "custom"
 )
 
@@ -60,6 +61,7 @@ type Config struct {
 	Advisor      AdvisorConfig      `json:"advisor"`
 	Hosted       HostedConfig       `json:"hosted"`
 	BuiltinTool  BuiltinToolConfig  `json:"builtinTool"`
+	Stream       StreamConfig       `json:"stream"`
 	Thresholds   Thresholds         `json:"thresholds"`
 	// CustomProbes lets advanced users add protocol-agnostic probes without a
 	// code change. Each probe is one HTTP request plus deterministic
@@ -112,6 +114,19 @@ type ChecksConfig struct {
 	// 工具（Gemini codeExecution / Claude code_execution / OpenAI code_interpreter）
 	// 完成一次确定性计算并校验工具调用与结果。默认关闭。
 	BuiltinTool bool `json:"builtinTool"`
+	// Stream 是可选的“流式响应真实性”测试：发起一次真实流式请求，校验
+	// SSE 协议字段、回答分块增量与各事件到达时间分布，识别等模型全部生成完
+	// 才一次性返回的伪流式。默认关闭。
+	Stream bool `json:"stream"`
+}
+
+// StreamConfig 控制流式响应检测的提示词、输出上限、超时与时间判定阈值。
+type StreamConfig struct {
+	Prompt        string `json:"prompt,omitempty"`
+	MaxTokens     int    `json:"maxTokens,omitempty"`
+	TimeoutMs     int    `json:"timeoutMs,omitempty"`
+	MinTotalMs    int    `json:"minTotalMs,omitempty"`
+	BurstWindowMs int    `json:"burstWindowMs,omitempty"`
 }
 
 // BuiltinToolConfig 控制内置代码执行测试的提示词、期望结果与请求参数。
@@ -328,6 +343,8 @@ func groupName(g string) string {
 		return "Claude Advisor Tool"
 	case GroupHosted:
 		return "工具调用情况"
+	case GroupStream:
+		return "流式响应"
 	case GroupCustom:
 		return "自定义探针"
 	default:

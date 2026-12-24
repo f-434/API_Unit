@@ -1,0 +1,1261 @@
+package authenticity
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"strings"
+	"time"
+
+	"apiunit/internal/model"
+	"apiunit/internal/netguard"
+)
+
+const (
+	streamDefaultPrompt        = "请用英文逐行写出从 1 到 200 的每个数字的英文写法（例如 one, two, three ...），每行一个，不要省略，不要解释。"
+	streamDefaultMaxTokens     = 4096
+	streamDefaultTimeoutMs     = 180000
+	streamDefaultMinTotalMs    = 1500
+	streamDefaultBurstWindowMs = 150
+	streamCaseID               = "stream.sse"
+	streamCaptureLimit         = 1 << 20
+)
+
+// DefaultStreamConfig 返回与后端校验一致的流式响应检测默认参数。
+func DefaultStreamConfig() StreamConfig {
+	return StreamConfig{
+		Prompt:        streamDefaultPrompt,
+		MaxTokens:     streamDefaultMaxTokens,
+		TimeoutMs:     streamDefaultTimeoutMs,
+		MinTotalMs:    streamDefaultMinTotalMs,
+		BurstWindowMs: streamDefaultBurstWindowMs,
+	}
+}
+
+func normalizeStreamConfig(c *StreamConfig) error {
+	prompt := strings.TrimSpace(c.Prompt)
+	if prompt == "" {
+		prompt = streamDefaultPrompt
+	}
+	if len([]rune(prompt)) > 4000 {
+		return fmt.Errorf("流式检测提示词不能超过 4000 个字符")
+	}
+	c.Prompt = prompt
+	if c.MaxTokens <= 0 {
+		c.MaxTokens = streamDefaultMaxTokens
+	}
+	if c.MaxTokens < 256 || c.MaxTokens > 16384 {
+		return fmt.Errorf("流式检测输出上限必须在 256-16384 之间")
+	}
+	if c.TimeoutMs <= 0 {
+		c.TimeoutMs = streamDefaultTimeoutMs
+	}
+	if c.TimeoutMs < 1000 || c.TimeoutMs > 900000 {
+		return fmt.Errorf("流式检测超时必须在 1-900 秒之间")
+	}
+	if c.MinTotalMs <= 0 {
+		c.MinTotalMs = streamDefaultMinTotalMs
+	}
+	if c.MinTotalMs > 600000 {
+		return fmt.Errorf("流式检测最短判定时长不能超过 600 秒")
+	}
+	if c.BurstWindowMs <= 0 {
+		c.BurstWindowMs = streamDefaultBurstWindowMs
+	}
+	if c.BurstWindowMs < 10 || c.BurstWindowMs > 60000 {
+		return fmt.Errorf("流式检测突发窗口必须在 10-60000 ms 之间")
+	}
+	return nil
+}
+
+func (r *modelRun) streamConfig() StreamConfig {
+	cfg := r.cfg.Stream
+	_ = normalizeStreamConfig(&cfg)
+	return cfg
+}
+
+type streamEvent struct {
+	Name string
+	Data string
+	AtMs float64
+}
+
+type streamHTTPResult struct {
+	Status       int
+	Header       http.Header
+	ContentType  string
+	Endpoint     string
+	RequestJSON  string
+	ResponseJSON string
+	HeaderMs     float64
+	TotalMs      float64
+	LatencyMs    float64
+	Events       []streamEvent
+	Truncated    bool
+	Err          error
+	ReadErr      error
+}
+
+type streamAnalysis struct {
+	EventCount     int
+	Malformed      int
+	ContentChunks  int
+	ContentRunes   int
+	ContentTimes   []float64
+	ContentText    string
+	FirstEventMs   float64
+	LastEventMs    float64
+	MessageID      string
+	Model          string
+	FinishReason   string
+	Terminal       bool
+	DoneSeen       bool
+	Usage          usageInfo
+	Summary        string
+	HardViolations []string
+	Warnings       []string
+}
+
+type streamEvaluation struct {
+	Checks     []CheckReport
+	Output     string
+	Meta       map[string]any
+	Usage      usageInfo
+	MessageID  string
+	Model      string
+	Finish     string
+	Suspicious bool
+}
+
+func (r *modelRun) streamTimeout(cfg StreamConfig) time.Duration {
+	if cfg.TimeoutMs > 0 {
+		return time.Duration(cfg.TimeoutMs) * time.Millisecond
+	}
+	return r.timeout()
+}
+
+func (r *modelRun) streamHeaders(endpoint string) map[string]string {
+	h := authHeaders(r.job.target, r.job.spec, r.protocolName, endpoint)
+	h["Accept"] = "text/event-stream"
+	h["Cache-Control"] = "no-cache"
+	// Vertex AI 原生端点使用 OAuth access token（Authorization: Bearer），
+	// 不接受 AI Studio 的 x-goog-api-key。
+	if r.protocolName == model.ProtocolGemini && isVertexURL(endpoint) {
+		key := strings.TrimSpace(r.job.target.APIKey)
+		delete(h, "x-goog-api-key")
+		if key != "" {
+			h["Authorization"] = bearerValue(key)
+		}
+	}
+	return h
+}
+
+func (r *modelRun) streamRequestBody(cfg StreamConfig) map[string]any {
+	switch r.protocolName {
+	case model.ProtocolClaude:
+		body := claudeBody(r.job.model, []any{
+			map[string]any{"role": "user", "content": cfg.Prompt},
+		}, "", RequestConfig{MaxTokens: cfg.MaxTokens})
+		body["stream"] = true
+		return body
+	case model.ProtocolGemini:
+		body := geminiBody(r.job.model, []any{
+			map[string]any{
+				"role":  "user",
+				"parts": []any{map[string]any{"text": cfg.Prompt}},
+			},
+		}, RequestConfig{MaxTokens: cfg.MaxTokens})
+		return body
+	default:
+		body := openAIChatBody(r.job.model, []any{
+			map[string]any{"role": "user", "content": cfg.Prompt},
+		}, RequestConfig{MaxTokens: cfg.MaxTokens})
+		body["stream"] = true
+		body["stream_options"] = map[string]any{"include_usage": true}
+		return body
+	}
+}
+
+func streamElapsedMs(start, at time.Time) float64 {
+	return float64(at.Sub(start).Microseconds()) / 1000.0
+}
+
+func roundMs(v float64) float64 {
+	return math.Round(v*10) / 10
+}
+
+// postStreamOnce 以流式方式读取一次请求，记录每个 SSE 事件的到达时间。
+// 与 r.do 不同，这里不会等待响应体全部读完，而是边读边解析，以便判断
+// 上游是否真的逐块发送。
+func (r *modelRun) postStreamOnce(ctx context.Context, endpoint string, headers map[string]string, body any, timeout time.Duration) streamHTTPResult {
+	out := streamHTTPResult{Endpoint: endpoint}
+	if err := netguard.CheckURL(endpoint); err != nil {
+		out.Err = err
+		return out
+	}
+	rawBody, err := json.Marshal(body)
+	if err != nil {
+		out.Err = err
+		return out
+	}
+	out.RequestJSON = string(rawBody)
+	start := time.Now()
+	actx := ctx
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		actx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(actx, http.MethodPost, endpoint, strings.NewReader(string(rawBody)))
+	if err != nil {
+		out.Err = err
+		return out
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	if req.Header.Get("Accept") == "" {
+		req.Header.Set("Accept", "text/event-stream")
+	}
+	req.Header.Set("User-Agent", "apiunit-authenticity/1.0")
+	resp, err := rawClient.Do(req)
+	out.HeaderMs = streamElapsedMs(start, time.Now())
+	if err != nil {
+		out.Err = err
+		out.TotalMs = out.HeaderMs
+		out.LatencyMs = out.HeaderMs
+		return out
+	}
+	defer resp.Body.Close()
+	out.Status = resp.StatusCode
+	out.Header = resp.Header
+	out.ContentType = resp.Header.Get("Content-Type")
+
+	limit := int64(streamCaptureLimit)
+	if max := r.cfg.Thresholds.MaxResponseBytes; max > 0 && max < limit {
+		limit = max
+	}
+	var raw strings.Builder
+	truncated := false
+	addRaw := func(s string) {
+		if truncated || s == "" {
+			return
+		}
+		if int64(raw.Len())+int64(len(s)) > limit {
+			allow := limit - int64(raw.Len())
+			if allow > 0 {
+				raw.WriteString(s[:allow])
+			}
+			truncated = true
+			return
+		}
+		raw.WriteString(s)
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, limit))
+		addRaw(string(data))
+		if readErr != nil && out.ReadErr == nil {
+			out.ReadErr = readErr
+		}
+		out.ResponseJSON = raw.String()
+		out.TotalMs = streamElapsedMs(start, time.Now())
+		out.LatencyMs = out.TotalMs
+		out.Truncated = truncated
+		return out
+	}
+
+	br := bufio.NewReaderSize(resp.Body, 64*1024)
+	var eventName string
+	var dataLines []string
+	flush := func(at time.Time) {
+		if eventName == "" && len(dataLines) == 0 {
+			return
+		}
+		out.Events = append(out.Events, streamEvent{
+			Name: eventName,
+			Data: strings.Join(dataLines, "\n"),
+			AtMs: roundMs(streamElapsedMs(start, at)),
+		})
+		eventName = ""
+		dataLines = dataLines[:0]
+	}
+	for {
+		line, rerr := br.ReadString('\n')
+		if len(line) > 0 {
+			addRaw(line)
+			trimmed := strings.TrimRight(line, "\r\n")
+			switch {
+			case trimmed == "":
+				flush(time.Now())
+			case strings.HasPrefix(trimmed, ":"):
+				// SSE 注释/心跳行，仅保留原始响应。
+			default:
+				field, value, found := strings.Cut(trimmed, ":")
+				if !found {
+					field, value = trimmed, ""
+				}
+				value = strings.TrimPrefix(value, " ")
+				switch field {
+				case "event":
+					eventName = value
+				case "data":
+					dataLines = append(dataLines, value)
+				}
+			}
+		}
+		if rerr != nil {
+			if rerr == io.EOF {
+				flush(time.Now())
+			} else {
+				out.ReadErr = rerr
+			}
+			break
+		}
+	}
+	out.ResponseJSON = raw.String()
+	out.TotalMs = streamElapsedMs(start, time.Now())
+	out.LatencyMs = out.TotalMs
+	out.Truncated = truncated
+	return out
+}
+
+func streamOptionsRejected(body []byte) bool {
+	s := strings.ToLower(string(body))
+	return strings.Contains(s, "stream_options") || strings.Contains(s, "include_usage")
+}
+
+func (r *modelRun) postStreamWithRetry(ctx context.Context, endpoint string, headers map[string]string, body map[string]any, timeout time.Duration) streamHTTPResult {
+	attempts := r.cfg.Retry.MaxRetries + 1
+	if attempts < 1 {
+		attempts = 1
+	}
+	var last streamHTTPResult
+	streamOptRetried := false
+	for i := 1; i <= attempts; i++ {
+		last = r.postStreamOnce(ctx, endpoint, headers, body, timeout)
+		if ctx.Err() != nil {
+			return last
+		}
+		// 旧版 Azure api-version 或部分兼容网关不接受 stream_options，
+		// 去掉后立即重试一次，不占用普通重试预算。
+		if last.Err == nil && !streamOptRetried && (last.Status == http.StatusBadRequest || last.Status == http.StatusUnprocessableEntity) {
+			if _, ok := body["stream_options"]; ok && streamOptionsRejected([]byte(last.ResponseJSON)) {
+				delete(body, "stream_options")
+				streamOptRetried = true
+				i--
+				continue
+			}
+		}
+		netErr := last.Err != nil || last.ReadErr != nil
+		if last.Err == nil {
+			if (last.Status == http.StatusTooManyRequests && r.cfg.Retry.RetryOn429) ||
+				(last.Status >= 500 && r.cfg.Retry.RetryOn5xx) ||
+				(last.Status == http.StatusRequestTimeout && r.cfg.Retry.RetryOn5xx) {
+				// retry
+			} else if !netErr || !r.cfg.Retry.RetryOnNetwork {
+				return last
+			}
+		} else if !r.cfg.Retry.RetryOnNetwork {
+			return last
+		}
+		if i == attempts {
+			break
+		}
+		delay := time.Duration(r.cfg.Retry.BackoffMs) * time.Millisecond
+		for k := 1; k < i; k++ {
+			delay *= 2
+			if delay > time.Duration(r.cfg.Retry.MaxBackoffMs)*time.Millisecond {
+				delay = time.Duration(r.cfg.Retry.MaxBackoffMs) * time.Millisecond
+				break
+			}
+		}
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return last
+		}
+	}
+	return last
+}
+
+func (r *modelRun) runStreamCheck() {
+	cfg := r.streamConfig()
+	caseID := streamCaseID
+	endpoint, err := resolveStreamEndpoint(r.job.target, r.job.spec, r.protocolName, r.job.model)
+	if err != nil {
+		reason := "流式端点解析失败: " + err.Error()
+		r.add(CheckReport{
+			ID: "SF1", Group: GroupStream, Name: "流式传输为 SSE 事件流",
+			Status: StatusFail, Weight: WeightHard, CaseID: caseID,
+			Evidence: reason,
+		})
+		r.add(
+			streamNA("SF2", "流式事件字段符合官方规范", "流式端点解析失败"),
+			streamNA("SF3", "回答内容按增量分块返回", "流式端点解析失败"),
+			streamNA("SF4", "流式事件到达时间分布正常", "流式端点解析失败"),
+		)
+		return
+	}
+	headers := r.streamHeaders(endpoint)
+	body := r.streamRequestBody(cfg)
+	res := r.postStreamWithRetry(r.ctx, endpoint, headers, body, r.streamTimeout(cfg))
+	ev := evaluateStream(r.protocolName, res, cfg)
+	r.streamSuspicious = ev.Suspicious
+	for i := range ev.Checks {
+		ev.Checks[i].CaseID = caseID
+	}
+	r.add(ev.Checks...)
+	r.recordStreamItem(res, endpoint, ev, caseID, "流式响应检测")
+}
+
+func evaluateStream(proto model.Protocol, res streamHTTPResult, cfg StreamConfig) streamEvaluation {
+	out := streamEvaluation{}
+	sf1 := CheckReport{
+		ID: "SF1", Group: GroupStream, Name: "流式传输为 SSE 事件流",
+		Weight: WeightHard, CaseID: streamCaseID, DurationMs: int64(res.TotalMs),
+	}
+	// 1. 网络/HTTP 错误。
+	if res.Err != nil {
+		sf1.Status = StatusFail
+		sf1.Evidence = "流式请求网络错误: " + truncateText(res.Err.Error(), 300)
+		out.Checks = append(out.Checks, sf1)
+		out.Checks = append(out.Checks, streamNA("SF2", "流式事件字段符合官方规范", "流式请求未成功"),
+			streamNA("SF3", "回答内容按增量分块返回", "流式请求未成功"),
+			streamNA("SF4", "流式事件到达时间分布正常", "流式请求未成功"))
+		return out
+	}
+	if res.Status < 200 || res.Status >= 300 {
+		sf1.Status = StatusFail
+		body := truncateText(strings.TrimSpace(res.ResponseJSON), 300)
+		if body == "" {
+			body = http.StatusText(res.Status)
+		}
+		sf1.Evidence = fmt.Sprintf("HTTP %d %s", res.Status, body)
+		out.Checks = append(out.Checks, sf1)
+		reason := fmt.Sprintf("流式请求返回 HTTP %d", res.Status)
+		out.Checks = append(out.Checks, streamNA("SF2", "流式事件字段符合官方规范", reason),
+			streamNA("SF3", "回答内容按增量分块返回", reason),
+			streamNA("SF4", "流式事件到达时间分布正常", reason))
+		return out
+	}
+
+	trimmed := strings.TrimSpace(res.ResponseJSON)
+	contentType := strings.ToLower(res.ContentType)
+	sseContentType := strings.Contains(contentType, "text/event-stream")
+
+	if len(res.Events) == 0 {
+		sf1.Status = StatusFail
+		nonSSE := strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")
+		switch {
+		case nonSSE && streamJSONError(trimmed):
+			sf1.Evidence = "请求 stream=true，但上游返回 2xx JSON 错误体而非 SSE 事件流: " + truncateText(trimmed, 240)
+		case nonSSE:
+			sf1.Evidence = "请求 stream=true，但上游返回普通 JSON 而非 SSE 事件流（疑似缓冲后一次性返回）"
+			out.Suspicious = true
+		default:
+			sf1.Evidence = "响应未包含可解析的 SSE 事件（响应体为空或格式异常）"
+		}
+		out.Checks = append(out.Checks, sf1)
+		out.Checks = append(out.Checks, streamNA("SF2", "流式事件字段符合官方规范", "未返回 SSE 事件流"),
+			streamNA("SF3", "回答内容按增量分块返回", "未返回 SSE 事件流"),
+			streamNA("SF4", "流式事件到达时间分布正常", "未返回 SSE 事件流"))
+		return out
+	}
+
+	if sseContentType {
+		sf1.Status = StatusPass
+		sf1.Evidence = fmt.Sprintf("Content-Type=%s；SSE 事件 %d 个", res.ContentType, len(res.Events))
+	} else {
+		sf1.Status = StatusWarn
+		sf1.Evidence = fmt.Sprintf("响应体为 SSE，但 Content-Type=%q 不是 text/event-stream；SSE 事件 %d 个", res.ContentType, len(res.Events))
+	}
+	out.Checks = append(out.Checks, sf1)
+
+	var a streamAnalysis
+	switch proto {
+	case model.ProtocolClaude:
+		a = analyzeClaudeStream(res.Events)
+	case model.ProtocolGemini:
+		a = analyzeGeminiStream(res.Events)
+	default:
+		a = analyzeOpenAIStream(res.Events)
+	}
+	if res.ReadErr != nil {
+		a.HardViolations = append(a.HardViolations, "流读取中断: "+res.ReadErr.Error())
+	}
+	if a.Malformed > 0 {
+		a.Warnings = append(a.Warnings, fmt.Sprintf("%d 个 SSE 数据块不是合法 JSON", a.Malformed))
+	}
+
+	out.Output = truncateText(a.ContentText, 8000)
+	out.Usage = a.Usage
+	out.MessageID = a.MessageID
+	out.Model = a.Model
+	out.Finish = a.FinishReason
+
+	sf2 := CheckReport{
+		ID: "SF2", Group: GroupStream, Name: "流式事件字段符合官方规范",
+		Weight: WeightHard, CaseID: streamCaseID,
+	}
+	if len(a.HardViolations) > 0 {
+		sf2.Status = StatusFail
+		sf2.Evidence = strings.Join(a.HardViolations, "；")
+		if len(a.Warnings) > 0 {
+			sf2.Evidence += "；" + strings.Join(a.Warnings, "；")
+		}
+	} else if len(a.Warnings) > 0 {
+		sf2.Status = StatusWarn
+		sf2.Evidence = strings.Join(a.Warnings, "；")
+	} else {
+		sf2.Status = StatusPass
+	}
+	if sf2.Evidence == "" {
+		sf2.Evidence = a.Summary
+	} else if a.Summary != "" {
+		sf2.Evidence += "；" + a.Summary
+	}
+	out.Checks = append(out.Checks, sf2)
+
+	firstContentMs, lastContentMs, spanMs, maxGapMs, bursts := computeStreamTiming(a.ContentTimes, cfg.BurstWindowMs)
+	totalMs := res.TotalMs
+	substantial := a.ContentRunes >= 80 || a.Usage.Completion >= 100
+	structuralStrong := a.ContentChunks == 1 && substantial
+	chunkingAnomaly := a.ContentChunks >= 2 && a.ContentChunks <= 3 && a.ContentRunes >= 300
+	timingUsable := totalMs >= float64(cfg.MinTotalMs)
+	timingAnomaly := timingUsable && a.ContentChunks > 0 &&
+		spanMs <= float64(cfg.BurstWindowMs) &&
+		firstContentMs >= totalMs*0.8
+	timingStrong := timingAnomaly && (structuralStrong || chunkingAnomaly)
+
+	sf3 := CheckReport{
+		ID: "SF3", Group: GroupStream, Name: "回答内容按增量分块返回",
+		Weight: WeightHard, CaseID: streamCaseID, DurationMs: int64(totalMs),
+	}
+	switch {
+	case a.ContentChunks == 0:
+		sf3.Status = StatusFail
+		sf3.Evidence = "流式响应中没有可解析的内容增量"
+	case structuralStrong:
+		sf3.Status = StatusFail
+		sf3.Evidence = fmt.Sprintf("整个回答仅 1 个内容块（约 %d 字符），不符合官方流式增量返回", a.ContentRunes)
+	case a.ContentChunks == 1:
+		sf3.Status = StatusWarn
+		sf3.Evidence = fmt.Sprintf("仅 1 个内容块，但输出较短（%d 字符），无法可靠判断", a.ContentRunes)
+	case chunkingAnomaly:
+		sf3.Status = StatusWarn
+		sf3.Evidence = fmt.Sprintf("输出较长（%d 字符）但仅 %d 个内容块，分块偏少", a.ContentRunes, a.ContentChunks)
+	default:
+		sf3.Status = StatusPass
+		sf3.Evidence = fmt.Sprintf("收到 %d 个内容块（约 %d 字符）", a.ContentChunks, a.ContentRunes)
+	}
+	if a.Usage.Reported && a.Usage.Completion > 0 {
+		sf3.Evidence += fmt.Sprintf("；usage completion_tokens=%d", a.Usage.Completion)
+	}
+	out.Checks = append(out.Checks, sf3)
+
+	sf4 := CheckReport{
+		ID: "SF4", Group: GroupStream, Name: "流式事件到达时间分布正常",
+		Weight: WeightHard, CaseID: streamCaseID, DurationMs: int64(totalMs),
+	}
+	if len(a.ContentTimes) == 0 {
+		sf4.Status = StatusNA
+		sf4.Evidence = "没有内容事件可用于到达时间分析"
+	} else {
+		metric := fmt.Sprintf(
+			"TTFT %.0f ms；首末内容跨度 %.1f ms；总耗时 %.0f ms；突发 %d 次；最大间隔 %.1f ms；窗口 %d ms",
+			firstContentMs, spanMs, totalMs, bursts, maxGapMs, cfg.BurstWindowMs,
+		)
+		switch {
+		case !timingUsable:
+			sf4.Status = StatusPass
+			sf4.Evidence = metric + fmt.Sprintf("；总耗时低于判定阈值 %d ms，时间分布仅供参考", cfg.MinTotalMs)
+			if timingAnomaly {
+				sf4.Status = StatusWarn
+				sf4.Evidence += "；内容块集中在响应末尾"
+			}
+		case timingStrong:
+			sf4.Status = StatusFail
+			sf4.Evidence = metric + "；内容块全部集中在响应末尾窗口内，疑似服务端缓冲后一次性返回"
+		case timingAnomaly:
+			sf4.Status = StatusWarn
+			sf4.Evidence = metric + "；内容块到达高度集中，疑似上游缓冲（分块数正常，仅作警告）"
+		default:
+			sf4.Status = StatusPass
+			sf4.Evidence = metric
+		}
+	}
+	out.Checks = append(out.Checks, sf4)
+
+	if structuralStrong || timingStrong {
+		out.Suspicious = true
+	}
+
+	violations := make([]string, 0, len(a.HardViolations)+len(a.Warnings))
+	for _, v := range a.HardViolations {
+		violations = append(violations, "error: "+v)
+	}
+	for _, v := range a.Warnings {
+		violations = append(violations, "warn: "+v)
+	}
+	firstEventMs, lastEventMs := 0.0, 0.0
+	if len(res.Events) > 0 {
+		firstEventMs = res.Events[0].AtMs
+		lastEventMs = res.Events[len(res.Events)-1].AtMs
+	}
+	metrics := map[string]any{
+		"httpStatus":         res.Status,
+		"contentType":        res.ContentType,
+		"headerMs":           roundMs(res.HeaderMs),
+		"totalMs":            roundMs(totalMs),
+		"ttftMs":             roundMs(firstContentMs),
+		"spanMs":             roundMs(spanMs),
+		"lastContentMs":      roundMs(lastContentMs),
+		"firstEventMs":       roundMs(firstEventMs),
+		"lastEventMs":        roundMs(lastEventMs),
+		"eventCount":         a.EventCount,
+		"malformedEvents":    a.Malformed,
+		"contentChunks":      a.ContentChunks,
+		"contentRunes":       a.ContentRunes,
+		"bursts":             bursts,
+		"maxGapMs":           roundMs(maxGapMs),
+		"burstWindowMs":      cfg.BurstWindowMs,
+		"minTotalMs":         cfg.MinTotalMs,
+		"finishReason":       a.FinishReason,
+		"terminal":           a.Terminal,
+		"doneSeen":           a.DoneSeen,
+		"responseId":         a.MessageID,
+		"upstreamModel":      a.Model,
+		"usageReported":      a.Usage.Reported,
+		"timingUsable":       timingUsable,
+		"timingAnomaly":      timingAnomaly,
+		"structuralPseudo":   structuralStrong,
+		"timingStrongPseudo": timingStrong,
+		"pseudoStream":       out.Suspicious,
+	}
+	out.Meta = map[string]any{
+		"stream":           true,
+		"streamMetrics":    metrics,
+		"streamViolations": violations,
+		"streamSummary":    a.Summary,
+	}
+	return out
+}
+
+func streamNA(id, name, evidence string) CheckReport {
+	return CheckReport{ID: id, Group: GroupStream, Name: name, Status: StatusNA, Weight: WeightHard, Evidence: evidence}
+}
+
+func streamJSONError(body string) bool {
+	var m map[string]any
+	if json.Unmarshal([]byte(body), &m) != nil {
+		return false
+	}
+	v, ok := m["error"]
+	if !ok || v == nil {
+		return false
+	}
+	if s, ok := v.(string); ok {
+		return strings.TrimSpace(s) != ""
+	}
+	return true
+}
+
+func computeStreamTiming(times []float64, windowMs int) (first, last, span, maxGap float64, bursts int) {
+	if len(times) == 0 {
+		return 0, 0, 0, 0, 0
+	}
+	first = times[0]
+	last = times[len(times)-1]
+	span = last - first
+	if span < 0 {
+		span = 0
+	}
+	bursts = 1
+	w := float64(windowMs)
+	if w <= 0 {
+		w = 150
+	}
+	for i := 1; i < len(times); i++ {
+		gap := times[i] - times[i-1]
+		if gap < 0 {
+			gap = 0
+		}
+		if gap > maxGap {
+			maxGap = gap
+		}
+		if gap > w {
+			bursts++
+		}
+	}
+	return
+}
+
+func addStreamContent(a *streamAnalysis, text string, atMs float64) {
+	if text == "" {
+		return
+	}
+	a.ContentChunks++
+	a.ContentTimes = append(a.ContentTimes, atMs)
+	a.ContentRunes += len([]rune(text))
+	a.ContentText += text
+}
+
+func analyzeOpenAIStream(events []streamEvent) streamAnalysis {
+	var a streamAnalysis
+	var firstID, firstModel string
+	var firstCreated float64
+	createdSeen := false
+	finishCount := 0
+	roleSeen := false
+	choicesSeen := false
+	objectWarned := false
+	for _, ev := range events {
+		data := strings.TrimSpace(ev.Data)
+		if data == "" {
+			continue
+		}
+		a.EventCount++
+		if data == "[DONE]" {
+			a.DoneSeen = true
+			a.Terminal = true
+			continue
+		}
+		var chunk map[string]any
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			a.Malformed++
+			continue
+		}
+		if errObj := getMap(chunk, "error"); errObj != nil {
+			msg := firstString(errObj, "message")
+			if msg == "" {
+				msg = truncateText(data, 200)
+			}
+			a.HardViolations = append(a.HardViolations, "流式响应中包含 error 对象: "+truncateText(msg, 240))
+			continue
+		}
+		if obj := getString(chunk, "object"); obj != "" {
+			if obj != "chat.completion.chunk" {
+				a.HardViolations = append(a.HardViolations, fmt.Sprintf("chunk object=%q 不是 chat.completion.chunk", obj))
+			}
+		} else if !objectWarned {
+			objectWarned = true
+			a.Warnings = append(a.Warnings, "部分 chunk 缺少 object 字段")
+		}
+		if id := getString(chunk, "id"); id != "" {
+			if firstID == "" {
+				firstID = id
+			} else if id != firstID {
+				a.Warnings = append(a.Warnings, "流内 chunk id 发生变化: "+firstID+" -> "+id)
+			}
+		}
+		if modelName := getString(chunk, "model"); modelName != "" {
+			if firstModel == "" {
+				firstModel = modelName
+			} else if modelName != firstModel {
+				a.Warnings = append(a.Warnings, "流内 chunk model 发生变化: "+firstModel+" -> "+modelName)
+			}
+		}
+		if created := getFloat(chunk, "created"); created > 0 {
+			if !createdSeen {
+				createdSeen = true
+				firstCreated = created
+			} else if created != firstCreated {
+				a.Warnings = append(a.Warnings, "流内 chunk created 发生变化")
+			}
+		}
+		if u := getMap(chunk, "usage"); u != nil {
+			a.Usage = openAIUsageFromMap(u)
+		}
+		choices := getSlice(chunk, "choices")
+		if len(choices) > 0 {
+			choicesSeen = true
+		}
+		eventText := ""
+		eventReasoning := ""
+		eventTool := ""
+		for _, item := range choices {
+			choice, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if fr := getString(choice, "finish_reason"); fr != "" {
+				a.FinishReason = fr
+				finishCount++
+			}
+			delta := getMap(choice, "delta")
+			if delta == nil {
+				continue
+			}
+			if role := getString(delta, "role"); role != "" {
+				roleSeen = true
+			}
+			if s := contentText(delta["content"]); s != "" {
+				eventText += s
+			}
+			if s := firstString(delta, "reasoning_content", "reasoning"); s != "" {
+				eventReasoning += s
+			}
+			for _, rawCall := range getSlice(delta, "tool_calls") {
+				call, ok := rawCall.(map[string]any)
+				if !ok {
+					continue
+				}
+				if fn := getMap(call, "function"); fn != nil {
+					eventTool += getString(fn, "name") + getString(fn, "arguments")
+				}
+			}
+		}
+		if eventText != "" || eventReasoning != "" || eventTool != "" {
+			total := eventText
+			if total == "" {
+				total = eventReasoning
+			}
+			if total == "" {
+				total = eventTool
+			}
+			addStreamContent(&a, total, ev.AtMs)
+			if eventText != "" && eventReasoning != "" {
+				a.ContentRunes += len([]rune(eventReasoning))
+			}
+		}
+	}
+	a.MessageID = firstID
+	a.Model = firstModel
+	if !choicesSeen {
+		a.Warnings = append(a.Warnings, "响应中未出现 choices 字段")
+	}
+	if !roleSeen {
+		a.Warnings = append(a.Warnings, "未观察到 role delta（首个 chunk 通常带 role=assistant）")
+	}
+	if finishCount > 1 {
+		a.Warnings = append(a.Warnings, fmt.Sprintf("finish_reason 出现 %d 次", finishCount))
+	}
+	if !a.Terminal {
+		if a.FinishReason != "" {
+			a.Terminal = true
+			a.Warnings = append(a.Warnings, "缺少 data: [DONE] 终止标记")
+		} else {
+			a.HardViolations = append(a.HardViolations, "缺少 finish_reason 与 [DONE] 终止标记")
+		}
+	} else if a.FinishReason == "" {
+		a.Warnings = append(a.Warnings, "收到 [DONE] 但未观察到 finish_reason")
+	}
+	a.Summary = fmt.Sprintf("OpenAI Chat：事件 %d 个，id=%q，model=%q，finish_reason=%q，[DONE]=%v",
+		a.EventCount, truncateText(firstID, 80), truncateText(firstModel, 80), a.FinishReason, a.DoneSeen)
+	return a
+}
+
+func openAIUsageFromMap(u map[string]any) usageInfo {
+	return usageInfo{
+		Prompt:     getInt(u, "prompt_tokens"),
+		Completion: getInt(u, "completion_tokens"),
+		Total:      getInt(u, "total_tokens"),
+		Cached:     getInt(u, "prompt_tokens_details", "cached_tokens"),
+		Reasoning:  getInt(u, "completion_tokens_details", "reasoning_tokens"),
+		Reported:   true,
+	}
+}
+
+func analyzeClaudeStream(events []streamEvent) streamAnalysis {
+	var a streamAnalysis
+	seenStart := false
+	seenStop := false
+	pingCount := 0
+	firstNonPing := ""
+	messageID := ""
+	modelName := ""
+	inputTokens, cacheRead, cacheWrite, outputTokens, thinkingTokens := 0, 0, 0, 0, 0
+	usageSeen := false
+	blockCount := 0
+	stopCount := 0
+	for _, ev := range events {
+		data := strings.TrimSpace(ev.Data)
+		if data == "" && ev.Name == "" {
+			continue
+		}
+		a.EventCount++
+		var m map[string]any
+		if data != "" {
+			if err := json.Unmarshal([]byte(data), &m); err != nil {
+				a.Malformed++
+				continue
+			}
+		}
+		typ := getString(m, "type")
+		if typ == "" {
+			typ = ev.Name
+		}
+		if ev.Name != "" && typ != "" && ev.Name != typ {
+			a.Warnings = append(a.Warnings, fmt.Sprintf("SSE event 名 %q 与 data.type %q 不一致", ev.Name, typ))
+		}
+		if typ == "ping" {
+			pingCount++
+			continue
+		}
+		if firstNonPing == "" {
+			firstNonPing = typ
+		}
+		if errObj := getMap(m, "error"); errObj != nil {
+			msg := firstString(errObj, "message")
+			if msg == "" {
+				msg = truncateText(data, 200)
+			}
+			a.HardViolations = append(a.HardViolations, "流式响应中包含 error 事件: "+truncateText(msg, 240))
+			continue
+		}
+		switch typ {
+		case "message_start":
+			seenStart = true
+			if msg := getMap(m, "message"); msg != nil {
+				messageID = getString(msg, "id")
+				modelName = getString(msg, "model")
+				if u := getMap(msg, "usage"); u != nil {
+					usageSeen = true
+					inputTokens = maxInt(inputTokens, getInt(u, "input_tokens"))
+					cacheRead = maxInt(cacheRead, getInt(u, "cache_read_input_tokens"))
+					cacheWrite = maxInt(cacheWrite, getInt(u, "cache_creation_input_tokens"))
+					outputTokens = maxInt(outputTokens, getInt(u, "output_tokens"))
+					thinkingTokens = maxInt(thinkingTokens, getInt(u, "output_tokens_details", "thinking_tokens"))
+				}
+			} else {
+				a.Warnings = append(a.Warnings, "message_start 缺少 message 对象")
+			}
+		case "content_block_start":
+			blockCount++
+			if block := getMap(m, "content_block"); block != nil {
+				text := ""
+				switch getString(block, "type") {
+				case "text":
+					text = getString(block, "text")
+				case "thinking":
+					text = getString(block, "thinking")
+				}
+				if text != "" {
+					addStreamContent(&a, text, ev.AtMs)
+				}
+			}
+		case "content_block_delta":
+			delta := getMap(m, "delta")
+			if delta == nil {
+				continue
+			}
+			switch getString(delta, "type") {
+			case "text_delta":
+				if s := getString(delta, "text"); s != "" {
+					addStreamContent(&a, s, ev.AtMs)
+				}
+			case "thinking_delta":
+				if s := getString(delta, "thinking"); s != "" {
+					addStreamContent(&a, s, ev.AtMs)
+				}
+			case "input_json_delta":
+				if s := getString(delta, "partial_json"); s != "" {
+					addStreamContent(&a, s, ev.AtMs)
+				}
+			case "signature_delta":
+				// signature 是 thinking 块结束时的完整性签名，不是正文增量。
+			default:
+				if s := getString(delta, "text"); s != "" {
+					addStreamContent(&a, s, ev.AtMs)
+				} else if s := getString(delta, "thinking"); s != "" {
+					addStreamContent(&a, s, ev.AtMs)
+				}
+			}
+		case "content_block_stop":
+			stopCount++
+		case "message_delta":
+			if d := getMap(m, "delta"); d != nil {
+				if sr := getString(d, "stop_reason"); sr != "" {
+					a.FinishReason = sr
+				}
+				if s := getString(d, "thinking"); s != "" {
+					addStreamContent(&a, s, ev.AtMs)
+				}
+			}
+			if sr := getString(m, "stop_reason"); sr != "" {
+				a.FinishReason = sr
+			}
+			if u := getMap(m, "usage"); u != nil {
+				usageSeen = true
+				inputTokens = maxInt(inputTokens, getInt(u, "input_tokens"))
+				cacheRead = maxInt(cacheRead, getInt(u, "cache_read_input_tokens"))
+				cacheWrite = maxInt(cacheWrite, getInt(u, "cache_creation_input_tokens"))
+				outputTokens = maxInt(outputTokens, getInt(u, "output_tokens"))
+				thinkingTokens = maxInt(thinkingTokens, getInt(u, "output_tokens_details", "thinking_tokens"))
+			}
+		case "message_stop":
+			seenStop = true
+			a.Terminal = true
+		default:
+			if u := getMap(m, "usage"); u != nil {
+				usageSeen = true
+				inputTokens = maxInt(inputTokens, getInt(u, "input_tokens"))
+				outputTokens = maxInt(outputTokens, getInt(u, "output_tokens"))
+			}
+		}
+	}
+	a.MessageID = messageID
+	a.Model = modelName
+	if usageSeen {
+		prompt := inputTokens + cacheRead + cacheWrite
+		a.Usage = usageInfo{
+			Prompt: prompt, Completion: outputTokens, Total: prompt + outputTokens,
+			Cached: cacheRead, CacheWrite: cacheWrite, Reasoning: thinkingTokens, Reported: true,
+		}
+	}
+	if !seenStart {
+		a.HardViolations = append(a.HardViolations, "缺少 message_start 事件")
+	} else if firstNonPing != "message_start" {
+		a.Warnings = append(a.Warnings, "首个非 ping 事件不是 message_start，而是 "+firstNonPing)
+	}
+	if !seenStop {
+		a.HardViolations = append(a.HardViolations, "缺少 message_stop 终止事件")
+	}
+	if messageID == "" && seenStart {
+		a.Warnings = append(a.Warnings, "message_start 未返回 message.id")
+	}
+	if modelName == "" && seenStart {
+		a.Warnings = append(a.Warnings, "message_start 未返回 message.model")
+	}
+	if blockCount > 0 && stopCount < blockCount {
+		a.Warnings = append(a.Warnings, fmt.Sprintf("content_block_stop 数量（%d）少于 content_block_start（%d）", stopCount, blockCount))
+	}
+	a.Summary = fmt.Sprintf("Claude Messages：事件 %d 个，message.id=%q，model=%q，stop_reason=%q，ping=%d",
+		a.EventCount, truncateText(messageID, 80), truncateText(modelName, 80), a.FinishReason, pingCount)
+	return a
+}
+
+func analyzeGeminiStream(events []streamEvent) streamAnalysis {
+	var a streamAnalysis
+	responseID := ""
+	modelVersion := ""
+	usageSeen := false
+	finishCount := 0
+	for _, ev := range events {
+		data := strings.TrimSpace(ev.Data)
+		if data == "" {
+			continue
+		}
+		if data == "[DONE]" {
+			a.DoneSeen = true
+			continue
+		}
+		a.EventCount++
+		var chunk map[string]any
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			a.Malformed++
+			continue
+		}
+		if errObj := getMap(chunk, "error"); errObj != nil {
+			msg := firstString(errObj, "message")
+			if msg == "" {
+				msg = truncateText(data, 200)
+			}
+			a.HardViolations = append(a.HardViolations, "流式响应中包含 error 对象: "+truncateText(msg, 240))
+			continue
+		}
+		if pf := getMap(chunk, "promptFeedback"); pf != nil {
+			if br := getString(pf, "blockReason"); br != "" {
+				a.HardViolations = append(a.HardViolations, "请求被安全策略拦截: "+br)
+			}
+		}
+		if id := getString(chunk, "responseId"); id != "" {
+			if responseID == "" {
+				responseID = id
+			} else if id != responseID {
+				a.Warnings = append(a.Warnings, "流内 responseId 发生变化: "+responseID+" -> "+id)
+			}
+		}
+		if mv := getString(chunk, "modelVersion"); mv != "" {
+			if modelVersion == "" {
+				modelVersion = mv
+			} else if mv != modelVersion {
+				a.Warnings = append(a.Warnings, "流内 modelVersion 发生变化: "+modelVersion+" -> "+mv)
+			}
+		}
+		if u := getMap(chunk, "usageMetadata"); u != nil {
+			usageSeen = true
+			if v := getInt(u, "promptTokenCount"); v > 0 {
+				a.Usage.Prompt = v
+			}
+			if v := getInt(u, "candidatesTokenCount"); v > 0 {
+				a.Usage.Completion = v
+			}
+			if v := getInt(u, "totalTokenCount"); v > 0 {
+				a.Usage.Total = v
+			}
+			if v := getInt(u, "cachedContentTokenCount"); v > 0 {
+				a.Usage.Cached = v
+			}
+			if v := getInt(u, "thoughtsTokenCount"); v > 0 {
+				a.Usage.Reasoning = v
+			}
+			a.Usage.Reported = true
+		}
+		eventText := ""
+		eventChunk := false
+		for _, rawCand := range getSlice(chunk, "candidates") {
+			cand, ok := rawCand.(map[string]any)
+			if !ok {
+				continue
+			}
+			if fr := getString(cand, "finishReason"); fr != "" {
+				a.FinishReason = fr
+				finishCount++
+			}
+			content := getMap(cand, "content")
+			if content == nil {
+				continue
+			}
+			for _, rawPart := range getSlice(content, "parts") {
+				part, ok := rawPart.(map[string]any)
+				if !ok {
+					continue
+				}
+				if s := getString(part, "text"); s != "" {
+					eventChunk = true
+					eventText += s
+				}
+				if fc := getMap(part, "functionCall"); fc != nil {
+					eventChunk = true
+					eventText += getString(fc, "name") + jsonPretty(fc["args"])
+				}
+				if ec := firstNonNilMap(part, "executableCode", "executable_code"); ec != nil {
+					eventChunk = true
+					eventText += getString(ec, "code")
+				}
+				if cr := firstNonNilMap(part, "codeExecutionResult", "code_execution_result"); cr != nil {
+					eventChunk = true
+					eventText += getString(cr, "output")
+				}
+			}
+		}
+		if eventChunk && eventText != "" {
+			addStreamContent(&a, eventText, ev.AtMs)
+		}
+	}
+	a.MessageID = responseID
+	a.Model = modelVersion
+	if usageSeen && a.Usage.Total == 0 {
+		a.Usage.Total = a.Usage.Prompt + a.Usage.Completion
+	}
+	if finishCount > 1 {
+		a.Warnings = append(a.Warnings, fmt.Sprintf("finishReason 出现 %d 次", finishCount))
+	}
+	if a.FinishReason != "" {
+		a.Terminal = true
+	} else {
+		a.HardViolations = append(a.HardViolations, "缺少 finishReason 终止标记")
+	}
+	if responseID == "" {
+		a.Warnings = append(a.Warnings, "响应未返回 responseId")
+	}
+	if modelVersion == "" {
+		a.Warnings = append(a.Warnings, "响应未返回 modelVersion")
+	}
+	a.Summary = fmt.Sprintf("Gemini GenerateContent：事件 %d 个，responseId=%q，modelVersion=%q，finishReason=%q",
+		a.EventCount, truncateText(responseID, 80), truncateText(modelVersion, 80), a.FinishReason)
+	return a
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func (r *modelRun) recordStreamItem(res streamHTTPResult, endpoint string, ev streamEvaluation, caseID, caseName string) model.Item {
+	hr := httpResult{
+		Status:       res.Status,
+		Header:       res.Header,
+		Body:         []byte(res.ResponseJSON),
+		RequestJSON:  res.RequestJSON,
+		ResponseJSON: res.ResponseJSON,
+		LatencyMs:    res.TotalMs,
+		Endpoint:     endpoint,
+		Err:          res.Err,
+	}
+	status := primaryStatus(ev.Checks)
+	secrets := r.secretValues()
+	it := model.Item{
+		TargetID:      r.job.target.ID,
+		TargetName:    r.job.target.Name,
+		Model:         r.job.model,
+		ResponseModel: ev.Model,
+		Protocol:      string(r.protocolName),
+		CaseID:        caseID,
+		CaseName:      caseName,
+		Category:      GroupStream,
+		Severity:      primaryWeight(ev.Checks),
+		Status:        res.Status,
+		OK:            status == StatusPass || status == StatusWarn,
+		LatencyMs:     res.TotalMs,
+		FinishReason:  ev.Finish,
+		OutputText:    ev.Output,
+		OutputPreview: previewText(ev.Output),
+		RequestJSON:   redactSecrets(res.RequestJSON, secrets),
+		ResponseJSON:  redactSecrets(res.ResponseJSON, secrets),
+		RequestID:     ev.MessageID,
+		Attempts:      1,
+		Repetition:    r.job.repetition,
+		Verdict:       status,
+		Meta: map[string]any{
+			"endpoint":     redactSecrets(endpoint, secrets),
+			"httpStatus":   res.Status,
+			"checkStatus":  status,
+			"authenticity": true,
+			"repetition":   r.job.repetition,
+		},
+	}
+	for k, v := range ev.Meta {
+		it.Meta[k] = v
+	}
+	if ev.Model != "" {
+		it.Meta["upstreamModel"] = ev.Model
+	}
+	if len(ev.Checks) > 0 {
+		it.Meta["checkId"] = ev.Checks[0].ID
+		it.Meta["checkName"] = ev.Checks[0].Name
+		it.Meta["evidence"] = ev.Checks[0].Evidence
+		ids := make([]string, 0, len(ev.Checks))
+		for _, c := range ev.Checks {
+			ids = append(ids, c.ID)
+		}
+		it.Meta["checkIds"] = ids
+	}
+	if headers := responseHeaderSnapshot(res.Header, secrets); len(headers) > 0 {
+		it.Meta["responseHeaders"] = headers
+	}
+	applyUsage(&it, ev.Usage)
+	for _, c := range ev.Checks {
+		annotateSignatureStep(&c)
+		it.Checks = append(it.Checks, model.CheckResult{
+			Check:     model.Check{Kind: "authenticity", Value: c.ID, Description: c.Name},
+			Matched:   c.Status == StatusPass,
+			Evidence:  c.Evidence,
+			Decisive:  c.Weight == WeightHard || c.Weight == WeightCapability,
+			Status:    c.Status,
+			Reason:    c.Reason,
+			Step:      c.Step,
+			StepName:  c.StepName,
+			BlockedBy: c.BlockedBy,
+		})
+	}
+	if res.Err != nil {
+		it.ErrorType = "network"
+		it.ErrorMessage = redactSecrets(res.Err.Error(), secrets)
+	} else if res.ReadErr != nil {
+		it.ErrorType = "network"
+		it.ErrorMessage = redactSecrets(res.ReadErr.Error(), secrets)
+	} else if res.Status >= 400 && status == StatusFail {
+		it.ErrorType = "probe"
+		it.ErrorMessage = redactSecrets(truncateText(strings.TrimSpace(string(hr.Body)), 500), secrets)
+	}
+	return r.sess.Record(it)
+}

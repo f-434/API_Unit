@@ -120,6 +120,13 @@ export const api = {
       thinkingLevel?: string
       timeoutMs?: number
     }
+    streamDefaults?: {
+      prompt?: string
+      maxTokens?: number
+      timeoutMs?: number
+      minTotalMs?: number
+      burstWindowMs?: number
+    }
   }>('/api/authenticity/config'),
   saveAuthenticityConfig: (settings: any) => post<{ settings: any }>('/api/authenticity/config', settings),
   authenticityTemplates: (params: Record<string, string | number | undefined> = {}) => {

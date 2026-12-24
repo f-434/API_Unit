@@ -56,6 +56,7 @@ type modelRun struct {
 	lastCaseID               string
 	errorMsg                 string
 	baseResponseAttempted    bool
+	streamSuspicious         bool
 
 	// sourceSamples 保存本次运行中所有成功（2xx）响应的样本。来源识别只使用
 	// 成功响应，避免最后一次请求失败时用错误体误判来源；同时保留产生证据的
@@ -152,6 +153,10 @@ func runModel(ctx context.Context, sess *engine.Session, st *store.Store, cfg *C
 	if cfg.Checks.BuiltinTool {
 		r.stage("内置工具调用（代码执行）")
 		r.runBuiltinTool()
+	}
+	if cfg.Checks.Stream {
+		r.stage("流式响应检测")
+		r.runStreamCheck()
 	}
 	if cfg.Hosted.Enabled && hostedConfigured(r.hosted) {
 		r.stage("工具调用（MCP / 证明页）")
@@ -280,7 +285,7 @@ func countChecks(checks []CheckReport) (pass, fail, na, total int) {
 }
 
 func dimensions(checks []CheckReport) []DimensionReport {
-	order := []string{GroupFingerprint, GroupSource, GroupIdentity, GroupConsistency, GroupSignature, GroupIntelligence, GroupAdvisor, GroupHosted, GroupCustom}
+	order := []string{GroupFingerprint, GroupSource, GroupIdentity, GroupConsistency, GroupSignature, GroupIntelligence, GroupAdvisor, GroupHosted, GroupStream, GroupCustom}
 	index := map[string]*DimensionReport{}
 	out := make([]DimensionReport, 0, len(order))
 	for _, g := range order {

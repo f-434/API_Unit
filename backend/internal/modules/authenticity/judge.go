@@ -39,6 +39,9 @@ func judge(r *modelRun) (string, string) {
 	if builtinFail {
 		return VerdictSuspicious, "medium"
 	}
+	if r.streamSuspicious {
+		return VerdictSuspicious, "medium"
+	}
 
 	if identityMismatch || sourceConflict {
 		return VerdictSuspicious, "low"

@@ -189,6 +189,7 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
     { path: 'checks.advisor', label: 'Claude Advisor Tool', type: 'switch', defaultValue: false, span: 4 },
     { path: 'hosted.enabled', label: '工具调用（MCP / 证明页）', type: 'switch', defaultValue: false, span: 4 },
     { path: 'checks.builtinTool', label: '内置工具调用（代码执行）', type: 'switch', defaultValue: false, span: 4 },
+    { path: 'checks.stream', label: '流式响应真实性', type: 'switch', defaultValue: false, span: 4 },
     { path: 'checks.intelligence', label: '智力测试', type: 'switch', defaultValue: false, span: 4 },
     { path: 'concurrency', label: '模型并发', type: 'number', min: 1, max: 16, defaultValue: 2, span: 4 },
     { path: 'repetitions', label: '测试次数', type: 'number', min: 1, max: 5, defaultValue: 1, span: 4 },
@@ -205,6 +206,11 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
       { value: 'max', label: 'max' },
     ] },
     { path: 'builtinTool.timeoutMs', label: '内置工具调用超时（ms）', type: 'number', min: 1000, max: 900000, step: 1000, defaultValue: 300000, span: 6 },
+    { path: 'stream.prompt', label: '流式检测提示词', type: 'textarea', defaultValue: '请用英文逐行写出从 1 到 200 的每个数字的英文写法（例如 one, two, three ...），每行一个，不要省略，不要解释。', span: 24 },
+    { path: 'stream.maxTokens', label: '流式输出上限（tokens）', type: 'number', min: 256, max: 16384, step: 256, defaultValue: 4096, span: 6 },
+    { path: 'stream.timeoutMs', label: '流式检测超时（ms）', type: 'number', min: 1000, max: 900000, step: 1000, defaultValue: 180000, span: 6 },
+    { path: 'stream.minTotalMs', label: '最短判定时长（ms）', type: 'number', min: 100, max: 600000, step: 100, defaultValue: 1500, span: 6 },
+    { path: 'stream.burstWindowMs', label: '突发窗口（ms）', type: 'number', min: 10, max: 60000, step: 10, defaultValue: 150, span: 6 },
     { path: 'intelligence.modes', label: '测试方式', type: 'tags', defaultValue: ['svg'], span: 12, options: [
       { value: 'svg', label: 'SVG 动画' },
       { value: 'math', label: '数学逻辑' },
@@ -305,7 +311,7 @@ const MODULE_SECTIONS: Record<string, FieldSection[]> = {
     { title: '检测项', paths: [
       'checks.fingerprint', 'checks.source', 'checks.identity', 'checks.consistency',
       'checks.signature', 'checks.advisor', 'hosted.enabled',
-      'checks.builtinTool', 'checks.intelligence',
+      'checks.builtinTool', 'checks.stream', 'checks.intelligence',
     ] },
     { title: '工具调用（MCP / 证明页）', paths: ['hosted.timeoutMs'],
       when: get => !!get('hosted.enabled') },
@@ -317,6 +323,10 @@ const MODULE_SECTIONS: Record<string, FieldSection[]> = {
       'advisor.advisorModel', 'advisor.maxUses', 'advisor.maxTokens',
       'advisor.toolType', 'advisor.toolName', 'advisor.betaHeader', 'advisor.anthropicVersion', 'advisor.prompt',
     ], when: get => !!get('checks.advisor') },
+    { title: '流式响应检测参数', paths: [
+      'stream.prompt', 'stream.maxTokens', 'stream.timeoutMs',
+      'stream.minTotalMs', 'stream.burstWindowMs',
+    ], when: get => !!get('checks.stream') },
     { title: '智力测试参数', paths: [
       'intelligence.modes', 'intelligence.prompts', 'intelligence.mathTasks',
       'intelligence.maxTokens', 'intelligence.thinkingLevel',
