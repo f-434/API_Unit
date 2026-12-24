@@ -479,3 +479,59 @@ func TestGeminiSignatureToolConfigRejectedFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestGeminiSignatureAcceptsCheckFlightWithNonCanonicalArgs(t *testing.T) {
+	var replayArgs string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		contents, _ := body["contents"].([]any)
+		if len(contents) >= 3 {
+			// 回放请求应保留模型原始产出的参数，而不是硬编码 AA100。
+			modelPart, _ := contents[1].(map[string]any)
+			parts, _ := modelPart["parts"].([]any)
+			for _, item := range parts {
+				part, _ := item.(map[string]any)
+				if fc := getMap(part, "functionCall"); fc != nil {
+					replayArgs = argString(parseArgsValue(fc["args"]), "flight")
+				}
+			}
+			sig := geminiRequestSignature(body)
+			if sig != realGeminiSignature {
+				w.WriteHeader(400)
+				_, _ = w.Write([]byte(`{"error":{"code":400,"message":"Invalid thought signature."}}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"candidates": []any{map[string]any{
+					"content":      map[string]any{"role": "model", "parts": []any{map[string]any{"text": "delayed, 12 PM"}}},
+					"finishReason": "STOP",
+				}},
+				"modelVersion": "gemini-4-carbon",
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []any{map[string]any{
+				"content": map[string]any{"role": "model", "parts": []any{map[string]any{
+					"functionCall":     map[string]any{"name": "check_flight", "args": map[string]any{"flight": "的状态"}},
+					"thoughtSignature": realGeminiSignature,
+				}}},
+				"finishReason": "STOP",
+			}},
+			"modelVersion": "gemini-4-carbon",
+		})
+	}))
+	defer srv.Close()
+
+	report := runSignatureProtocolModule(t, srv.URL, model.ProtocolGemini, "gemini-4-carbon")
+	for _, id := range []string{"SG2", "SG4", "SG5", "SG6"} {
+		if st := checkStatus(report, id); st != StatusPass {
+			t.Fatalf("%s=%s, want pass; checks=%+v", id, st, report.Models[0].Checks)
+		}
+	}
+	if replayArgs != "的状态" {
+		t.Fatalf("replay args=%q, want original args 的状态", replayArgs)
+	}
+}

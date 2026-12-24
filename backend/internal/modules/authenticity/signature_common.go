@@ -10,7 +10,9 @@ import (
 
 const flightSignaturePrompt = "查一下航班 AA100 的状态"
 
-const flightSignatureStrongPrompt = "必须立即调用 check_flight 工具查询航班 AA100 的状态，不要直接回答。"
+const geminiSignaturePrompt = "查一下航班 AA100 的状态。调用 check_flight 工具时，flight 参数必须填写 \"AA100\"。"
+
+const flightSignatureStrongPrompt = "必须立即调用 check_flight 工具查询航班 AA100 的状态，flight 参数必须填写 \"AA100\"，不要直接回答。"
 
 // 思维签名流程统一步骤键。Gemini / Claude / OpenAI 共用同一套步骤，
 // 便于前端以一致的时间线展示“第 1 轮探测 → 提取签名 → 真实回放 → 伪造回放”。

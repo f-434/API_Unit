@@ -23,8 +23,10 @@ import (
 func (r *modelRun) runGeminiSignature() {
 	first, res1 := r.geminiSignatureFirst()
 	r.observe(res1)
-	funcOK := first.HasFunctionCall && strings.EqualFold(first.Name, "check_flight") &&
-		strings.EqualFold(argString(first.Args, "flight"), "AA100")
+	// 签名校验只需要一个真实的 check_flight 工具调用；参数值可能因模型理解
+	// 差异变化（例如把 flight 填成“AA100 的状态”），不应因此阻断签名回放，
+	// 回放会原样使用模型实际产出的参数。
+	funcOK := first.HasFunctionCall && strings.EqualFold(first.Name, "check_flight")
 	partSig := first.PartSignature
 	replaySig := first.Signature
 	diag := first.diagnostic()
@@ -46,7 +48,7 @@ func (r *modelRun) runGeminiSignature() {
 	if !first.HasFunctionCall && first.Diagnostics.ReplyPreview != "" {
 		sg2Evidence += "；reply=" + first.Diagnostics.ReplyPreview
 	}
-	sg2Reason := "模型调用了 check_flight(flight=AA100)"
+	sg2Reason := fmt.Sprintf("模型调用了 check_flight（args=%v）", first.Args)
 	if !funcOK {
 		if !first.HasFunctionCall {
 			sg2Reason = "模型未调用任何工具，返回纯文本回答"
@@ -54,7 +56,7 @@ func (r *modelRun) runGeminiSignature() {
 				sg2Reason += "：" + truncateText(first.Diagnostics.ReplyPreview, 120)
 			}
 		} else {
-			sg2Reason = fmt.Sprintf("模型未调用 check_flight(AA100)：name=%q args=%v", first.Name, first.Args)
+			sg2Reason = fmt.Sprintf("模型调用的不是 check_flight：name=%q args=%v", first.Name, first.Args)
 		}
 	}
 
@@ -99,7 +101,7 @@ func (r *modelRun) runGeminiSignature() {
 		},
 		{
 			ID: "SG2", Group: GroupSignature, Name: "实际产生 check_flight 工具调用",
-			Status: boolStatus(funcOK, "未产生 check_flight(AA100) 调用", "check_flight(AA100)"),
+			Status: boolStatus(funcOK, "未产生 check_flight 调用", "check_flight"),
 			Weight: WeightCapability, Evidence: sg2Evidence, Reason: sg2Reason, CaseID: "sig.gemini.turn1",
 		},
 		{
@@ -141,7 +143,7 @@ func (r *modelRun) runGeminiSignature() {
 				reason += fmt.Sprintf("；响应文本 part 虽有 thoughtSignature（长度 %d），但官方严格校验只针对当前轮 functionCall，不能用于签名回放校验", len(first.Diagnostics.FirstTextSignature))
 			}
 		case !funcOK:
-			reason = fmt.Sprintf("模型调用的不是 check_flight(AA100)（name=%q args=%v），无法执行签名回放", first.Name, first.Args)
+			reason = fmt.Sprintf("模型调用的不是 check_flight（name=%q args=%v），无法执行签名回放", first.Name, first.Args)
 		default:
 			blocker = "SG3"
 			reason = "check_flight functionCall 未携带可用 thoughtSignature，无法执行签名回放"
@@ -212,7 +214,7 @@ func (c signatureCall) diagnostic() string {
 }
 
 func (r *modelRun) geminiSignatureFirst() (signatureCall, httpResult) {
-	prompt := flightSignaturePrompt
+	prompt := geminiSignaturePrompt
 	forced := true
 	fallback := ""
 	res := r.geminiSignaturePost(prompt, true)
@@ -225,8 +227,9 @@ func (r *modelRun) geminiSignatureFirst() (signatureCall, httpResult) {
 	r.captureGemini(parsed)
 	call := geminiCallFromParsed(parsed, prompt, fallback)
 
-	// 模型未调用工具（例如直接文本回答）时，用强化提示重试一次。
-	if res.Err == nil && res.statusOK() && !call.HasFunctionCall && !signatureUnsupported(res) {
+	// 模型未调用 check_flight（例如直接文本回答或调用了其他工具）时，用强化提示重试一次。
+	hasCheckFlight := call.HasFunctionCall && strings.EqualFold(call.Name, "check_flight")
+	if res.Err == nil && res.statusOK() && !hasCheckFlight && !signatureUnsupported(res) {
 		res2 := r.geminiSignaturePost(flightSignatureStrongPrompt, forced)
 		parsed2 := parseGemini(res2.Body)
 		if res2.Err == nil && res2.statusOK() {
@@ -244,7 +247,7 @@ func (r *modelRun) geminiSignatureFirst() (signatureCall, httpResult) {
 func geminiCallFromParsed(parsed geminiResult, prompt, fallback string) signatureCall {
 	call := signatureCall{Prompt: prompt, Fallback: fallback}
 	if call.Prompt == "" {
-		call.Prompt = flightSignaturePrompt
+		call.Prompt = geminiSignaturePrompt
 	}
 	content := getMap(firstMap(getSlice(parsed.Raw, "candidates")), "content")
 	parts := getSlice(content, "parts")
@@ -371,7 +374,7 @@ func (r *modelRun) geminiSignatureReplay(call signatureCall, tamper bool) httpRe
 	}
 	prompt := call.Prompt
 	if prompt == "" {
-		prompt = flightSignaturePrompt
+		prompt = geminiSignaturePrompt
 	}
 	contents := []any{
 		map[string]any{"role": "user", "parts": []any{map[string]any{"text": prompt}}},
