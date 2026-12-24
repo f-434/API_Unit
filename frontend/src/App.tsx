@@ -20,6 +20,8 @@ import {
   FileSearchOutlined,
   HistoryOutlined,
   LogoutOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
   ProjectOutlined,
   RocketOutlined,
   SafetyCertificateOutlined,
@@ -117,6 +119,7 @@ function Shell({ children }: { children: React.ReactNode }) {
   const qc = useQueryClient();
   const [targetModalOpen, setTargetModalOpen] = useState(false);
   const [openKeys, setOpenKeys] = useState<string[]>([]);
+  const [siderCollapsed, setSiderCollapsed] = useState(false);
   const quickActions = useMemo<QuickAction[]>(() => [
     {
       key: "add-target",
@@ -168,9 +171,12 @@ function Shell({ children }: { children: React.ReactNode }) {
       <Sider
         className="app-sider"
         theme="light"
-        breakpoint="lg"
-        collapsedWidth={0}
+        collapsible
+        collapsed={siderCollapsed}
+        onCollapse={setSiderCollapsed}
+        collapsedWidth={64}
         width={256}
+        trigger={null}
       >
         <div className="app-brand">
           <div className="logo">AU</div>
@@ -183,6 +189,7 @@ function Shell({ children }: { children: React.ReactNode }) {
             theme="light"
             mode="inline"
             inlineIndent={16}
+            inlineCollapsed={siderCollapsed}
             selectedKeys={selected}
             openKeys={openKeys}
             onOpenChange={keys => setOpenKeys(keys as string[])}
@@ -194,6 +201,20 @@ function Shell({ children }: { children: React.ReactNode }) {
       </Sider>
       <Layout className="app-main">
         <Header className="app-header">
+          <div className="left">
+            <Tooltip title={siderCollapsed ? "展开菜单" : "收起菜单（只显示图标）"}>
+              <Button
+                type="text"
+                icon={siderCollapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+                onClick={() => setSiderCollapsed(v => {
+                  const next = !v
+                  if (next) setOpenKeys([])
+                  return next
+                })}
+                aria-label={siderCollapsed ? "展开菜单" : "收起菜单"}
+              />
+            </Tooltip>
+          </div>
           <div className="right">
             {auth?.authEnabled ? (
               <Tag color="green">已启用访问密码</Tag>

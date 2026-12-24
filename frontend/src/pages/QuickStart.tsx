@@ -93,7 +93,7 @@ export default function QuickStart() {
           <Button key="config" icon={<ProjectOutlined />} onClick={() => navigate('/project-configs')}>项目配置</Button>,
         ]}
       />
-      <div className="panel" style={{ maxWidth: 920 }}>
+      <div className="panel">
         <div className="panel-title">一站式测试</div>
         <Alert
           type="info"
