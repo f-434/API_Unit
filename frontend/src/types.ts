@@ -422,6 +422,27 @@ export interface Run {
   startedAt: number
   finishedAt: number
   durationMs: number
+  source?: string
+  batchId?: string
+  batchName?: string
+}
+
+export interface QuickScheme {
+  id: string
+  name: string
+  description?: string
+  models: string[]
+  modules: Kind[]
+  moduleConfigs?: Record<string, any>
+  createdAt: number
+  updatedAt: number
+}
+
+export interface QuickStartResponse {
+  batchId: string
+  batchName: string
+  source: string
+  runs: { id: string; kind: Kind; title: string; run: Run }[]
 }
 
 export interface RunRow extends Run {

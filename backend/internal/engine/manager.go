@@ -93,6 +93,21 @@ func (m *Manager) Counter() *tokens.Counter { return m.counter }
 func (m *Manager) Store() *store.Store      { return m.store }
 
 func (m *Manager) Start(kind model.RunKind, raw json.RawMessage) (*model.Run, error) {
+	return m.startRun(kind, raw, model.RunMeta{}, "")
+}
+
+// StartWithMeta 与 Start 相同，但追加来源/批次元数据，便于测试历史分组。
+func (m *Manager) StartWithMeta(kind model.RunKind, raw json.RawMessage, meta model.RunMeta) (*model.Run, error) {
+	return m.startRun(kind, raw, meta, "")
+}
+
+// StartExisting 启动一条已经预先创建的 queued 运行记录（快速开始按批次
+// 预先创建全部项目，再逐个进入执行队列）。
+func (m *Manager) StartExisting(kind model.RunKind, raw json.RawMessage, runID string) (*model.Run, error) {
+	return m.startRun(kind, raw, model.RunMeta{}, runID)
+}
+
+func (m *Manager) startRun(kind model.RunKind, raw json.RawMessage, meta model.RunMeta, existingRunID string) (*model.Run, error) {
 	mod, ok := m.modules[kind]
 	if !ok {
 		return nil, fmt.Errorf("未知测试类型: %s", kind)
@@ -109,21 +124,44 @@ func (m *Manager) Start(kind model.RunKind, raw json.RawMessage) (*model.Run, er
 	}
 	m.active++
 	m.mu.Unlock()
-
-	runID := model.NewID("r_")
-	run := &model.Run{ID: runID, Kind: kind, Status: model.StatusQueued, Config: string(raw)}
-	if err := m.store.CreateRun(run); err != nil {
+	releaseActive := func() {
 		m.mu.Lock()
 		m.active--
 		m.mu.Unlock()
-		return nil, err
+	}
+
+	var run *model.Run
+	if existingRunID != "" {
+		run, err = m.store.GetRun(existingRunID)
+		if err != nil {
+			releaseActive()
+			return nil, err
+		}
+		if run.Kind != kind {
+			releaseActive()
+			return nil, fmt.Errorf("测试类型不匹配")
+		}
+		if run.Status != model.StatusQueued {
+			releaseActive()
+			return nil, fmt.Errorf("测试状态不是排队中")
+		}
+	} else {
+		runID := model.NewID("r_")
+		run = &model.Run{
+			ID: runID, Kind: kind, Status: model.StatusQueued, Config: string(raw),
+			Source: meta.Source, BatchID: meta.BatchID, BatchName: meta.BatchName,
+		}
+		if err := m.store.CreateRun(run); err != nil {
+			releaseActive()
+			return nil, err
+		}
 	}
 	prices, _ := m.store.ListPrices()
-	sess := NewSession(runID, kind, m.store, m.client, m.counter, prices)
+	sess := NewSession(run.ID, kind, m.store, m.client, m.counter, prices)
 	sess.StartPumps()
 
 	m.mu.Lock()
-	m.sessions[runID] = sess
+	m.sessions[run.ID] = sess
 	m.mu.Unlock()
 
 	go m.execute(mod, sess, cfg)

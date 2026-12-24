@@ -14,13 +14,14 @@ import {
   BugOutlined,
   ClockCircleOutlined,
   CloudServerOutlined,
-  DashboardOutlined,
   DatabaseOutlined,
   DiffOutlined,
   ExperimentOutlined,
   FileSearchOutlined,
   HistoryOutlined,
   LogoutOutlined,
+  ProjectOutlined,
+  RocketOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
   ThunderboltOutlined,
@@ -29,7 +30,6 @@ import {
 import { HIDDEN_ROUTES } from "./hidden";
 import { api } from "./api";
 import Login from "./pages/Login";
-import Dashboard from "./pages/Dashboard";
 import Targets from "./pages/Targets";
 import Prompts from "./pages/Prompts";
 import Attacks from "./pages/Attacks";
@@ -40,6 +40,8 @@ import CacheHitNew from "./pages/CacheHitNew";
 import AuditNew from "./pages/AuditNew";
 import RequestDiffNew from "./pages/RequestDiffNew";
 import InjectionNew from "./pages/InjectionNew";
+import QuickStart from "./pages/QuickStart";
+import ProjectConfigs from "./pages/ProjectConfigs";
 import AuthenticityNew from "./pages/AuthenticityNew";
 import AuthenticityTemplates from "./pages/AuthenticityTemplates";
 import ImageDetectionNew from "./pages/ImageDetectionNew";
@@ -53,23 +55,24 @@ import TargetFormModal from "./components/TargetFormModal";
 const { Sider, Header, Content } = Layout;
 
 const menuItems = ([
-  { key: "/", icon: <DashboardOutlined />, label: "概览" },
-  { key: "/stress/new", icon: <ThunderboltOutlined />, label: "并发压测" },
-  { key: "/cache-hit/new", icon: <DatabaseOutlined />, label: "缓存命中" },
-  { key: "/audit/new", icon: <FileSearchOutlined />, label: "Token 审计" },
-  { key: "/request-audit/new", icon: <DiffOutlined />, label: "请求差异审计" },
-  { key: "/injection/new", icon: <BugOutlined />, label: "提示词注入" },
-  { key: "/authenticity/new", icon: <SafetyCertificateOutlined />, label: "模型真实性" },
-  { key: "/authenticity/templates", icon: <FileSearchOutlined />, label: "真实性用例" },
-  { key: "/image-detection/new", icon: <PictureOutlined />, label: "生图检测" },
+  { key: "/quick-start", icon: <RocketOutlined />, label: "快速开始" },
   {
-    key: "claude-suite",
-    icon: <ApiOutlined />,
-    label: "Claude专案",
+    key: "tests",
+    icon: <ExperimentOutlined />,
+    label: "测试项目",
     children: [
-      { key: "/claude/signature", label: "signature签名核验" },
-    ],
+      { key: "/stress/new", icon: <ThunderboltOutlined />, label: "并发压测" },
+      { key: "/cache-hit/new", icon: <DatabaseOutlined />, label: "缓存命中" },
+      { key: "/audit/new", icon: <FileSearchOutlined />, label: "Token 审计" },
+      { key: "/request-audit/new", icon: <DiffOutlined />, label: "请求差异审计" },
+      { key: "/injection/new", icon: <BugOutlined />, label: "提示词注入" },
+      { key: "/authenticity/new", icon: <SafetyCertificateOutlined />, label: "模型真实性" },
+      { key: "/authenticity/templates", icon: <FileSearchOutlined />, label: "真实性用例" },
+      { key: "/image-detection/new", icon: <PictureOutlined />, label: "生图检测" },
+      { key: "/claude/signature", icon: <ApiOutlined />, label: "Claude 专案" },
+    ].filter((i) => !HIDDEN_ROUTES.has(i.key)),
   },
+  { key: "/project-configs", icon: <ProjectOutlined />, label: "项目配置" },
   { key: "/runs", icon: <HistoryOutlined />, label: "测试历史" },
   { type: "divider" as const },
   { key: "/targets", icon: <CloudServerOutlined />, label: "上游" },
@@ -124,7 +127,9 @@ function Shell({ children }: { children: React.ReactNode }) {
 
   const selected = useMemo(() => {
     const p = location.pathname;
-    if (p === "/") return ["/"];
+    if (p === "/") return ["/quick-start"];
+    if (p.startsWith("/quick-start")) return ["/quick-start"];
+    if (p.startsWith("/project-configs")) return ["/project-configs"];
     const exact = menuItems.find((i) => "key" in i && i.key === p);
     if (exact && "key" in exact) return [exact.key];
     if (p.startsWith("/runs")) return ["/runs"];
@@ -169,7 +174,7 @@ function Shell({ children }: { children: React.ReactNode }) {
             mode="inline"
             inlineIndent={16}
             selectedKeys={selected}
-            defaultOpenKeys={["claude-suite"]}
+            defaultOpenKeys={["tests"]}
             items={menuItems as any}
             onClick={({ key }) => navigate(key)}
           />
@@ -212,7 +217,9 @@ export default function App() {
           <Protected>
             <Shell>
               <Routes>
-                <Route path="/" element={<Dashboard />} />
+                <Route path="/" element={<Navigate to="/quick-start" replace />} />
+                <Route path="/quick-start" element={<QuickStart />} />
+                <Route path="/project-configs" element={<ProjectConfigs />} />
                 <Route path="/stress/new" element={<StressNew />} />
                 <Route path="/cache-hit/new" element={<CacheHitNew />} />
                 <Route path="/audit/new" element={<AuditNew />} />
@@ -230,7 +237,7 @@ export default function App() {
                 <Route path="/attacks" element={<Attacks />} />
                 <Route path="/prices" element={<Prices />} />
                 <Route path="/settings" element={<Settings />} />
-                <Route path="*" element={<Navigate to="/" replace />} />
+                <Route path="*" element={<Navigate to="/quick-start" replace />} />
               </Routes>
             </Shell>
           </Protected>

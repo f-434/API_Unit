@@ -176,6 +176,31 @@ type Run struct {
 	StartedAt  int64     `json:"startedAt"`
 	FinishedAt int64     `json:"finishedAt"`
 	DurationMs int64     `json:"durationMs"`
+	// Source 标识发起渠道，例如 quick_start；BatchID/BatchName 用于把同一次
+	// 快速开始触发的多个测试项目在历史中分组展示。
+	Source    string `json:"source,omitempty"`
+	BatchID   string `json:"batchId,omitempty"`
+	BatchName string `json:"batchName,omitempty"`
+}
+
+// RunMeta 是创建运行时附加的批次/来源元数据。
+type RunMeta struct {
+	Source    string
+	BatchID   string
+	BatchName string
+}
+
+// QuickScheme 是“项目配置”中维护的快速开始测试方案。方案不保存上游地址与
+// 密钥，只保存模型、启用模块及模块参数覆盖。
+type QuickScheme struct {
+	ID            string         `json:"id"`
+	Name          string         `json:"name"`
+	Description   string         `json:"description,omitempty"`
+	Models        []string       `json:"models"`
+	Modules       []RunKind      `json:"modules"`
+	ModuleConfigs map[string]any `json:"moduleConfigs,omitempty"`
+	CreatedAt     int64          `json:"createdAt"`
+	UpdatedAt     int64          `json:"updatedAt"`
 }
 
 // RunSummary is the headline persisted for every run. Data holds the

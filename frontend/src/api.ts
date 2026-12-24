@@ -1,7 +1,7 @@
 import type {
   Attack, AuthenticityAdvisorConfig, AuthenticityMathTask, ClaudeSignatureParseResponse, DiffResponse, EmailConfigView,
   ImageDetectionConfigResponse, Item, ItemDetail, Kind, Live, Meta, Paged, Price, Prompt, PromptCalibrationAggregation,
-  PromptCalibrationJob, Run, RunRow, RunView,
+  PromptCalibrationJob, QuickScheme, QuickStartResponse, Run, RunRow, RunView,
   ScheduledTask, Snapshot, SnapshotDetail, Target, TokenFamilyNode, TokenizerStatus,
 } from './types'
 
@@ -109,6 +109,12 @@ export const api = {
   startSchedule: (id: string) => post<{ item: ScheduledTask }>(`/api/schedules/${id}/start`),
   stopSchedule: (id: string) => post<{ item: ScheduledTask }>(`/api/schedules/${id}/stop`),
   runSchedule: (id: string) => post<{ ok: boolean }>(`/api/schedules/${id}/run`),
+  quickSchemes: () => get<{ items: QuickScheme[] }>('/api/quick-schemes'),
+  createQuickScheme: (body: any) => post<{ item: QuickScheme }>('/api/quick-schemes', body),
+  updateQuickScheme: (id: string, body: any) => put<{ item: QuickScheme }>(`/api/quick-schemes/${id}`, body),
+  deleteQuickScheme: (id: string) => del<{ ok: boolean }>(`/api/quick-schemes/${id}`),
+  quickStart: (body: { name?: string; baseUrl: string; apiKey: string; tokenFamily?: string; schemeId: string }) =>
+    post<QuickStartResponse>('/api/quick-start', body),
   authenticityConfig: () => get<{
     settings: any
     mathTasks?: AuthenticityMathTask[]

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -17,6 +18,9 @@ import (
 type Store struct {
 	db  *sql.DB
 	box *secret.Box
+
+	transientMu      sync.RWMutex
+	transientTargets map[string]model.TargetSecret
 }
 
 func Open(path string, box *secret.Box) (*Store, error) {
@@ -231,6 +235,16 @@ func (s *Store) migrate() error {
 			updated_at INTEGER NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_scheduled_due ON scheduled_tasks(enabled, next_run_at)`,
+		`CREATE TABLE IF NOT EXISTS quick_schemes (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			models_json TEXT NOT NULL DEFAULT '[]',
+			modules_json TEXT NOT NULL DEFAULT '[]',
+			module_configs_json TEXT NOT NULL DEFAULT '{}',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -269,6 +283,16 @@ func (s *Store) migrate() error {
 		{"mail_error", `ALTER TABLE scheduled_tasks ADD COLUMN mail_error TEXT NOT NULL DEFAULT ''`},
 	} {
 		if err := ensureColumn(tx, "scheduled_tasks", col.name, col.ddl); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("migrate: %w", err)
+		}
+	}
+	for _, col := range []struct{ name, ddl string }{
+		{"source", `ALTER TABLE runs ADD COLUMN source TEXT NOT NULL DEFAULT ''`},
+		{"batch_id", `ALTER TABLE runs ADD COLUMN batch_id TEXT NOT NULL DEFAULT ''`},
+		{"batch_name", `ALTER TABLE runs ADD COLUMN batch_name TEXT NOT NULL DEFAULT ''`},
+	} {
+		if err := ensureColumn(tx, "runs", col.name, col.ddl); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("migrate: %w", err)
 		}
@@ -354,7 +378,17 @@ func (s *Store) TargetNames() (map[string]string, error) {
 		}
 		out[id] = name
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	s.transientMu.RLock()
+	for id, t := range s.transientTargets {
+		if _, exists := out[id]; !exists {
+			out[id] = t.Name
+		}
+	}
+	s.transientMu.RUnlock()
+	return out, nil
 }
 
 func (s *Store) GetTarget(id string, withSecret bool) (*model.TargetSecret, error) {
@@ -363,6 +397,11 @@ func (s *Store) GetTarget(id string, withSecret bool) (*model.TargetSecret, erro
 	err := s.db.QueryRow(`SELECT id,name,base_url,protocol,api_key_enc,models_path,token_family,model_count,last_tested_at,created_at,updated_at FROM targets WHERE id=?`, id).
 		Scan(&t.ID, &t.Name, &t.BaseURL, &t.Protocol, &enc, &t.ModelsPath, &t.TokenFamily, &t.ModelCount, &t.LastTestedAt, &t.CreatedAt, &t.UpdatedAt)
 	if err != nil {
+		if err == sql.ErrNoRows {
+			if temp, ok := s.getTransientTarget(id, withSecret); ok {
+				return temp, nil
+			}
+		}
 		return nil, err
 	}
 	t.HasKey = enc != ""
@@ -788,8 +827,8 @@ func (s *Store) CreateRun(r *model.Run) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO runs(id,kind,status,config_json,summary_json,error,created_at,started_at,finished_at)
-		VALUES(?,?,?,?,?,?,?,?,?)`, r.ID, r.Kind, r.Status, runConfigEncPrefix+stored, r.Summary, r.Error, r.CreatedAt, r.StartedAt, r.FinishedAt)
+	_, err = s.db.Exec(`INSERT INTO runs(id,kind,status,config_json,summary_json,error,created_at,started_at,finished_at,source,batch_id,batch_name)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, r.ID, r.Kind, r.Status, runConfigEncPrefix+stored, r.Summary, r.Error, r.CreatedAt, r.StartedAt, r.FinishedAt, r.Source, r.BatchID, r.BatchName)
 	return err
 }
 
@@ -823,8 +862,8 @@ func (s *Store) DeleteRun(id string) error {
 
 func (s *Store) GetRun(id string) (*model.Run, error) {
 	var r model.Run
-	err := s.db.QueryRow(`SELECT id,kind,status,config_json,summary_json,error,created_at,started_at,finished_at FROM runs WHERE id=?`, id).
-		Scan(&r.ID, &r.Kind, &r.Status, &r.Config, &r.Summary, &r.Error, &r.CreatedAt, &r.StartedAt, &r.FinishedAt)
+	err := s.db.QueryRow(`SELECT id,kind,status,config_json,summary_json,error,created_at,started_at,finished_at,source,batch_id,batch_name FROM runs WHERE id=?`, id).
+		Scan(&r.ID, &r.Kind, &r.Status, &r.Config, &r.Summary, &r.Error, &r.CreatedAt, &r.StartedAt, &r.FinishedAt, &r.Source, &r.BatchID, &r.BatchName)
 	if err != nil {
 		return nil, err
 	}
@@ -866,7 +905,7 @@ func (s *Store) ListRuns(kind, status string, limit, offset int) ([]RunRow, int,
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM runs WHERE `+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	q := `SELECT id,kind,status,config_json,summary_json,error,created_at,started_at,finished_at FROM runs WHERE ` + where + ` ORDER BY created_at DESC LIMIT ? OFFSET ?`
+	q := `SELECT id,kind,status,config_json,summary_json,error,created_at,started_at,finished_at,source,batch_id,batch_name FROM runs WHERE ` + where + ` ORDER BY created_at DESC LIMIT ? OFFSET ?`
 	rows, err := s.db.Query(q, append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, err
@@ -876,7 +915,7 @@ func (s *Store) ListRuns(kind, status string, limit, offset int) ([]RunRow, int,
 	for rows.Next() {
 		var row RunRow
 		r := &row.Run
-		if err := rows.Scan(&r.ID, &r.Kind, &r.Status, &r.Config, &r.Summary, &r.Error, &r.CreatedAt, &r.StartedAt, &r.FinishedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.Kind, &r.Status, &r.Config, &r.Summary, &r.Error, &r.CreatedAt, &r.StartedAt, &r.FinishedAt, &r.Source, &r.BatchID, &r.BatchName); err != nil {
 			return nil, 0, err
 		}
 		if r.FinishedAt > 0 && r.StartedAt > 0 {
