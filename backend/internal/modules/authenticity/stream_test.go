@@ -1,6 +1,7 @@
 package authenticity
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"apiunit/internal/engine"
 	"apiunit/internal/model"
 	"apiunit/internal/store"
 )
@@ -1043,7 +1045,7 @@ func TestStreamMultiAttemptsAggregationAndTimeline(t *testing.T) {
 	if sf3 == nil || sf3.Status != StatusFail {
 		t.Fatalf("SF3=%+v checks=%+v", sf3, m.Checks)
 	}
-	if !strings.Contains(sf3.Evidence, "第 2/3 次") || !strings.Contains(sf3.Evidence, "2/3 次通过") {
+	if !strings.Contains(sf3.Evidence, "第 2/3 次（失败）") || !strings.Contains(sf3.Evidence, "通过 2") {
 		t.Fatalf("aggregate SF3 evidence=%s", sf3.Evidence)
 	}
 	if c := streamCheck(m.Checks, "SF1"); c == nil || c.Status != StatusPass || !strings.Contains(c.Evidence, "3/3 次返回 SSE 事件流") {
@@ -1101,11 +1103,21 @@ func TestStreamMultiAttemptsAllPassSummary(t *testing.T) {
 	report := runModuleWith(t, st, targetID, cfg)
 	m := report.Models[0]
 	sf4 := streamCheck(m.Checks, "SF4")
-	if sf4 == nil || sf4.Status != StatusPass || !strings.Contains(sf4.Evidence, "2/2 次时间分布正常") {
+	if sf4 == nil || sf4.Status != StatusPass || !strings.Contains(sf4.Evidence, "未评估") ||
+		strings.Contains(sf4.Evidence, "时间分布正常") {
 		t.Fatalf("SF4=%+v checks=%+v", sf4, m.Checks)
 	}
 	if !strings.Contains(sf4.Evidence, "TTFT") || strings.Contains(sf4.Evidence, " ms") {
 		t.Fatalf("SF4 range evidence=%s", sf4.Evidence)
+	}
+	// 达到判定阈值时汇总应明确写时间分布正常。
+	cfg.Stream.MinTotalMs = 10
+	cfg.Stream.BurstWindowMs = 10
+	report = runModuleWith(t, st, targetID, cfg)
+	m = report.Models[0]
+	sf4 = streamCheck(m.Checks, "SF4")
+	if sf4 == nil || sf4.Status != StatusPass || !strings.Contains(sf4.Evidence, "2/2 次时间分布正常") {
+		t.Fatalf("usable timing SF4=%+v checks=%+v", sf4, m.Checks)
 	}
 }
 
@@ -1152,5 +1164,60 @@ func TestStreamCountValidation(t *testing.T) {
 	})
 	if _, err := New(st).Validate(raw); err == nil || !strings.Contains(err.Error(), "1-10") {
 		t.Fatalf("expected count validation error, got %v", err)
+	}
+	rawNeg, _ := json.Marshal(map[string]any{
+		"targets": []map[string]any{{"targetId": "t", "models": []string{"m"}, "protocol": "auto"}},
+		"checks":  map[string]any{"stream": true},
+		"stream":  map[string]any{"count": -1},
+	})
+	if _, err := New(st).Validate(rawNeg); err == nil || !strings.Contains(err.Error(), "1-10") {
+		t.Fatalf("negative count should fail validation, got %v", err)
+	}
+}
+
+func TestAggregateStreamChecksAllNAEvidence(t *testing.T) {
+	mk := func(idx int) streamAttempt {
+		checks := make([]CheckReport, 0, 4)
+		for _, def := range streamCheckDefs {
+			checks = append(checks, CheckReport{ID: def.id, Group: GroupStream, Name: def.name, Status: StatusNA, Weight: WeightHard, CaseID: fmt.Sprintf("stream.sse.%d", idx), Evidence: "上游不支持流式请求（HTTP 405）"})
+		}
+		return streamAttempt{index: idx, ev: streamEvaluation{Checks: checks, Meta: map[string]any{"streamMetrics": map[string]any{}}}}
+	}
+	checks, suspicious := aggregateStreamChecks([]streamAttempt{mk(1), mk(2), mk(3)}, StreamConfig{}, 3, "")
+	if suspicious {
+		t.Fatal("all NA should not be suspicious")
+	}
+	for _, c := range checks {
+		if c.Status != StatusNA || strings.Contains(c.Evidence, "0/3 次通过") || !strings.Contains(c.Evidence, "N/A 3") {
+			t.Fatalf("unexpected aggregate NA check: %+v", c)
+		}
+	}
+}
+
+func TestRunStreamCheckCanceledBeforeFirstAttempt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cfg := &Config{
+		Stream:     StreamConfig{Prompt: "p", MaxTokens: 512, TimeoutMs: 5000, Count: 3},
+		Retry:      engine.RetryPolicy{BackoffMs: 800, MaxBackoffMs: 5000},
+		Thresholds: Thresholds{MaxResponseBytes: 8 << 20},
+	}
+	target := model.TargetSecret{Target: model.Target{BaseURL: "https://example.com", Protocol: model.ProtocolOpenAI}, APIKey: "sk-test"}
+	spec := TargetSpec{Protocol: "openai"}
+	r := &modelRun{
+		ctx: ctx, cfg: cfg, protocolName: model.ProtocolOpenAI,
+		job: job{target: target, spec: spec, model: "gpt-test"},
+	}
+	r.runStreamCheck()
+	if len(r.checks) != 4 {
+		t.Fatalf("checks=%d, want 4", len(r.checks))
+	}
+	if r.checks[0].ID != "SF1" || r.checks[0].Status != StatusFail || !strings.Contains(r.checks[0].Evidence, "运行取消") {
+		t.Fatalf("SF1=%+v", r.checks[0])
+	}
+	for _, c := range r.checks[1:] {
+		if c.Status != StatusNA || !strings.Contains(c.Evidence, "运行取消") {
+			t.Fatalf("expected NA checks with cancel reason, got %+v", c)
+		}
 	}
 }

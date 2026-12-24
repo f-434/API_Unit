@@ -114,9 +114,9 @@ type ChecksConfig struct {
 	// 工具（Gemini codeExecution / Claude code_execution / OpenAI code_interpreter）
 	// 完成一次确定性计算并校验工具调用与结果。默认关闭。
 	BuiltinTool bool `json:"builtinTool"`
-	// Stream 是可选的“流式响应真实性”测试：发起一次真实流式请求，校验
-	// SSE 协议字段、回答分块增量与各事件到达时间分布，识别等模型全部生成完
-	// 才一次性返回的伪流式。默认关闭。
+	// Stream 是可选的“流式响应真实性”测试：按 StreamConfig.Count 串行发起
+	// 多次真实流式请求，校验 SSE 协议字段、回答分块增量与各事件到达时间分布，
+	// 识别等模型全部生成完才一次性返回的伪流式。默认关闭。
 	Stream bool `json:"stream"`
 }
 

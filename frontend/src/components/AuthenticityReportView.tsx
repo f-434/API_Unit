@@ -735,7 +735,8 @@ function sampleTimeline(times: number[], max = 160): number[] {
 }
 
 function StreamTimeline({ metrics, timeline }: { metrics: Record<string, any>; timeline: number[] }) {
-  const totalMs = Math.max(Number(metrics.totalMs || 0), 1)
+  const rawTotalMs = Math.max(0, Number(metrics.totalMs || 0))
+  const totalMs = Math.max(rawTotalMs, 1)
   let times = timeline.map(Number).filter(t => Number.isFinite(t) && t >= 0).sort((a, b) => a - b)
   if (!times.length) {
     const first = Number(metrics.ttftMs || 0)
@@ -773,7 +774,7 @@ function StreamTimeline({ metrics, timeline }: { metrics: Record<string, any>; t
         <span>0s</span>
         <span>TTFT {times.length ? formatStreamSeconds(first) : '-'}</span>
         <span>首末跨度 {times.length ? formatStreamSeconds(last - first) : '-'}</span>
-        <span>总耗时 {formatStreamSeconds(totalMs)}</span>
+        <span>总耗时 {formatStreamSeconds(rawTotalMs)}</span>
       </div>
     </div>
   )
@@ -805,10 +806,13 @@ function StreamPreviewCard({ item, index, onDetail }: { item: any; index: number
   const current = Number(meta.streamIndex || index + 1)
   const timeline = Array.isArray(meta.streamTimelineMs) ? meta.streamTimelineMs : []
   const checks = Array.isArray(item.checks) ? item.checks : []
-  const abnormal = checks.filter((c: any) => c.status && c.status !== 'pass')
-  const note = abnormal.length
-    ? abnormal.map((c: any) => `${c.check?.value || c.check?.description || ''} ${c.evidence || ''}`).join('；')
+  const problemChecks = checks.filter((c: any) => c.status === 'fail' || c.status === 'warn')
+  const naChecks = checks.filter((c: any) => c.status === 'na')
+  const noteSource = problemChecks.length ? problemChecks : naChecks
+  const note = noteSource.length
+    ? noteSource.map((c: any) => `${c.check?.value || c.check?.description || ''} ${c.evidence || ''}`).join('；')
     : (checks.find((c: any) => c.check?.value === 'SF4')?.evidence || '')
+  const isProblem = problemChecks.length > 0
   const metricCell = (label: string, value: ReactNode) => (
     <div>
       <div className="muted" style={{ fontSize: 11 }}>{label}</div>
@@ -846,8 +850,8 @@ function StreamPreviewCard({ item, index, onDetail }: { item: any; index: number
         <div
           className="small-mono"
           style={{
-            marginTop: 8, padding: '6px 8px', borderRadius: 6, background: abnormal.length ? '#fff2f0' : '#f7f8fa',
-            color: abnormal.length ? '#a8071a' : '#4e5969', fontSize: 12, lineHeight: 1.5, maxHeight: 110, overflow: 'auto', whiteSpace: 'pre-wrap',
+            marginTop: 8, padding: '6px 8px', borderRadius: 6, background: isProblem ? '#fff2f0' : '#f7f8fa',
+            color: isProblem ? '#a8071a' : '#4e5969', fontSize: 12, lineHeight: 1.5, maxHeight: 110, overflow: 'auto', whiteSpace: 'pre-wrap',
           }}
         >
           {convertStreamEvidenceText(note)}
@@ -865,7 +869,7 @@ function StreamPreviewCard({ item, index, onDetail }: { item: any; index: number
         </div>
       )}
       <div style={{ marginTop: 6, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-        <span className="muted" style={{ fontSize: 11 }}>请求时间 {fmtTime(item.startedAt)} · 耗时 {fmtMs(item.latencyMs)}</span>
+        <span className="muted" style={{ fontSize: 11 }}>请求时间 {fmtTime(item.startedAt)} · 耗时 {formatStreamSeconds(Number(item.latencyMs || 0))}</span>
         <Button size="small" type="link" icon={<CodeOutlined />} onClick={onDetail}>请求/响应</Button>
       </div>
     </div>
