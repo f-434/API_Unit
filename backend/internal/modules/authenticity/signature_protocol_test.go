@@ -59,6 +59,33 @@ func checkStatus(report *Report, id string) string {
 	return ""
 }
 
+func claudeReplayToolReply(body map[string]any) string {
+	messages, _ := body["messages"].([]any)
+	if len(messages) < 3 {
+		return "done"
+	}
+	userMsg, _ := messages[2].(map[string]any)
+	content, _ := userMsg["content"].([]any)
+	if len(content) == 0 {
+		return "done"
+	}
+	block, _ := content[0].(map[string]any)
+	raw, _ := block["content"].(string)
+	return toolResultReplyRaw(raw)
+}
+
+func openaiReplayToolReply(body map[string]any) string {
+	input, _ := body["input"].([]any)
+	for _, item := range input {
+		m, _ := item.(map[string]any)
+		if m != nil && getString(m, "type") == "function_call_output" {
+			raw, _ := m["output"].(string)
+			return toolResultReplyRaw(raw)
+		}
+	}
+	return "done"
+}
+
 func claudeSignatureServer(t *testing.T, acceptTampered bool) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -83,7 +110,7 @@ func claudeSignatureServer(t *testing.T, acceptTampered bool) *httptest.Server {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id": "msg_2", "type": "message", "role": "assistant", "model": "claude-opus-4-6",
-				"content":     []any{map[string]any{"type": "text", "text": "The flight is delayed; departure is 12 PM."}},
+				"content":     []any{map[string]any{"type": "text", "text": claudeReplayToolReply(body)}},
 				"stop_reason": "end_turn",
 				"usage":       map[string]any{"input_tokens": 30, "output_tokens": 15},
 			})
@@ -139,7 +166,7 @@ func TestClaudeThinkingFallbackToBudgetMode(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id": "msg_2", "type": "message", "role": "assistant", "model": "claude-opus-4-6",
-				"content":     []any{map[string]any{"type": "text", "text": "The flight is delayed; departure is 12 PM."}},
+				"content":     []any{map[string]any{"type": "text", "text": claudeReplayToolReply(body)}},
 				"stop_reason": "end_turn",
 				"usage":       map[string]any{"input_tokens": 30, "output_tokens": 15},
 			})
@@ -213,7 +240,7 @@ func openaiSignatureServer(t *testing.T, acceptTampered bool) *httptest.Server {
 				"id": "resp_2", "model": "gpt-5.6-terra", "status": "completed",
 				"output": []any{map[string]any{
 					"type": "message", "role": "assistant",
-					"content": []any{map[string]any{"type": "output_text", "text": "The flight is delayed; departure is 12 PM."}},
+					"content": []any{map[string]any{"type": "output_text", "text": openaiReplayToolReply(body)}},
 				}},
 				"usage": map[string]any{"input_tokens": 40, "output_tokens": 15, "total_tokens": 55},
 			})

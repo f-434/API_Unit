@@ -1,7 +1,6 @@
 package authenticity
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -123,6 +122,15 @@ func (r *modelRun) runOpenAISignature() {
 		r.record(res, "sig.openai.turn1", "思维签名：OpenAI 上游不支持", GroupSignature, "", checks...)
 		return
 	}
+	if res.Err != nil || !res.statusOK() {
+		reason := fmt.Sprintf("第 1 轮请求失败（%s），未取得可用响应，签名流程未执行", signatureReplayFailureKind(res))
+		checks = blockedAfterTurn1Failure(checks, reason)
+		r.add(checks...)
+		r.add(blockedValidReplayChecks("", "SG1", reason)...)
+		r.add(blockedTamperReplayChecks(model.ProtocolOpenAI, "", "SG1", reason)...)
+		r.record(res, "sig.openai.turn1", "思维签名：OpenAI 第 1 轮", GroupSignature, "", checks...)
+		return
+	}
 	r.add(checks...)
 	r.record(res, "sig.openai.turn1", "思维签名：OpenAI 第 1 轮工具调用", GroupSignature, "", checks...)
 
@@ -143,23 +151,48 @@ func (r *modelRun) runOpenAISignature() {
 		return
 	}
 
-	rawResult, _ := json.Marshal(flightToolResult())
-	validRes := r.openaiSignatureReplay(endpoint, headers, prompt, parsed, string(rawResult), false)
+	want := newSignatureToolResult()
+	rawResult := want.rawJSON()
+	var validRes httpResult
+	var replayNotes []string
+	for i := 0; i < 3; i++ {
+		validRes = r.openaiSignatureReplay(endpoint, headers, prompt, parsed, rawResult, false)
+		if !signatureValidReplayRetryable(validRes) {
+			break
+		}
+		replayNotes = append(replayNotes, fmt.Sprintf("第 %d 次回放失败（%s）：%s",
+			i+1, signatureReplayFailureKind(validRes), summarizeReplayError(validRes)))
+	}
+	replayNote := signatureReplayRetryNote(replayNotes)
 	r.observe(validRes)
 	r.captureResponses(parseResponses(validRes.Body))
-	validChecks := evaluateValidReplay(validRes, r.lastText, "sig.openai.turn2.valid")
+	validChecks := evaluateValidReplay(validRes, r.lastText, "sig.openai.turn2.valid", want, replayNote)
 	r.add(validChecks...)
 	r.record(validRes, "sig.openai.turn2.valid", "思维签名：OpenAI 真实 encrypted_content 回放", GroupSignature, r.lastText, validChecks...)
 	if validRes.Err != nil || !validRes.statusOK() {
-		r.add(blockedTamperReplayChecks(model.ProtocolOpenAI, "", "SG4",
-			"真实签名回放未成功，无法判断签名是否被校验，未执行篡改回放")...)
+		reason := fmt.Sprintf("真实签名回放未成功（%s），无法判断签名是否被校验，未执行篡改回放",
+			signatureReplayFailureKind(validRes))
+		if replayNote != "" {
+			reason += "；" + replayNote
+		}
+		r.add(blockedTamperReplayChecks(model.ProtocolOpenAI, "", "SG4", reason)...)
 		return
 	}
 
-	tamperRes := r.openaiSignatureReplay(endpoint, headers, prompt, parsed, string(rawResult), true)
+	var tamperRes httpResult
+	var tamperNotes []string
+	for i := 0; i < 2; i++ {
+		tamperRes = r.openaiSignatureReplay(endpoint, headers, prompt, parsed, rawResult, true)
+		if !signatureTamperRetryable(tamperRes) {
+			break
+		}
+		tamperNotes = append(tamperNotes, fmt.Sprintf("第 %d 次篡改回放失败（%s）：%s",
+			i+1, signatureReplayFailureKind(tamperRes), summarizeReplayError(tamperRes)))
+	}
+	tamperNote := signatureReplayRetryNote(tamperNotes)
 	r.observe(tamperRes)
 	r.captureResponses(parseResponses(tamperRes.Body))
-	tamperChecks := evaluateTamperedReplay(tamperRes, model.ProtocolOpenAI, "sig.openai.turn2.tamper")
+	tamperChecks := evaluateTamperedReplay(tamperRes, model.ProtocolOpenAI, "sig.openai.turn2.tamper", tamperNote)
 	r.add(tamperChecks...)
 	r.record(tamperRes, "sig.openai.turn2.tamper", "思维签名：OpenAI 篡改 encrypted_content 回放", GroupSignature, "", tamperChecks...)
 }

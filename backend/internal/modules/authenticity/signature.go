@@ -130,6 +130,15 @@ func (r *modelRun) runGeminiSignature() {
 		r.record(res1, "sig.gemini.turn1", "思维签名：第 1 轮", GroupSignature, "", checks...)
 		return
 	}
+	if res1.Err != nil || !res1.statusOK() {
+		reason := fmt.Sprintf("第 1 轮请求失败（%s），未取得可用响应，签名流程未执行", signatureReplayFailureKind(res1))
+		checks = blockedAfterTurn1Failure(checks, reason)
+		r.add(checks...)
+		r.add(blockedValidReplayChecks("", "SG1", reason)...)
+		r.add(blockedTamperReplayChecks(model.ProtocolGemini, "", "SG1", reason)...)
+		r.record(res1, "sig.gemini.turn1", "思维签名：第 1 轮", GroupSignature, "", checks...)
+		return
+	}
 	r.add(checks...)
 	r.record(res1, "sig.gemini.turn1", "思维签名：第 1 轮工具调用", GroupSignature, "", checks...)
 
@@ -156,25 +165,59 @@ func (r *modelRun) runGeminiSignature() {
 		return
 	}
 
+	want := newSignatureToolResult()
+
 	// Valid replay: the upstream must accept the real signature and consume the
-	// functionResponse.
-	validRes := r.geminiSignatureReplay(first, false)
+	// functionResponse. 中转可能把请求路由到不同通道，400/404/5xx 可能是
+	// 签名上下文或请求字段兼容问题；有限重试并尝试去掉 functionCall.id。
+	variants := []geminiReplayVariant{
+		{KeepFunctionCallID: true},
+		{KeepFunctionCallID: false},
+		{KeepFunctionCallID: true},
+	}
+	var validRes httpResult
+	usedVariant := variants[0]
+	var replayNotes []string
+	for i, variant := range variants {
+		usedVariant = variant
+		validRes = r.geminiSignatureReplay(first, false, variant, want)
+		if !signatureValidReplayRetryable(validRes) {
+			break
+		}
+		replayNotes = append(replayNotes, fmt.Sprintf("第 %d 次回放失败（%s）：%s",
+			i+1, signatureReplayFailureKind(validRes), summarizeReplayError(validRes)))
+	}
+	replayNote := signatureReplayRetryNote(replayNotes)
 	r.observe(validRes)
 	validParsed := parseGemini(validRes.Body)
 	r.captureGemini(validParsed)
-	validChecks := evaluateValidReplay(validRes, r.lastText, "sig.gemini.turn2.valid")
+	validChecks := evaluateValidReplay(validRes, r.lastText, "sig.gemini.turn2.valid", want, replayNote)
 	r.add(validChecks...)
 	r.record(validRes, "sig.gemini.turn2.valid", "思维签名：真实 signature 回放", GroupSignature, r.lastText, validChecks...)
 	if validRes.Err != nil || !validRes.statusOK() {
-		r.add(blockedTamperReplayChecks(model.ProtocolGemini, "", "SG4",
-			"真实签名回放未成功，无法判断签名是否被校验，未执行篡改回放")...)
+		reason := fmt.Sprintf("真实签名回放未成功（%s），无法判断签名是否被校验，未执行篡改回放",
+			signatureReplayFailureKind(validRes))
+		if replayNote != "" {
+			reason += "；" + replayNote
+		}
+		r.add(blockedTamperReplayChecks(model.ProtocolGemini, "", "SG4", reason)...)
 		return
 	}
 
 	// Tampered replay: a genuine Gemini validates the signature and rejects it.
-	tamperRes := r.geminiSignatureReplay(first, true)
+	var tamperRes httpResult
+	var tamperNotes []string
+	for i := 0; i < 2; i++ {
+		tamperRes = r.geminiSignatureReplay(first, true, usedVariant, want)
+		if !signatureTamperRetryable(tamperRes) {
+			break
+		}
+		tamperNotes = append(tamperNotes, fmt.Sprintf("第 %d 次篡改回放失败（%s）：%s",
+			i+1, signatureReplayFailureKind(tamperRes), summarizeReplayError(tamperRes)))
+	}
+	tamperNote := signatureReplayRetryNote(tamperNotes)
 	r.observe(tamperRes)
-	tamperChecks := evaluateTamperedReplay(tamperRes, model.ProtocolGemini, "sig.gemini.turn2.tamper")
+	tamperChecks := evaluateTamperedReplay(tamperRes, model.ProtocolGemini, "sig.gemini.turn2.tamper", tamperNote)
 	r.add(tamperChecks...)
 	r.record(tamperRes, "sig.gemini.turn2.tamper", "思维签名：伪造 signature 回放", GroupSignature, "", tamperChecks...)
 }
@@ -222,6 +265,14 @@ func (r *modelRun) geminiSignatureFirst() (signatureCall, httpResult) {
 		forced = false
 		fallback = appendFallback(fallback, "toolConfig 强制工具调用被拒绝，已回退 AUTO")
 		res = r.geminiSignaturePost(prompt, false)
+	}
+	if signatureTurn1Retryable(res) {
+		firstFail := res
+		res2 := r.geminiSignaturePost(prompt, forced)
+		if !signatureTurn1Retryable(res2) {
+			fallback = appendFallback(fallback, fmt.Sprintf("第 1 轮遇到瞬时上游错误（%s），已重试成功", signatureReplayFailureKind(firstFail)))
+			res = res2
+		}
 	}
 	parsed := parseGemini(res.Body)
 	r.captureGemini(parsed)
@@ -306,38 +357,59 @@ func (r *modelRun) geminiSignaturePost(prompt string, forceTool bool) httpResult
 	return r.postWithRetry(r.ctx, r.endpoint, r.headers, geminiSignatureBody(contents, forceTool), r.timeout())
 }
 
-func (r *modelRun) geminiSignatureReplay(call signatureCall, tamper bool) httpResult {
-	parts := cloneJSON(call.ModelParts)
-	fcPart := -1
-	sigPart := -1
-	for i, item := range parts {
+type geminiReplayVariant struct {
+	KeepFunctionCallID bool
+}
+
+// geminiSignatureReplay 只回放原始带签名的 functionCall part 与 functionResponse，
+// 丢弃未签名的 thought/text 摘要 part（非强制项，且不同上游对它们的兼容性
+// 不一致）；functionResponse 不携带 id，避免部分通道返回 invalid argument。
+func (r *modelRun) geminiSignatureReplay(call signatureCall, tamper bool, variant geminiReplayVariant, want signatureToolResult) httpResult {
+	parts := make([]any, 0, 1)
+	for _, item := range call.ModelParts {
 		part, ok := item.(map[string]any)
-		if !ok {
+		if !ok || getMap(part, "functionCall") == nil {
 			continue
 		}
-		if getMap(part, "functionCall") != nil {
-			if fcPart < 0 {
-				fcPart = i
-			}
-			if strings.TrimSpace(getString(part, "thoughtSignature")) != "" && sigPart < 0 {
-				sigPart = i
+		cloned := cloneJSON(part)
+		if cloned == nil {
+			continue
+		}
+		if !variant.KeepFunctionCallID {
+			if fc := getMap(cloned, "functionCall"); fc != nil {
+				delete(fc, "id")
 			}
 		}
+		parts = append(parts, cloned)
 	}
-	// 如果原响应结构不完整或 functionCall 本身没带签名（sibling 回退），
-	// 退回最小可回放结构，保证签名与 functionCall 在同一 part。
-	if fcPart < 0 || (sigPart < 0 && call.Signature != "") {
+	if len(parts) == 0 {
 		fc := map[string]any{"name": call.Name, "args": map[string]any{"flight": "AA100"}}
 		if call.Args != nil {
 			fc["args"] = call.Args
 		}
-		part := map[string]any{"functionCall": fc, "thoughtSignature": call.Signature}
-		parts = []any{part}
-		fcPart, sigPart = 0, 0
+		if !variant.KeepFunctionCallID {
+			delete(fc, "id")
+		}
+		parts = []any{map[string]any{"functionCall": fc, "thoughtSignature": call.Signature}}
+	}
+	sigPart := -1
+	for i, item := range parts {
+		part, _ := item.(map[string]any)
+		if part == nil {
+			continue
+		}
+		if strings.TrimSpace(getString(part, "thoughtSignature")) != "" && sigPart < 0 {
+			sigPart = i
+		}
+	}
+	if sigPart < 0 && call.Signature != "" && len(parts) > 0 {
+		if part, ok := parts[0].(map[string]any); ok {
+			part["thoughtSignature"] = call.Signature
+			sigPart = 0
+		}
 	}
 	if tamper && sigPart >= 0 {
-		part, _ := parts[sigPart].(map[string]any)
-		if part != nil {
+		if part, ok := parts[sigPart].(map[string]any); ok {
 			old := strings.TrimSpace(getString(part, "thoughtSignature"))
 			if old == "" {
 				old = call.Signature
@@ -346,10 +418,10 @@ func (r *modelRun) geminiSignatureReplay(call signatureCall, tamper bool) httpRe
 		}
 	}
 
-	responses := make([]any, 0, 1)
+	responses := make([]any, 0, len(parts))
 	for _, item := range parts {
-		part, ok := item.(map[string]any)
-		if !ok {
+		part, _ := item.(map[string]any)
+		if part == nil {
 			continue
 		}
 		fc := getMap(part, "functionCall")
@@ -360,17 +432,14 @@ func (r *modelRun) geminiSignatureReplay(call signatureCall, tamper bool) httpRe
 		if name == "" {
 			name = "check_flight"
 		}
-		fr := map[string]any{"name": name, "response": flightToolResult()}
-		if id := strings.TrimSpace(getString(fc, "id")); id != "" {
-			fr["id"] = id
-		}
-		responses = append(responses, map[string]any{"functionResponse": fr})
+		responses = append(responses, map[string]any{
+			"functionResponse": map[string]any{"name": name, "response": want.mapValue()},
+		})
 	}
 	if len(responses) == 0 {
-		responses = append(responses, map[string]any{"functionResponse": map[string]any{
-			"name":     "check_flight",
-			"response": flightToolResult(),
-		}})
+		responses = append(responses, map[string]any{
+			"functionResponse": map[string]any{"name": "check_flight", "response": want.mapValue()},
+		})
 	}
 	prompt := call.Prompt
 	if prompt == "" {

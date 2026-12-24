@@ -1,7 +1,6 @@
 package authenticity
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -96,6 +95,15 @@ func (r *modelRun) runClaudeSignature() {
 		r.record(res, "sig.claude.turn1", "思维签名：Claude 上游不支持", GroupSignature, "", checks...)
 		return
 	}
+	if res.Err != nil || !res.statusOK() {
+		reason := fmt.Sprintf("第 1 轮请求失败（%s），未取得可用响应，签名流程未执行", signatureReplayFailureKind(res))
+		checks = blockedAfterTurn1Failure(checks, reason)
+		r.add(checks...)
+		r.add(blockedValidReplayChecks("", "SG1", reason)...)
+		r.add(blockedTamperReplayChecks(model.ProtocolClaude, "", "SG1", reason)...)
+		r.record(res, "sig.claude.turn1", "思维签名：Claude 第 1 轮", GroupSignature, "", checks...)
+		return
+	}
 	r.add(checks...)
 	r.record(res, "sig.claude.turn1", "思维签名：Claude 第 1 轮工具调用", GroupSignature, "", checks...)
 
@@ -116,18 +124,33 @@ func (r *modelRun) runClaudeSignature() {
 		return
 	}
 
-	rawResult, _ := json.Marshal(flightToolResult())
+	want := newSignatureToolResult()
+	rawResult := want.rawJSON()
 	assistant := cloneJSON(parsed.Content)
-	// 真实 signature 回放。
-	validRes := r.claudeSignatureReplay(prompt, assistant, tool, string(rawResult), thinkingMode)
+	// 真实 signature 回放（通道路由/瞬时错误有限重试）。
+	var validRes httpResult
+	var replayNotes []string
+	for i := 0; i < 3; i++ {
+		validRes = r.claudeSignatureReplay(prompt, assistant, tool, rawResult, thinkingMode)
+		if !signatureValidReplayRetryable(validRes) {
+			break
+		}
+		replayNotes = append(replayNotes, fmt.Sprintf("第 %d 次回放失败（%s）：%s",
+			i+1, signatureReplayFailureKind(validRes), summarizeReplayError(validRes)))
+	}
+	replayNote := signatureReplayRetryNote(replayNotes)
 	r.observe(validRes)
 	r.captureClaude(parseClaude(validRes.Body), "sig.claude.turn2.valid")
-	validChecks := evaluateValidReplay(validRes, r.lastText, "sig.claude.turn2.valid")
+	validChecks := evaluateValidReplay(validRes, r.lastText, "sig.claude.turn2.valid", want, replayNote)
 	r.add(validChecks...)
 	r.record(validRes, "sig.claude.turn2.valid", "思维签名：Claude 真实 signature 回放", GroupSignature, r.lastText, validChecks...)
 	if validRes.Err != nil || !validRes.statusOK() {
-		r.add(blockedTamperReplayChecks(model.ProtocolClaude, "", "SG4",
-			"真实签名回放未成功，无法判断签名是否被校验，未执行篡改回放")...)
+		reason := fmt.Sprintf("真实签名回放未成功（%s），无法判断签名是否被校验，未执行篡改回放",
+			signatureReplayFailureKind(validRes))
+		if replayNote != "" {
+			reason += "；" + replayNote
+		}
+		r.add(blockedTamperReplayChecks(model.ProtocolClaude, "", "SG4", reason)...)
 		return
 	}
 
@@ -142,10 +165,20 @@ func (r *modelRun) runClaudeSignature() {
 			block["signature"] = tamperOpaqueSignature(old)
 		}
 	}
-	tamperRes := r.claudeSignatureReplay(prompt, tampered, tool, string(rawResult), thinkingMode)
+	var tamperRes httpResult
+	var tamperNotes []string
+	for i := 0; i < 2; i++ {
+		tamperRes = r.claudeSignatureReplay(prompt, tampered, tool, rawResult, thinkingMode)
+		if !signatureTamperRetryable(tamperRes) {
+			break
+		}
+		tamperNotes = append(tamperNotes, fmt.Sprintf("第 %d 次篡改回放失败（%s）：%s",
+			i+1, signatureReplayFailureKind(tamperRes), summarizeReplayError(tamperRes)))
+	}
+	tamperNote := signatureReplayRetryNote(tamperNotes)
 	r.observe(tamperRes)
 	r.captureClaude(parseClaude(tamperRes.Body), "sig.claude.turn2.tamper")
-	tamperChecks := evaluateTamperedReplay(tamperRes, model.ProtocolClaude, "sig.claude.turn2.tamper")
+	tamperChecks := evaluateTamperedReplay(tamperRes, model.ProtocolClaude, "sig.claude.turn2.tamper", tamperNote)
 	r.add(tamperChecks...)
 	r.record(tamperRes, "sig.claude.turn2.tamper", "思维签名：Claude 伪造 signature 回放", GroupSignature, "", tamperChecks...)
 }

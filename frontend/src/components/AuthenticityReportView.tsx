@@ -228,8 +228,9 @@ function signatureStepStatus(checks: AuthenticityCheck[]): string {
 function signatureGroupStatus(checks: AuthenticityCheck[]): { label: string; color: string; hint?: string } {
   const steps = buildSignatureSteps(checks)
   const tamperStep = steps.find(s => s.key === 'tamper')
-  if (tamperStep && signatureStepStatus(tamperStep.checks) === 'fail') {
-    const failed = tamperStep.checks.find(c => c.status === 'fail')
+  const tamperStatus = tamperStep ? signatureStepStatus(tamperStep.checks) : 'na'
+  if (tamperStatus === 'fail') {
+    const failed = tamperStep?.checks.find(c => c.status === 'fail')
     return { label: '校验失败', color: 'red', hint: failed?.reason || failed?.evidence }
   }
   const hasReal = checks.some(c => c.status === 'pass' || c.status === 'fail' || c.status === 'warn')
@@ -242,6 +243,10 @@ function signatureGroupStatus(checks: AuthenticityCheck[]): { label: string; col
   }
   const failed = checks.find(c => c.status === 'fail')
   if (failed) {
+    // 篡改签名已被上游拒绝说明签名校验本身有效；仅回放未采用工具结果时标为警告。
+    if (tamperStatus === 'pass') {
+      return { label: '警告', color: 'gold', hint: failed.reason || failed.evidence }
+    }
     return { label: '未通过', color: 'red', hint: failed.reason || failed.evidence }
   }
   const warn = checks.find(c => c.status === 'warn')

@@ -3,6 +3,7 @@ package authenticity
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,41 @@ import (
 	"apiunit/internal/protocol"
 	"apiunit/internal/tokens"
 )
+
+func toolResultReplyMap(m map[string]any) string {
+	if m == nil {
+		return "done"
+	}
+	return fmt.Sprintf("The flight is %v; departure is %v; confirmation code %v.",
+		m["status"], m["departure_time"], m["confirmation_code"])
+}
+
+func geminiReplayToolReply(body map[string]any) string {
+	contents, _ := body["contents"].([]any)
+	if len(contents) < 3 {
+		return "done"
+	}
+	userPart, _ := contents[2].(map[string]any)
+	parts, _ := userPart["parts"].([]any)
+	if len(parts) == 0 {
+		return "done"
+	}
+	part, _ := parts[0].(map[string]any)
+	fr := getMap(part, "functionResponse")
+	if fr == nil {
+		return "done"
+	}
+	resp := parseArgsValue(fr["response"])
+	return toolResultReplyMap(resp)
+}
+
+func toolResultReplyRaw(raw string) string {
+	var m map[string]any
+	if json.Unmarshal([]byte(raw), &m) != nil {
+		return "done"
+	}
+	return toolResultReplyMap(m)
+}
 
 const realGeminiSignature = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ejAxMjM0NTY3ODk="
 
@@ -54,7 +90,7 @@ func TestGeminiThoughtSignatureEnforced(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"candidates": []any{map[string]any{
 					"content": map[string]any{"role": "model", "parts": []any{map[string]any{
-						"text": "The flight is delayed; departure is 12 PM.",
+						"text": geminiReplayToolReply(body),
 					}}},
 					"finishReason": "STOP",
 				}},
@@ -167,7 +203,7 @@ func TestGeminiTamperedSignatureAcceptedIsSuspicious(t *testing.T) {
 			// A fake relay accepts both real and tampered signatures.
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"candidates": []any{map[string]any{
-					"content":      map[string]any{"role": "model", "parts": []any{map[string]any{"text": "delayed, 12 PM"}}},
+					"content":      map[string]any{"role": "model", "parts": []any{map[string]any{"text": geminiReplayToolReply(body)}}},
 					"finishReason": "STOP",
 				}},
 				"usageMetadata": map[string]any{"promptTokenCount": 30, "candidatesTokenCount": 10, "totalTokenCount": 40},
@@ -348,7 +384,7 @@ func TestGeminiSignatureStrongPromptRetryAndOpaqueTamper(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"candidates": []any{map[string]any{
 					"content": map[string]any{"role": "model", "parts": []any{map[string]any{
-						"text": "航班 AA100 状态为延误，预计 12 PM 出发。",
+						"text": geminiReplayToolReply(body),
 					}}},
 					"finishReason": "STOP",
 				}},
@@ -434,7 +470,7 @@ func TestGeminiSignatureToolConfigRejectedFallback(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"candidates": []any{map[string]any{
-					"content":      map[string]any{"role": "model", "parts": []any{map[string]any{"text": "delayed 12 PM"}}},
+					"content":      map[string]any{"role": "model", "parts": []any{map[string]any{"text": geminiReplayToolReply(body)}}},
 					"finishReason": "STOP",
 				}},
 				"modelVersion": "gemini-3.6-flash",
@@ -505,7 +541,7 @@ func TestGeminiSignatureAcceptsCheckFlightWithNonCanonicalArgs(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"candidates": []any{map[string]any{
-					"content":      map[string]any{"role": "model", "parts": []any{map[string]any{"text": "delayed, 12 PM"}}},
+					"content":      map[string]any{"role": "model", "parts": []any{map[string]any{"text": geminiReplayToolReply(body)}}},
 					"finishReason": "STOP",
 				}},
 				"modelVersion": "gemini-4-carbon",
@@ -533,5 +569,185 @@ func TestGeminiSignatureAcceptsCheckFlightWithNonCanonicalArgs(t *testing.T) {
 	}
 	if replayArgs != "的状态" {
 		t.Fatalf("replay args=%q, want original args 的状态", replayArgs)
+	}
+}
+
+func TestGeminiReplayRejectsGenericDelayMentionAsFalsePositive(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		contents, _ := body["contents"].([]any)
+		if len(contents) >= 3 {
+			sig := geminiRequestSignature(body)
+			if sig != realGeminiSignature {
+				w.WriteHeader(400)
+				_, _ = w.Write([]byte(`{"error":{"code":400,"message":"Invalid thought signature."}}`))
+				return
+			}
+			// 模型拒绝回答，但文本里有“延误信息”，旧实现会误判 SG5 通过。
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"candidates": []any{map[string]any{
+					"content": map[string]any{"role": "model", "parts": []any{map[string]any{
+						"text": "目前我无法直接查询航班状态，因为系统中没有提供 check_flight 工具。建议前往官网查看实时起降和延误信息。",
+					}}},
+					"finishReason": "STOP",
+				}},
+				"modelVersion": "gemini-4-hydrogen",
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []any{map[string]any{
+				"content": map[string]any{"role": "model", "parts": []any{map[string]any{
+					"functionCall":     map[string]any{"name": "check_flight", "args": map[string]any{"flight": "AA100"}},
+					"thoughtSignature": realGeminiSignature,
+				}}},
+				"finishReason": "STOP",
+			}},
+			"modelVersion": "gemini-4-hydrogen",
+		})
+	}))
+	defer srv.Close()
+
+	report := runSignatureProtocolModule(t, srv.URL, model.ProtocolGemini, "gemini-4-hydrogen")
+	if st := checkStatus(report, "SG4"); st != StatusPass {
+		t.Fatalf("SG4=%s, want pass", st)
+	}
+	if st := checkStatus(report, "SG5"); st != StatusFail {
+		t.Fatalf("SG5=%s, want fail (refusal must not match generic 延误); checks=%+v", st, report.Models[0].Checks)
+	}
+	if st := checkStatus(report, "SG6"); st != StatusPass {
+		t.Fatalf("SG6=%s, want pass", st)
+	}
+	for _, c := range report.Models[0].Checks {
+		if c.ID == "SG5" && !strings.Contains(c.Reason, "拒答") && !strings.Contains(c.Reason, "未使用工具结果") {
+			t.Fatalf("SG5 reason should explain refusal/no tool result, got: %s", c.Reason)
+		}
+	}
+}
+
+func TestGeminiReplayDropsThoughtPartAndRetriesAlternateVariant(t *testing.T) {
+	var replayRequests []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		contents, _ := body["contents"].([]any)
+		if len(contents) >= 3 {
+			replayRequests = append(replayRequests, body)
+			if len(replayRequests) == 1 {
+				w.WriteHeader(400)
+				_, _ = w.Write([]byte(`{"error":{"code":400,"message":"Corrupted thought signature."}}`))
+				return
+			}
+			sig := geminiRequestSignature(body)
+			if sig != realGeminiSignature {
+				w.WriteHeader(400)
+				_, _ = w.Write([]byte(`{"error":{"code":400,"message":"Invalid thought signature."}}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"candidates": []any{map[string]any{
+					"content":      map[string]any{"role": "model", "parts": []any{map[string]any{"text": geminiReplayToolReply(body)}}},
+					"finishReason": "STOP",
+				}},
+				"modelVersion": "gemini-3.7-flash",
+			})
+			return
+		}
+		// 带未签名 thought 摘要 part + 带 id 的 functionCall。
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []any{map[string]any{
+				"content": map[string]any{"role": "model", "parts": []any{
+					map[string]any{"text": "thinking summary without signature", "thought": true},
+					map[string]any{
+						"functionCall":     map[string]any{"name": "check_flight", "args": map[string]any{"flight": "AA100"}, "id": "call_retry"},
+						"thoughtSignature": realGeminiSignature,
+					},
+				}},
+				"finishReason": "STOP",
+			}},
+			"modelVersion": "gemini-3.7-flash",
+		})
+	}))
+	defer srv.Close()
+
+	report := runSignatureProtocolModule(t, srv.URL, model.ProtocolGemini, "gemini-3.7-flash")
+	if len(replayRequests) != 3 {
+		t.Fatalf("replay requests=%d, want 3 (valid 400 + valid retry + tamper)", len(replayRequests))
+	}
+	last := replayRequests[1]
+	contents, _ := last["contents"].([]any)
+	modelPart, _ := contents[1].(map[string]any)
+	parts, _ := modelPart["parts"].([]any)
+	if len(parts) != 1 {
+		t.Fatalf("replay model parts=%d, want only signed functionCall (drop unsigned thought part): %+v", len(parts), parts)
+	}
+	part, _ := parts[0].(map[string]any)
+	if getMap(part, "functionCall") == nil {
+		t.Fatalf("replay part is not functionCall: %+v", part)
+	}
+	fc := getMap(part, "functionCall")
+	if _, ok := fc["id"]; ok {
+		t.Fatalf("alternate variant should drop functionCall.id, got %+v", fc)
+	}
+	userPart, _ := contents[2].(map[string]any)
+	frParts, _ := userPart["parts"].([]any)
+	frPart, _ := frParts[0].(map[string]any)
+	fr := getMap(frPart, "functionResponse")
+	if fr == nil {
+		t.Fatalf("missing functionResponse: %+v", frPart)
+	}
+	if _, ok := fr["id"]; ok {
+		t.Fatalf("functionResponse should not include id, got %+v", fr)
+	}
+	if st := checkStatus(report, "SG4"); st != StatusPass {
+		t.Fatalf("SG4=%s, want pass after retry", st)
+	}
+	if st := checkStatus(report, "SG5"); st != StatusPass {
+		t.Fatalf("SG5=%s, want pass", st)
+	}
+	for _, c := range report.Models[0].Checks {
+		if c.ID == "SG4" && !strings.Contains(c.Reason, "重试") && !strings.Contains(c.Evidence, "重试") {
+			t.Fatalf("SG4 should mention retry note, got reason=%q evidence=%q", c.Reason, c.Evidence)
+		}
+	}
+}
+
+func TestGeminiTurn1UpstreamFailureBlocksInsteadOfToolCallFailure(t *testing.T) {
+	var turn1Requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		turn1Requests++
+		w.WriteHeader(503)
+		_, _ = w.Write([]byte(`{"error":{"message":"The service is currently unavailable.","type":"upstream_error","code":503}}`))
+	}))
+	defer srv.Close()
+
+	report := runSignatureProtocolModule(t, srv.URL, model.ProtocolGemini, "gemini-4-carbon")
+	if turn1Requests != 2 {
+		t.Fatalf("turn1Requests=%d, want 2 (initial + transient retry)", turn1Requests)
+	}
+	statuses := map[string]CheckReport{}
+	for _, c := range report.Models[0].Checks {
+		statuses[c.ID] = c
+	}
+	if statuses["SG1"].Status != StatusFail {
+		t.Fatalf("SG1=%s, want fail", statuses["SG1"].Status)
+	}
+	for _, id := range []string{"SG2", "SG3", "SG3b", "SG4", "SG5", "SG6", "SG7"} {
+		c := statuses[id]
+		if c.Status != StatusNA {
+			t.Fatalf("%s=%s, want na", id, c.Status)
+		}
+		if c.BlockedBy != "SG1" {
+			t.Fatalf("%s blockedBy=%q, want SG1", id, c.BlockedBy)
+		}
+	}
+	if strings.Contains(statuses["SG2"].Reason, "未调用任何工具") {
+		t.Fatalf("SG2 should not blame model for upstream failure: %s", statuses["SG2"].Reason)
 	}
 }

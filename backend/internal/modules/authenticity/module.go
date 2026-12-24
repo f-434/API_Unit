@@ -457,7 +457,7 @@ func notes(cfg *Config) []string {
 		}
 	}
 	if cfg.Checks.Signature {
-		out = append(out, "思维签名真实性：Gemini 校验 thoughtSignature，Claude 校验 thinking block 的 signature，OpenAI 通过 Responses API 校验 reasoning.encrypted_content；真实签名回放需被接受且伪造/篡改回放需被上游拒绝（4xx），不支持或未返回签名的模型记 N/A。")
+		out = append(out, "思维签名真实性：Gemini 校验 thoughtSignature，Claude 校验 thinking block 的 signature，OpenAI 通过 Responses API 校验 reasoning.encrypted_content；真实签名回放需被接受且回答引用本次随机生成的工具结果（验证码/起飞时间），伪造/篡改回放需被上游拒绝（4xx）；未取得可用签名或回放被路由/上游错误中断时标记为未完成，不直接判为伪造。")
 	}
 	if cfg.Checks.Advisor {
 		out = append(out, "Claude Advisor Tool 测试通过 /v1/messages 发送 advisor 服务端工具请求，校验 HTTP 200、advisor 工具调用与结果块；任何非 200 响应均判定失败。该测试仅对 Claude 协议执行，非 Claude 目标记为 N/A。")

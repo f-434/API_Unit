@@ -1,6 +1,7 @@
 package authenticity
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -82,15 +83,102 @@ func flightToolParameters() map[string]any {
 	}
 }
 
-func flightToolResult() map[string]any {
-	return map[string]any{"status": "delayed", "departure_time": "12 PM"}
+// signatureToolResult 是每次签名回放使用的动态工具结果。
+// 随机验证码与非常规起飞时间用于证明模型确实消费了 functionResponse，
+// 避免“延误”“12”等通用词在拒绝回答里被误判为使用了工具结果。
+type signatureToolResult struct {
+	Status           string
+	DepartureTime    string
+	ConfirmationCode string
 }
 
-// replayConsumedText 判断回放响应是否实际使用了工具结果（航班延误 / 12 PM）。
-func replayConsumedText(text string) bool {
-	t := strings.ToLower(text)
-	return strings.Contains(t, "delay") || strings.Contains(t, "12") ||
-		strings.Contains(t, "延误") || strings.Contains(t, "晚点")
+func newSignatureToolResult() signatureToolResult {
+	raw := randomHex(8)
+	b, err := hex.DecodeString(raw)
+	if err != nil || len(b) < 2 {
+		b = []byte{3, 40}
+	}
+	hour := 7 + int(b[0])%3
+	minute := 13 + int(b[1])%46 // 13-58，避开常见的 00/12 等数字巧合
+	code := "SIG-" + strings.ToUpper(randomHex(10))
+	return signatureToolResult{
+		Status:           "delayed",
+		DepartureTime:    fmt.Sprintf("%d:%02d AM", hour, minute),
+		ConfirmationCode: code,
+	}
+}
+
+func (t signatureToolResult) mapValue() map[string]any {
+	return map[string]any{
+		"status":            t.Status,
+		"departure_time":    t.DepartureTime,
+		"confirmation_code": t.ConfirmationCode,
+	}
+}
+
+func (t signatureToolResult) rawJSON() string {
+	return string(mustJSON(t.mapValue()))
+}
+
+func (t signatureToolResult) evidence() string {
+	return fmt.Sprintf("status=%s departure_time=%q confirmation_code=%s", t.Status, t.DepartureTime, t.ConfirmationCode)
+}
+
+func mustJSON(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return []byte("{}")
+	}
+	return b
+}
+
+func (t signatureToolResult) timeCore() string {
+	// "7:45 AM" -> "7:45"；同时覆盖 09:45 / 7：45 等常见写法。
+	tm := strings.TrimSpace(t.DepartureTime)
+	if i := strings.Index(strings.ToUpper(tm), " AM"); i > 0 {
+		tm = tm[:i]
+	}
+	if i := strings.Index(strings.ToUpper(tm), " PM"); i > 0 {
+		tm = tm[:i]
+	}
+	return strings.TrimSpace(tm)
+}
+
+// replayConsumedResult 判断回放响应是否真正使用了动态工具结果。
+// 证明方式：出现随机 confirmation_code，或同时出现动态起飞时间与延误状态。
+func replayConsumedResult(text string, want signatureToolResult) (bool, string) {
+	normalized := strings.ToUpper(strings.ReplaceAll(strings.ReplaceAll(text, "：", ":"), " ", ""))
+	code := strings.ToUpper(want.ConfirmationCode)
+	timeCore := strings.ToUpper(want.timeCore())
+	codeSeen := code != "" && strings.Contains(normalized, code)
+	timeSeen := timeCore != "" && strings.Contains(normalized, strings.ReplaceAll(timeCore, " ", ""))
+	lower := strings.ToLower(text)
+	delaySeen := strings.Contains(lower, "delay") || strings.Contains(lower, "延误") || strings.Contains(lower, "晚点")
+	if codeSeen || (timeSeen && delaySeen) {
+		via := "confirmation_code"
+		if !codeSeen {
+			via = "departure_time+status"
+		}
+		return true, fmt.Sprintf("回放回答使用了工具结果（命中动态 %s；期望 %s）", via, want.evidence())
+	}
+	if looksLikeToolRefusal(text) {
+		return false, fmt.Sprintf("模型明确拒答/声称没有工具，未使用工具结果（期望 %s）", want.evidence())
+	}
+	return false, fmt.Sprintf("回答中未出现动态验证码或动态起飞时间+延误状态（期望 %s）", want.evidence())
+}
+
+func looksLikeToolRefusal(text string) bool {
+	s := strings.ToLower(text)
+	for _, phrase := range []string{
+		"没有提供", "无法直接查询", "无法查询", "没有可用的", "系统中没有",
+		"no check_flight", "don't have access", "do not have access", "cannot query",
+		"can't query", "no access to", "not provided", "unable to query",
+	} {
+		if strings.Contains(s, phrase) {
+			return true
+		}
+	}
+	return false
 }
 
 // tamperOpaqueSignature 保留签名的字符集与长度，只破坏中间内容，
@@ -113,6 +201,34 @@ func tamperOpaqueSignature(sig string) string {
 		}
 	}
 	return string(buf)
+}
+
+// blockedAfterTurn1Failure 在首轮请求本身失败（网络/5xx 等）时，把 SG2 及
+// 后续检查统一标记为被 SG1 阻塞，避免误报“模型未调用工具”。
+func blockedAfterTurn1Failure(checks []CheckReport, reason string) []CheckReport {
+	for i := range checks {
+		if checks[i].ID == "SG1" {
+			continue
+		}
+		checks[i].Status = StatusNA
+		checks[i].BlockedBy = "SG1"
+		checks[i].Reason = reason
+		checks[i].Evidence = reason
+	}
+	return checks
+}
+
+// signatureTurn1Retryable 判断第 1 轮请求是否值得额外重试一次（通道路由/
+// 瞬时不可用）；工具字段/参数类 400 不在这里重试。
+func signatureTurn1Retryable(res httpResult) bool {
+	if res.Err != nil || res.Status == 0 {
+		return true
+	}
+	if res.statusOK() {
+		return false
+	}
+	return res.Status == 404 || res.Status == 408 || res.Status == 425 ||
+		res.Status == 429 || res.Status >= 500
 }
 
 // blockedValidReplayChecks 生成“未执行真实签名回放”的 SG4 / SG5 检查项。
@@ -149,13 +265,20 @@ func blockedTamperReplayChecks(proto model.Protocol, caseID, blocker, reason str
 }
 
 // evaluateValidReplay 生成真实签名回放对应的 SG4 / SG5 检查项。
-func evaluateValidReplay(res httpResult, output, caseID string) []CheckReport {
+func evaluateValidReplay(res httpResult, output, caseID string, want signatureToolResult, note string) []CheckReport {
 	validOK := res.Err == nil && res.statusOK()
 	sg4 := StatusPass
 	sg4Reason := "真实签名回放被上游接受（HTTP 200）"
 	if !validOK {
 		sg4 = StatusWarn
 		sg4Reason = "真实签名回放失败，无法确认上游接受签名：" + httpEvidence(res)
+		if note != "" {
+			sg4Reason += "；" + note
+		}
+	}
+	sg4Evidence := httpEvidence(res)
+	if note != "" {
+		sg4Evidence += "；" + note
 	}
 	sg5 := StatusNA
 	sg5Reason := "真实签名回放未成功，未检查工具结果使用情况"
@@ -163,27 +286,100 @@ func evaluateValidReplay(res httpResult, output, caseID string) []CheckReport {
 	if !validOK {
 		sg5Blocker = "SG4"
 	}
+	sg5Evidence := truncateText(output, 240)
 	if validOK {
-		consumed := replayConsumedText(output)
-		sg5 = boolStatus(consumed, "最终文本未体现工具结果（delayed / 12 PM）", truncateText(output, 160))
-		if consumed {
-			sg5Reason = "回放回答中出现了工具结果（延误 / 12 PM）"
-		} else {
-			sg5Reason = "回放请求成功，但最终文本未体现工具结果（delayed / 12 PM）"
-		}
+		consumed, why := replayConsumedResult(output, want)
+		sg5 = boolStatus(consumed, why, why)
+		sg5Reason = why
+		sg5Evidence = fmt.Sprintf("工具结果: %s\n回答: %s", want.evidence(), truncateText(output, 240))
 	}
 	return []CheckReport{
 		{
 			ID: "SG4", Group: GroupSignature, Name: "真实签名回放被接受",
-			Status: sg4, Weight: WeightMetadata, Evidence: httpEvidence(res), Reason: sg4Reason, CaseID: caseID,
+			Status: sg4, Weight: WeightMetadata, Evidence: sg4Evidence, Reason: sg4Reason, CaseID: caseID,
 			DurationMs: int64(res.LatencyMs),
 		},
 		{
 			ID: "SG5", Group: GroupSignature, Name: "回放使用了工具结果",
-			Status: sg5, Weight: WeightCapability, Evidence: truncateText(output, 240), Reason: sg5Reason,
+			Status: sg5, Weight: WeightCapability, Evidence: sg5Evidence, Reason: sg5Reason,
 			CaseID: caseID, BlockedBy: sg5Blocker,
 		},
 	}
+}
+
+// signatureReplayFailureKind 把回放失败分为签名校验、请求兼容、路由/上游异常，
+// 便于报告说明和决定是否重试。
+func signatureReplayFailureKind(res httpResult) string {
+	if res.Err != nil || res.Status == 0 {
+		return "网络错误"
+	}
+	if res.Status == 408 || res.Status == 425 || res.Status == 429 || res.Status >= 500 {
+		return fmt.Sprintf("上游暂时不可用/限流（HTTP %d）", res.Status)
+	}
+	if res.Status == 404 || res.Status == 405 || res.Status == 501 {
+		return fmt.Sprintf("上游路由/端点异常（HTTP %d）", res.Status)
+	}
+	if res.Status == 400 || res.Status == 422 {
+		s := strings.ToLower(string(res.Body))
+		switch {
+		case strings.Contains(s, "signature") || strings.Contains(s, "thought") || strings.Contains(s, "encrypted"):
+			return "签名校验拒绝或签名上下文不匹配"
+		case strings.Contains(s, "invalid argument") || strings.Contains(s, "invalid json") ||
+			strings.Contains(s, "unknown name") || strings.Contains(s, "cannot find field"):
+			return "请求字段不被当前上游通道接受"
+		default:
+			return "请求被上游拒绝"
+		}
+	}
+	return fmt.Sprintf("HTTP %d", res.Status)
+}
+
+// signatureValidReplayRetryable 判断有效签名回放失败是否值得重试。
+// 400/404/5xx 都可能是中转通道路由不一致导致，换一次通道路由可能成功。
+func signatureValidReplayRetryable(res httpResult) bool {
+	if res.Err != nil || res.Status == 0 {
+		return true
+	}
+	if res.statusOK() {
+		return false
+	}
+	return res.Status == 400 || res.Status == 404 || res.Status == 405 ||
+		res.Status == 408 || res.Status == 422 || res.Status == 425 ||
+		res.Status == 429 || res.Status >= 500
+}
+
+// signatureTamperRetryable 只重试路由/网络类错误：400 表示签名被拒绝（成功），
+// 2xx 表示伪造签名被接受（失败证据），二者都不应重试。
+func signatureTamperRetryable(res httpResult) bool {
+	if res.Err != nil || res.Status == 0 {
+		return true
+	}
+	if res.statusOK() {
+		return false
+	}
+	return res.Status == 404 || res.Status == 405 || res.Status == 408 ||
+		res.Status == 425 || res.Status == 429 || res.Status >= 500
+}
+
+func summarizeReplayError(res httpResult) string {
+	if res.Err != nil {
+		return res.Err.Error()
+	}
+	msg := strings.TrimSpace(errorMessage(res.Body))
+	if msg == "" {
+		msg = strings.TrimSpace(string(res.Body))
+	}
+	if msg == "" {
+		return fmt.Sprintf("HTTP %d", res.Status)
+	}
+	return fmt.Sprintf("HTTP %d %s", res.Status, truncateText(msg, 180))
+}
+
+func signatureReplayRetryNote(attempts []string) string {
+	if len(attempts) == 0 {
+		return ""
+	}
+	return "回放重试记录：" + strings.Join(attempts, "；")
 }
 
 // tamperCheckName 返回伪造签名回放检查名；各协议措辞不同。
@@ -202,7 +398,7 @@ func tamperCheckName(proto model.Protocol) string {
 
 // evaluateTamperedReplay 生成伪造签名回放对应的 SG6 / SG7 检查项。
 // 调用方需先确认真实签名回放成功，否则 400 可能只是请求结构被拒绝。
-func evaluateTamperedReplay(res httpResult, proto model.Protocol, caseID string) []CheckReport {
+func evaluateTamperedReplay(res httpResult, proto model.Protocol, caseID string, note string) []CheckReport {
 	tamperStatus := StatusFail
 	tamperEvidence := httpEvidence(res)
 	tamperReason := "上游接受了伪造签名（未返回 4xx），说明未校验签名"
@@ -219,6 +415,10 @@ func evaluateTamperedReplay(res httpResult, proto model.Protocol, caseID string)
 		tamperStatus = StatusWarn
 		tamperEvidence = fmt.Sprintf("HTTP %d（4xx，但非 400）", res.Status)
 		tamperReason = fmt.Sprintf("上游返回 HTTP %d（4xx 但非 400），疑似拒绝但非标准签名校验错误", res.Status)
+	}
+	if note != "" {
+		tamperEvidence += "；" + note
+		tamperReason += "；" + note
 	}
 	sg6 := CheckReport{
 		ID: "SG6", Group: GroupSignature, Name: tamperCheckName(proto),
