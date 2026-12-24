@@ -16,7 +16,6 @@ import (
 type quickSchemeReq struct {
 	Name          string         `json:"name"`
 	Description   string         `json:"description"`
-	Models        []string       `json:"models"`
 	Modules       []string       `json:"modules"`
 	ModuleConfigs map[string]any `json:"moduleConfigs"`
 }
@@ -32,22 +31,6 @@ func (s *Server) normalizeQuickSchemeReq(req quickSchemeReq) (*model.QuickScheme
 	desc := strings.TrimSpace(req.Description)
 	if len([]rune(desc)) > 500 {
 		return nil, fmt.Errorf("方案说明不能超过 500 个字符")
-	}
-	seenModels := map[string]bool{}
-	models := make([]string, 0, len(req.Models))
-	for _, m := range req.Models {
-		m = strings.TrimSpace(m)
-		if m == "" || seenModels[m] {
-			continue
-		}
-		seenModels[m] = true
-		models = append(models, m)
-	}
-	if len(models) == 0 {
-		return nil, fmt.Errorf("请至少填写一个模型")
-	}
-	if len(models) > 64 {
-		return nil, fmt.Errorf("模型数量不能超过 64 个")
 	}
 	moduleSet := map[model.RunKind]bool{}
 	modules := make([]model.RunKind, 0, len(req.Modules))
@@ -88,15 +71,16 @@ func (s *Server) normalizeQuickSchemeReq(req quickSchemeReq) (*model.QuickScheme
 
 	// 用临时上游验证各模块参数，与真正运行时保持同一套 BuildRunConfig / Validate。
 	tempID := model.NewID("qt_validate_")
+	validationModels := []string{"placeholder-model"}
 	s.store.RegisterTransientTarget(model.TargetSecret{
 		Target: model.Target{
 			ID: tempID, Name: "scheme-validate", BaseURL: "https://example.com",
-			Protocol: model.ProtocolAuto, ModelCount: len(models),
+			Protocol: model.ProtocolAuto, ModelCount: len(validationModels),
 		},
 		APIKey: "sk-validate",
 	})
 	defer s.store.RemoveTransientTarget(tempID)
-	spec := model.ScheduleTaskTarget{TargetID: tempID, Models: models}
+	spec := model.ScheduleTaskTarget{TargetID: tempID, Models: validationModels}
 	for _, kind := range modules {
 		var override map[string]any
 		if m, ok := configs[string(kind)].(map[string]any); ok {
@@ -110,7 +94,7 @@ func (s *Server) normalizeQuickSchemeReq(req quickSchemeReq) (*model.QuickScheme
 			return nil, fmt.Errorf("%s 配置无效: %w", s.manager.Title(kind), err)
 		}
 	}
-	return &model.QuickScheme{Name: name, Description: desc, Models: models, Modules: modules, ModuleConfigs: configs}, nil
+	return &model.QuickScheme{Name: name, Description: desc, Modules: modules, ModuleConfigs: configs}, nil
 }
 
 func (s *Server) handleQuickSchemesList(w http.ResponseWriter, r *http.Request) {
@@ -159,7 +143,6 @@ func (s *Server) handleQuickSchemeUpdate(w http.ResponseWriter, r *http.Request)
 	}
 	existing.Name = q.Name
 	existing.Description = q.Description
-	existing.Models = q.Models
 	existing.Modules = q.Modules
 	existing.ModuleConfigs = q.ModuleConfigs
 	if err := s.store.SaveQuickScheme(existing); err != nil {
@@ -178,11 +161,12 @@ func (s *Server) handleQuickSchemeDelete(w http.ResponseWriter, r *http.Request)
 }
 
 type quickStartReq struct {
-	Name        string `json:"name"`
-	BaseURL     string `json:"baseUrl"`
-	APIKey      string `json:"apiKey"`
-	TokenFamily string `json:"tokenFamily"`
-	SchemeID    string `json:"schemeId"`
+	Name        string   `json:"name"`
+	BaseURL     string   `json:"baseUrl"`
+	APIKey      string   `json:"apiKey"`
+	TokenFamily string   `json:"tokenFamily"`
+	SchemeID    string   `json:"schemeId"`
+	Models      []string `json:"models"`
 }
 
 type quickRunPlan struct {
@@ -216,6 +200,24 @@ func (s *Server) handleQuickStart(w http.ResponseWriter, r *http.Request) {
 	if batchName == "" {
 		batchName = fmt.Sprintf("快速测试 · %s · %s", scheme.Name, time.Now().Format("01-02 15:04"))
 	}
+	seenModels := map[string]bool{}
+	models := make([]string, 0, len(req.Models))
+	for _, m := range req.Models {
+		m = strings.TrimSpace(m)
+		if m == "" || seenModels[m] {
+			continue
+		}
+		seenModels[m] = true
+		models = append(models, m)
+	}
+	if len(models) == 0 {
+		apiError(w, http.StatusBadRequest, "请至少选择一个测试模型")
+		return
+	}
+	if len(models) > 64 {
+		apiError(w, http.StatusBadRequest, "模型数量不能超过 64 个")
+		return
+	}
 	key := strings.TrimSpace(req.APIKey)
 	t, _, err := validateTarget(targetReq{
 		Name: batchName, BaseURL: req.BaseURL, Protocol: "auto", APIKey: &key,
@@ -231,7 +233,7 @@ func (s *Server) handleQuickStart(w http.ResponseWriter, r *http.Request) {
 	}
 	t.ID = model.NewID("qt_")
 	t.TokenFamily = family
-	t.ModelCount = len(scheme.Models)
+	t.ModelCount = len(models)
 	t.CreatedAt = model.NowMs()
 	t.UpdatedAt = t.CreatedAt
 	tempTarget := model.TargetSecret{Target: *t, APIKey: key}
@@ -247,7 +249,7 @@ func (s *Server) handleQuickStart(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	spec := model.ScheduleTaskTarget{TargetID: t.ID, TargetName: batchName, Models: scheme.Models}
+	spec := model.ScheduleTaskTarget{TargetID: t.ID, TargetName: batchName, Models: models}
 	batchID := model.NewID("qb_")
 	plans := make([]quickRunPlan, 0, len(scheme.Modules))
 	for _, kind := range scheme.Modules {

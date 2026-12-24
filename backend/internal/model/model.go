@@ -190,13 +190,12 @@ type RunMeta struct {
 	BatchName string
 }
 
-// QuickScheme 是“项目配置”中维护的快速开始测试方案。方案不保存上游地址与
-// 密钥，只保存模型、启用模块及模块参数覆盖。
+// QuickScheme 是“项目配置”中维护的快速开始测试方案。方案不保存上游地址、
+// 密钥或测试模型，只保存启用模块及模块参数覆盖；模型在快速开始时选择。
 type QuickScheme struct {
 	ID            string         `json:"id"`
 	Name          string         `json:"name"`
 	Description   string         `json:"description,omitempty"`
-	Models        []string       `json:"models"`
 	Modules       []RunKind      `json:"modules"`
 	ModuleConfigs map[string]any `json:"moduleConfigs,omitempty"`
 	CreatedAt     int64          `json:"createdAt"`

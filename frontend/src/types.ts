@@ -431,7 +431,6 @@ export interface QuickScheme {
   id: string
   name: string
   description?: string
-  models: string[]
   modules: Kind[]
   moduleConfigs?: Record<string, any>
   createdAt: number

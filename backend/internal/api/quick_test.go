@@ -46,7 +46,6 @@ func TestQuickSchemeAndQuickStartFlow(t *testing.T) {
 	}
 	if code := doJSON(t, http.MethodPost, apiSrv.URL+"/api/quick-schemes", map[string]any{
 		"name": "压力快测", "description": "单请求压测",
-		"models":  []string{"mock-model"},
 		"modules": []string{"stress"},
 		"moduleConfigs": map[string]any{
 			"stress": map[string]any{
@@ -57,7 +56,7 @@ func TestQuickSchemeAndQuickStartFlow(t *testing.T) {
 	}, &schemeResp); code != http.StatusCreated {
 		t.Fatalf("create scheme HTTP %d", code)
 	}
-	if schemeResp.Item.ID == "" || len(schemeResp.Item.Models) != 1 || len(schemeResp.Item.Modules) != 1 {
+	if schemeResp.Item.ID == "" || len(schemeResp.Item.Modules) != 1 {
 		t.Fatalf("scheme=%+v", schemeResp.Item)
 	}
 
@@ -71,6 +70,7 @@ func TestQuickSchemeAndQuickStartFlow(t *testing.T) {
 	var badResp map[string]any
 	if code := doJSON(t, http.MethodPost, apiSrv.URL+"/api/quick-start", map[string]any{
 		"name": "x", "baseUrl": upstream.URL, "apiKey": "sk-secret-key", "schemeId": "qs_missing",
+		"models": []string{"mock-model"},
 	}, &badResp); code != http.StatusBadRequest {
 		t.Fatalf("missing scheme HTTP %d body=%v", code, badResp)
 	}
@@ -86,7 +86,7 @@ func TestQuickSchemeAndQuickStartFlow(t *testing.T) {
 	}
 	if code := doJSON(t, http.MethodPost, apiSrv.URL+"/api/quick-start", map[string]any{
 		"name": "快速批次A", "baseUrl": upstream.URL, "apiKey": "sk-secret-key",
-		"tokenFamily": "", "schemeId": schemeResp.Item.ID,
+		"tokenFamily": "", "schemeId": schemeResp.Item.ID, "models": []string{"mock-model"},
 	}, &startResp); code != http.StatusCreated {
 		t.Fatalf("quick start HTTP %d", code)
 	}
@@ -138,7 +138,7 @@ func TestQuickSchemeAndQuickStartFlow(t *testing.T) {
 		Item model.QuickScheme `json:"item"`
 	}
 	if code := doJSON(t, http.MethodPut, apiSrv.URL+"/api/quick-schemes/"+schemeResp.Item.ID, map[string]any{
-		"name": "压力快测2", "models": []string{"mock-model"}, "modules": []string{"stress"},
+		"name": "压力快测2", "modules": []string{"stress"},
 		"moduleConfigs": map[string]any{"stress": map[string]any{
 			"request": map[string]any{"stream": false, "prompt": "hi"},
 			"load":    map[string]any{"mode": "fixed", "totalRequests": 1, "concurrency": 1},

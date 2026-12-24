@@ -15,9 +15,7 @@ func scanQuickScheme(sc interface{ Scan(dest ...any) error }) (*model.QuickSchem
 	if err := sc.Scan(&q.ID, &q.Name, &q.Description, &modelsJSON, &modulesJSON, &configsJSON, &q.CreatedAt, &q.UpdatedAt); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(modelsJSON) != "" {
-		_ = json.Unmarshal([]byte(modelsJSON), &q.Models)
-	}
+	_ = modelsJSON
 	if strings.TrimSpace(modulesJSON) != "" {
 		_ = json.Unmarshal([]byte(modulesJSON), &q.Modules)
 	}
@@ -58,10 +56,7 @@ func (s *Store) SaveQuickScheme(q *model.QuickScheme) error {
 		q.CreatedAt = now
 	}
 	q.UpdatedAt = now
-	models, _ := json.Marshal(q.Models)
-	if len(q.Models) == 0 {
-		models = []byte("[]")
-	}
+	models := []byte("[]")
 	modules, _ := json.Marshal(q.Modules)
 	if len(q.Modules) == 0 {
 		modules = []byte("[]")

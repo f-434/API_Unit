@@ -85,7 +85,7 @@ export default function ProjectConfigs() {
     setModuleConfigs({})
     setModuleErrors({})
     form.resetFields()
-    form.setFieldsValue({ name: '', description: '', models: [], modules: [] })
+    form.setFieldsValue({ name: '', description: '', modules: [] })
     setOpen(true)
   }
 
@@ -97,7 +97,6 @@ export default function ProjectConfigs() {
     form.setFieldsValue({
       name: scheme.name,
       description: scheme.description || '',
-      models: scheme.models || [],
       modules: scheme.modules || [],
     })
     setOpen(true)
@@ -114,8 +113,6 @@ export default function ProjectConfigs() {
   }
 
   const submit = async (v: any) => {
-    const models = Array.from(new Set((v.models || []).map((x: string) => String(x || '').trim()).filter(Boolean))) as string[]
-    if (!models.length) return message.error('请至少填写一个模型')
     const modules = (v.modules || []) as Kind[]
     if (!modules.length) return message.error('请至少勾选一个测试项目')
     if (modules.includes('authenticity') && authConfigLoading) return message.error('模型真实性配置加载中，请稍后重试')
@@ -139,7 +136,6 @@ export default function ProjectConfigs() {
     const payload = {
       name: String(v.name || '').trim(),
       description: String(v.description || '').trim(),
-      models,
       modules,
       moduleConfigs: configsPayload,
     }
@@ -166,10 +162,6 @@ export default function ProjectConfigs() {
           {r.description && <span className="muted" style={{ fontSize: 12 }}>{r.description}</span>}
         </Space>
       ),
-    },
-    {
-      title: '模型', dataIndex: 'models', width: 260,
-      render: (v: string[]) => <Space size={4} wrap>{(v || []).map(m => <Tag key={m}>{m}</Tag>)}</Space>,
     },
     {
       title: '测试项目', dataIndex: 'modules', width: 320,
@@ -199,7 +191,7 @@ export default function ProjectConfigs() {
       />
       <div className="panel">
         <div className="muted" style={{ marginBottom: 10, fontSize: 13 }}>
-          测试方案保存模型列表、测试项目与模块参数，供“快速开始”直接复用；URL 与 Key 在发起快速测试时临时填写，不随方案保存。
+          测试方案保存测试项目与模块参数，供“快速开始”直接复用；URL、Key 与测试模型在发起快速测试时填写，不随方案保存。
         </div>
         <ScrollTable
           rowKey="id"
@@ -239,13 +231,6 @@ export default function ProjectConfigs() {
               </Form.Item>
             </Col>
           </Row>
-          <Form.Item name="models" label="模型列表" rules={[{ required: true, message: '请至少填写一个模型' }]}>
-            <Select
-              mode="tags"
-              tokenSeparators={[',', '\n', ' ']}
-              placeholder="输入模型名后回车，可填写多个，例如 gpt-4o、claude-opus-4-6"
-            />
-          </Form.Item>
           <Form.Item name="modules" label="测试项目" rules={[{ required: true, message: '请至少勾选一个测试项目' }]}>
             <Checkbox.Group options={moduleOptions} />
           </Form.Item>

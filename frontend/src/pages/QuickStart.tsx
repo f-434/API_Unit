@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Alert, Button, Cascader, Col, Form, Input, Row, Select, Space, Tag, message,
 } from 'antd'
-import { PlayCircleOutlined, ProjectOutlined, RocketOutlined } from '@ant-design/icons'
+import { PlayCircleOutlined, ProjectOutlined, ReloadOutlined, RocketOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { PageHeader } from '../components/common'
 import { kindLabel } from '../format'
@@ -24,6 +24,8 @@ export default function QuickStart() {
   const qc = useQueryClient()
   const [form] = Form.useForm()
   const [submitting, setSubmitting] = useState(false)
+  const [fetchingModels, setFetchingModels] = useState(false)
+  const [modelOptions, setModelOptions] = useState<{ value: string; label: string }[]>([])
   const selectedSchemeId = Form.useWatch('schemeId', form)
   const { data: meta } = useQuery({ queryKey: ['meta'], queryFn: api.meta })
   const { data: schemeData, isLoading: schemesLoading } = useQuery({ queryKey: ['quickSchemes'], queryFn: api.quickSchemes })
@@ -33,10 +35,33 @@ export default function QuickStart() {
     [schemes, selectedSchemeId],
   )
 
+  const fetchModels = async () => {
+    const v = form.getFieldsValue()
+    const baseUrl = String(v.baseUrl || '').trim()
+    const apiKey = String(v.apiKey || '').trim()
+    if (!baseUrl) return message.error('请先输入 URL')
+    if (!apiKey) return message.error('请先输入 Key')
+    setFetchingModels(true)
+    try {
+      const res = await api.testTarget({ baseUrl, apiKey, protocol: 'auto' })
+      if (!res?.ok) throw new Error(res?.error || '获取模型失败')
+      const ids = Array.from(new Set((res.models || []).map((m: any) => String(m.id || '')).filter(Boolean))) as string[]
+      setModelOptions(ids.map(id => ({ value: id, label: id })))
+      if (ids.length) message.success(`获取到 ${ids.length} 个模型`)
+      else message.warning('接口未返回可用模型，可手动输入模型名')
+    } catch (e: any) {
+      message.error(e?.message || '获取模型失败')
+    } finally {
+      setFetchingModels(false)
+    }
+  }
+
   const submit = async () => {
     const v = form.getFieldsValue()
     if (!String(v.baseUrl || '').trim()) return message.error('请输入 URL')
     if (!String(v.apiKey || '').trim()) return message.error('请输入 Key')
+    const models = Array.from(new Set((v.models || []).map((m: string) => String(m || '').trim()).filter(Boolean))) as string[]
+    if (!models.length) return message.error('请至少选择一个测试模型')
     if (!v.schemeId) return message.error('请选择测试方案')
     setSubmitting(true)
     try {
@@ -46,6 +71,7 @@ export default function QuickStart() {
         apiKey: String(v.apiKey || '').trim(),
         tokenFamily: (v.tokenFamilyPath || []).join('/'),
         schemeId: v.schemeId,
+        models,
       })
       // Key 只用于本次请求，提交后立即清空输入框。
       form.setFieldsValue({ apiKey: '' })
@@ -106,6 +132,24 @@ export default function QuickStart() {
               </Form.Item>
             </Col>
           </Row>
+          <Form.Item label="测试模型" required style={{ marginBottom: 18 }}>
+            <Space.Compact style={{ width: '100%' }}>
+              <Form.Item
+                name="models"
+                noStyle
+                rules={[{ required: true, message: '请至少选择一个测试模型' }]}
+              >
+                <Select
+                  mode="tags"
+                  tokenSeparators={[',', ' ', '\n']}
+                  options={modelOptions}
+                  placeholder="点击右侧获取模型，或手动输入模型名后回车，可多选"
+                  style={{ width: '100%' }}
+                />
+              </Form.Item>
+              <Button icon={<ReloadOutlined />} loading={fetchingModels} onClick={fetchModels}>获取模型</Button>
+            </Space.Compact>
+          </Form.Item>
           <Form.Item name="schemeId" label="测试方案" rules={[{ required: true, message: '请选择测试方案' }]}>
             <Select
               loading={schemesLoading}
@@ -124,7 +168,6 @@ export default function QuickStart() {
                     <span style={{ fontWeight: 600 }}>{s.name}</span>
                     <span className="muted" style={{ fontSize: 12 }}>
                       {(s.modules || []).map((k: Kind) => kindLabel(k)).join(' / ')}
-                      {s.models?.length ? ` · 模型：${s.models.slice(0, 3).join('、')}${s.models.length > 3 ? ` 等 ${s.models.length} 个` : ''}` : ''}
                     </span>
                   </Space>
                 )
@@ -152,12 +195,6 @@ export default function QuickStart() {
                   <span className="muted" style={{ fontSize: 12, marginRight: 8 }}>测试项目</span>
                   <Space size={4} wrap>
                     {(selectedScheme.modules || []).map(k => <Tag key={k} color="blue">{kindLabel(k)}</Tag>)}
-                  </Space>
-                </div>
-                <div>
-                  <span className="muted" style={{ fontSize: 12, marginRight: 8 }}>模型</span>
-                  <Space size={4} wrap>
-                    {(selectedScheme.models || []).map(m => <Tag key={m}>{m}</Tag>)}
                   </Space>
                 </div>
               </Space>
