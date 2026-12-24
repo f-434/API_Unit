@@ -470,7 +470,7 @@ func notes(cfg *Config) []string {
 		out = append(out, "内置工具调用测试通过各协议官方代码执行工具完成计算：Gemini 使用 codeExecution，Claude 使用 code_execution（最新版失败时自动回退旧版本），OpenAI 使用 Responses API 的 code_interpreter（仅支持 Chat Completions 的渠道记为 N/A）。报告校验是否实际执行工具、执行输出及最终回答是否包含期望结果。")
 	}
 	if cfg.Checks.Stream {
-		out = append(out, "流式响应检测发起一次真实流式请求（OpenAI / Azure 走 Chat Completions，Claude 走 Messages，Gemini 走 streamGenerateContent?alt=sse 并自动识别 AI Studio / Vertex），校验 SSE 协议字段、内容增量分块数量与各事件到达时间分布。整段回答仅 1 个内容块，或内容块全部集中在响应末尾窗口内且分块明显偏少时，判定为伪流式并使模型结论变为“可疑”；时间分布异常但分块正常时仅作警告，避免因网络合包误判。Vertex 目标的 Base URL 需包含 /v1/projects/{project}/locations/{location}/publishers/google 资源路径，鉴权使用 Bearer access token。")
+		out = append(out, "流式响应检测按配置次数串行发起真实流式请求（OpenAI / Azure 走 Chat Completions，Claude 走 Messages，Gemini 走 streamGenerateContent?alt=sse 并自动识别 AI Studio / Vertex），校验 SSE 协议字段、内容增量分块数量与各事件到达时间分布，并在报告中并排展示每次结果。任意一次出现整段回答仅 1 个内容块，或内容块全部集中在响应末尾窗口内且分块明显偏少时，判定为伪流式并使模型结论变为“可疑”；时间分布异常但分块正常时仅作警告，避免因网络合包误判。Vertex 目标的 Base URL 需包含 /v1/projects/{project}/locations/{location}/publishers/google 资源路径，鉴权使用 Bearer access token。")
 	}
 	return out
 }

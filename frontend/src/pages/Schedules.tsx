@@ -113,7 +113,7 @@ export default function Schedules() {
     }
     const st = authConfig?.streamDefaults
     if (st) {
-      for (const key of ['prompt', 'maxTokens', 'timeoutMs', 'minTotalMs', 'burstWindowMs'] as const) {
+      for (const key of ['prompt', 'maxTokens', 'timeoutMs', 'minTotalMs', 'burstWindowMs', 'count'] as const) {
         const value = st[key]
         if (value !== undefined && value !== null) authenticityDefaults[`stream.${key}`] = value
       }

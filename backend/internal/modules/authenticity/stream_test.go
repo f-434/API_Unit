@@ -25,6 +25,9 @@ func streamCheck(checks []CheckReport, id string) *CheckReport {
 }
 
 func streamTestConfig(stream StreamConfig) Config {
+	if stream.Count == 0 {
+		stream.Count = 1
+	}
 	return Config{
 		Targets: []TargetSpec{{TargetID: "placeholder", Models: []string{"gpt-6-luna"}, Protocol: "openai"}},
 		Checks:  ChecksConfig{Stream: true},
@@ -57,7 +60,8 @@ func TestStreamConfigDefaults(t *testing.T) {
 		cfg.Stream.MaxTokens != streamDefaultMaxTokens ||
 		cfg.Stream.TimeoutMs != streamDefaultTimeoutMs ||
 		cfg.Stream.MinTotalMs != streamDefaultMinTotalMs ||
-		cfg.Stream.BurstWindowMs != streamDefaultBurstWindowMs {
+		cfg.Stream.BurstWindowMs != streamDefaultBurstWindowMs ||
+		cfg.Stream.Count != streamDefaultCount {
 		t.Fatalf("defaults = %+v", cfg.Stream)
 	}
 }
@@ -989,5 +993,164 @@ func TestStreamUnsupportedReasonRequiresExplicitStreamCapabilityError(t *testing
 	}
 	if ok, _ := streamUnsupportedReason(http.StatusUnprocessableEntity, `{"error":{"message":"streamGenerateContent is unsupported"}}`); !ok {
 		t.Fatal("422 explicit streaming unsupported error should be recognized")
+	}
+}
+
+func TestStreamMultiAttemptsAggregationAndTimeline(t *testing.T) {
+	var requests atomic.Int32
+	long := strings.Repeat("word ", 40)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := requests.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		writeSSE(w, flusher, "", `{"id":"chatcmpl-multi","object":"chat.completion.chunk","created":1,"model":"gpt-6-luna","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}`)
+		if n == 2 {
+			data, _ := json.Marshal(map[string]any{
+				"id": "chatcmpl-multi", "object": "chat.completion.chunk", "created": 1, "model": "gpt-6-luna",
+				"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": long}, "finish_reason": "stop"}},
+			})
+			writeSSE(w, flusher, "", string(data))
+			writeSSE(w, flusher, "", "[DONE]")
+			return
+		}
+		for _, part := range []string{"hello ", "world"} {
+			data, _ := json.Marshal(map[string]any{
+				"id": "chatcmpl-multi", "object": "chat.completion.chunk", "created": 1, "model": "gpt-6-luna",
+				"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": part}, "finish_reason": nil}},
+			})
+			writeSSE(w, flusher, "", string(data))
+		}
+		writeSSE(w, flusher, "", `{"id":"chatcmpl-multi","object":"chat.completion.chunk","created":1,"model":"gpt-6-luna","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`)
+		writeSSE(w, flusher, "", "[DONE]")
+	}))
+	defer srv.Close()
+
+	st, targetID := testStore(t)
+	if err := st.SaveTarget(&model.Target{ID: targetID, Name: "mock", BaseURL: srv.URL, Protocol: model.ProtocolOpenAI}, "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := streamTestConfig(StreamConfig{
+		Prompt: "write a long answer", MaxTokens: 512, TimeoutMs: 5000,
+		MinTotalMs: 10000, BurstWindowMs: 100, Count: 3,
+	})
+	cfg.Targets = []TargetSpec{{TargetID: targetID, Models: []string{"gpt-6-luna"}, Protocol: "openai"}}
+	report, runID := runModuleWithID(t, st, targetID, cfg)
+	m := report.Models[0]
+	if requests.Load() != 3 {
+		t.Fatalf("requests=%d, want 3", requests.Load())
+	}
+	sf3 := streamCheck(m.Checks, "SF3")
+	if sf3 == nil || sf3.Status != StatusFail {
+		t.Fatalf("SF3=%+v checks=%+v", sf3, m.Checks)
+	}
+	if !strings.Contains(sf3.Evidence, "第 2/3 次") || !strings.Contains(sf3.Evidence, "2/3 次通过") {
+		t.Fatalf("aggregate SF3 evidence=%s", sf3.Evidence)
+	}
+	if c := streamCheck(m.Checks, "SF1"); c == nil || c.Status != StatusPass || !strings.Contains(c.Evidence, "3/3 次返回 SSE 事件流") {
+		t.Fatalf("SF1=%+v", c)
+	}
+	if m.Verdict != VerdictSuspicious || m.Confidence != "medium" {
+		t.Fatalf("verdict=%s confidence=%s", m.Verdict, m.Confidence)
+	}
+	items, _, err := st.ListItems(store.ItemFilter{RunID: runID, Category: GroupStream, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("stream items=%d, want 3", len(items))
+	}
+	seenIndex := map[float64]bool{}
+	for _, it := range items {
+		idx, _ := it.Meta["streamIndex"].(float64)
+		total, _ := it.Meta["streamTotal"].(float64)
+		seenIndex[idx] = true
+		if total != 3 || idx < 1 || idx > 3 {
+			t.Fatalf("bad stream index/total meta: %v", it.Meta)
+		}
+		timeline, _ := it.Meta["streamTimelineMs"].([]any)
+		if len(timeline) == 0 {
+			t.Fatalf("missing stream timeline: %v", it.Meta)
+		}
+	}
+	if !seenIndex[1] || !seenIndex[2] || !seenIndex[3] {
+		t.Fatalf("indices=%v", seenIndex)
+	}
+}
+
+func TestStreamMultiAttemptsAllPassSummary(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		writeSSE(w, flusher, "", `{"id":"chatcmpl-sum","object":"chat.completion.chunk","created":1,"model":"gpt-6-luna","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}`)
+		time.Sleep(20 * time.Millisecond)
+		writeSSE(w, flusher, "", `{"id":"chatcmpl-sum","object":"chat.completion.chunk","created":1,"model":"gpt-6-luna","choices":[{"index":0,"delta":{"content":"a"},"finish_reason":null}]}`)
+		time.Sleep(20 * time.Millisecond)
+		writeSSE(w, flusher, "", `{"id":"chatcmpl-sum","object":"chat.completion.chunk","created":1,"model":"gpt-6-luna","choices":[{"index":0,"delta":{"content":"b"},"finish_reason":"stop"}]}`)
+		writeSSE(w, flusher, "", "[DONE]")
+	}))
+	defer srv.Close()
+	st, targetID := testStore(t)
+	if err := st.SaveTarget(&model.Target{ID: targetID, Name: "mock", BaseURL: srv.URL, Protocol: model.ProtocolOpenAI}, "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := streamTestConfig(StreamConfig{
+		Prompt: "write a long answer", MaxTokens: 512, TimeoutMs: 5000,
+		MinTotalMs: 10000, BurstWindowMs: 10, Count: 2,
+	})
+	cfg.Targets = []TargetSpec{{TargetID: targetID, Models: []string{"gpt-6-luna"}, Protocol: "openai"}}
+	report := runModuleWith(t, st, targetID, cfg)
+	m := report.Models[0]
+	sf4 := streamCheck(m.Checks, "SF4")
+	if sf4 == nil || sf4.Status != StatusPass || !strings.Contains(sf4.Evidence, "2/2 次时间分布正常") {
+		t.Fatalf("SF4=%+v checks=%+v", sf4, m.Checks)
+	}
+	if !strings.Contains(sf4.Evidence, "TTFT") || strings.Contains(sf4.Evidence, " ms") {
+		t.Fatalf("SF4 range evidence=%s", sf4.Evidence)
+	}
+}
+
+func TestStreamMultiAttemptsStopEarlyOnFatalError(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"message":"invalid api key","type":"authentication_error"}}`))
+	}))
+	defer srv.Close()
+	st, targetID := testStore(t)
+	if err := st.SaveTarget(&model.Target{ID: targetID, Name: "mock", BaseURL: srv.URL, Protocol: model.ProtocolOpenAI}, "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := streamTestConfig(StreamConfig{Prompt: "write a long answer", MaxTokens: 512, TimeoutMs: 5000, Count: 3})
+	cfg.Targets = []TargetSpec{{TargetID: targetID, Models: []string{"gpt-6-luna"}, Protocol: "openai"}}
+	report, runID := runModuleWithID(t, st, targetID, cfg)
+	if requests.Load() != 1 {
+		t.Fatalf("fatal error should stop remaining attempts: requests=%d", requests.Load())
+	}
+	if report.Models[0].Verdict != VerdictError {
+		t.Fatalf("verdict=%s, want error", report.Models[0].Verdict)
+	}
+	if c := streamCheck(report.Models[0].Checks, "SF1"); c == nil || c.Status != StatusFail || !strings.Contains(c.Evidence, "实际执行 1/3 次") {
+		t.Fatalf("SF1=%+v", c)
+	}
+	items, _, err := st.ListItems(store.ItemFilter{RunID: runID, Category: GroupStream, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Meta["streamStoppedEarly"] != true || items[0].Meta["streamTotal"] != float64(3) {
+		t.Fatalf("items=%+v", items)
+	}
+}
+
+func TestStreamCountValidation(t *testing.T) {
+	st, _ := testStore(t)
+	raw, _ := json.Marshal(map[string]any{
+		"targets": []map[string]any{{"targetId": "t", "models": []string{"m"}, "protocol": "auto"}},
+		"checks":  map[string]any{"stream": true},
+		"stream":  map[string]any{"count": 11},
+	})
+	if _, err := New(st).Validate(raw); err == nil || !strings.Contains(err.Error(), "1-10") {
+		t.Fatalf("expected count validation error, got %v", err)
 	}
 }

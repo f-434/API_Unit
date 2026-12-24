@@ -126,6 +126,7 @@ export const api = {
       timeoutMs?: number
       minTotalMs?: number
       burstWindowMs?: number
+      count?: number
     }
   }>('/api/authenticity/config'),
   saveAuthenticityConfig: (settings: any) => post<{ settings: any }>('/api/authenticity/config', settings),

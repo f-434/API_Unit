@@ -211,6 +211,7 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
     { path: 'stream.timeoutMs', label: '流式检测超时（ms）', type: 'number', min: 1000, max: 900000, step: 1000, defaultValue: 180000, span: 6 },
     { path: 'stream.minTotalMs', label: '最短判定时长（ms）', type: 'number', min: 100, max: 600000, step: 100, defaultValue: 1500, span: 6 },
     { path: 'stream.burstWindowMs', label: '到达批次窗口（ms）', type: 'number', min: 10, max: 60000, step: 10, defaultValue: 150, span: 6 },
+    { path: 'stream.count', label: '流式检测次数', type: 'number', min: 1, max: 10, defaultValue: 3, span: 6 },
     { path: 'intelligence.modes', label: '测试方式', type: 'tags', defaultValue: ['svg'], span: 12, options: [
       { value: 'svg', label: 'SVG 动画' },
       { value: 'math', label: '数学逻辑' },
@@ -325,7 +326,7 @@ const MODULE_SECTIONS: Record<string, FieldSection[]> = {
     ], when: get => !!get('checks.advisor') },
     { title: '流式响应检测参数', paths: [
       'stream.prompt', 'stream.maxTokens', 'stream.timeoutMs',
-      'stream.minTotalMs', 'stream.burstWindowMs',
+      'stream.minTotalMs', 'stream.burstWindowMs', 'stream.count',
     ], when: get => !!get('checks.stream') },
     { title: '智力测试参数', paths: [
       'intelligence.modes', 'intelligence.prompts', 'intelligence.mathTasks',

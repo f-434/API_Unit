@@ -231,6 +231,7 @@ export default function AuthenticityNew() {
     if (s.timeoutMs) setIf('streamTimeoutSec', Math.max(1, Math.round(s.timeoutMs / 1000)))
     setIf('streamMinTotalMs', s.minTotalMs)
     setIf('streamBurstWindowMs', s.burstWindowMs)
+    setIf('streamCount', s.count)
     if (Object.keys(patch).length) form.setFieldsValue(patch)
   }, [configData, form])
 
@@ -374,6 +375,7 @@ export default function AuthenticityNew() {
           timeoutMs: Number(v.streamTimeoutSec || 180) * 1000,
           minTotalMs: Number(v.streamMinTotalMs || 1500),
           burstWindowMs: Number(v.streamBurstWindowMs || 150),
+          count: Number(v.streamCount || 3),
         } : undefined,
         retry: buildRetryConfig(v, { maxRetries: 1, backoffMs: 800 }),
       }
@@ -419,6 +421,7 @@ export default function AuthenticityNew() {
           streamTimeoutSec: 180,
           streamMinTotalMs: 1500,
           streamBurstWindowMs: 150,
+          streamCount: 3,
         }}
       >
         <div className="panel">
@@ -665,9 +668,14 @@ export default function AuthenticityNew() {
                     <InputNumber min={10} max={60000} step={10} style={{ width: '100%' }} />
                   </Form.Item>
                 </Col>
+                <Col xs={12} lg={4}>
+                  <Form.Item name="streamCount" label="次数" style={{ marginBottom: 0 }}>
+                    <InputNumber min={1} max={10} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
               </Row>
               <div className="muted" style={{ marginTop: 8, fontSize: 12 }}>
-                发起真实流式请求，检查 SSE 官方字段、回答分块数量与各事件到达时间分布；强证据伪流式会判失败并使模型结论变为可疑。
+                按指定次数串行发起真实流式请求，检查 SSE 官方字段、回答分块数量与各事件到达时间分布；强证据伪流式会判失败并使模型结论变为可疑，多次结果可在报告中并排对比。
               </div>
             </CheckModule>
             <CheckModule id="intelligence" label="智力测试（SVG / 数学）" checked={checks.intelligence} onChange={v => setCheck('intelligence', v)}>

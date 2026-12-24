@@ -21,10 +21,12 @@ const (
 	streamDefaultTimeoutMs     = 180000
 	streamDefaultMinTotalMs    = 1500
 	streamDefaultBurstWindowMs = 150
+	streamDefaultCount         = 3
 	streamCaseID               = "stream.sse"
 	streamCaptureLimit         = 1 << 20
 	streamMaxReadBytes         = 8 << 20
 	streamMaxEvents            = 20000
+	streamTimelineMaxPoints    = 1000
 )
 
 // DefaultStreamConfig 返回与后端校验一致的流式响应检测默认参数。
@@ -35,6 +37,7 @@ func DefaultStreamConfig() StreamConfig {
 		TimeoutMs:     streamDefaultTimeoutMs,
 		MinTotalMs:    streamDefaultMinTotalMs,
 		BurstWindowMs: streamDefaultBurstWindowMs,
+		Count:         streamDefaultCount,
 	}
 }
 
@@ -70,6 +73,12 @@ func normalizeStreamConfig(c *StreamConfig) error {
 	}
 	if c.BurstWindowMs < 10 || c.BurstWindowMs > 60000 {
 		return fmt.Errorf("流式检测到达批次窗口必须在 0.01-60 秒之间")
+	}
+	if c.Count <= 0 {
+		c.Count = streamDefaultCount
+	}
+	if c.Count < 1 || c.Count > 10 {
+		return fmt.Errorf("流式检测次数必须在 1-10 之间")
 	}
 	return nil
 }
@@ -199,6 +208,29 @@ func formatSeconds(ms float64) string {
 		return fmt.Sprintf("%.3fs", s)
 	}
 	return fmt.Sprintf("%.2fs", s)
+}
+
+// compactTimelineMs 保留每个内容块的到达时间用于前端时间线，超过上限时均匀抽样。
+func compactTimelineMs(times []float64, max int) []float64 {
+	if len(times) == 0 {
+		return []float64{}
+	}
+	if max <= 0 || len(times) <= max {
+		return append([]float64(nil), times...)
+	}
+	if max == 1 {
+		return []float64{times[0]}
+	}
+	out := make([]float64, 0, max)
+	step := float64(len(times)-1) / float64(max-1)
+	for i := 0; i < max; i++ {
+		idx := int(math.Round(float64(i) * step))
+		if idx >= len(times) {
+			idx = len(times) - 1
+		}
+		out = append(out, times[idx])
+	}
+	return out
 }
 
 // postStreamOnce 以流式方式读取一次请求，记录每个 SSE 事件的到达时间。
@@ -463,38 +495,321 @@ func (r *modelRun) postStreamWithRetry(ctx context.Context, endpoint string, hea
 	return last
 }
 
+type streamAttempt struct {
+	index int
+	res   streamHTTPResult
+	ev    streamEvaluation
+}
+
+var streamCheckDefs = []struct {
+	id   string
+	name string
+}{
+	{"SF1", "流式传输为 SSE 事件流"},
+	{"SF2", "流式事件字段符合官方规范"},
+	{"SF3", "回答内容按增量分块返回"},
+	{"SF4", "流式事件到达时间分布正常"},
+}
+
+func streamCheckName(id string) string {
+	for _, def := range streamCheckDefs {
+		if def.id == id {
+			return def.name
+		}
+	}
+	return id
+}
+
 func (r *modelRun) runStreamCheck() {
 	cfg := r.streamConfig()
-	caseID := streamCaseID
+	count := cfg.Count
+	if count <= 0 {
+		count = streamDefaultCount
+	}
 	endpoint, err := resolveStreamEndpoint(r.job.target, r.job.spec, r.protocolName, r.job.model)
 	if err != nil {
 		reason := "流式端点解析失败: " + err.Error()
 		r.setRunError(reason)
 		r.add(CheckReport{
-			ID: "SF1", Group: GroupStream, Name: "流式传输为 SSE 事件流",
-			Status: StatusFail, Weight: WeightHard, CaseID: caseID,
+			ID: "SF1", Group: GroupStream, Name: streamCheckName("SF1"),
+			Status: StatusFail, Weight: WeightHard, CaseID: streamCaseID,
 			Evidence: reason,
 		})
 		r.add(
-			streamNA("SF2", "流式事件字段符合官方规范", "流式端点解析失败"),
-			streamNA("SF3", "回答内容按增量分块返回", "流式端点解析失败"),
-			streamNA("SF4", "流式事件到达时间分布正常", "流式端点解析失败"),
+			streamNA("SF2", streamCheckName("SF2"), "流式端点解析失败"),
+			streamNA("SF3", streamCheckName("SF3"), "流式端点解析失败"),
+			streamNA("SF4", streamCheckName("SF4"), "流式端点解析失败"),
 		)
 		return
 	}
 	headers := r.streamHeaders(endpoint)
-	body := r.streamRequestBody(cfg)
-	res := r.postStreamWithRetry(r.ctx, endpoint, headers, body, r.streamTimeout(cfg))
-	ev := evaluateStream(r.protocolName, res, cfg)
-	r.streamSuspicious = ev.Suspicious
-	if ev.RunError != "" {
-		r.setRunError(ev.RunError)
+	attempts := make([]streamAttempt, 0, count)
+	for i := 1; i <= count; i++ {
+		if r.ctx.Err() != nil {
+			break
+		}
+		if count > 1 {
+			r.stage(fmt.Sprintf("流式响应检测 %d/%d", i, count))
+		}
+		body := r.streamRequestBody(cfg)
+		res := r.postStreamWithRetry(r.ctx, endpoint, headers, body, r.streamTimeout(cfg))
+		ev := evaluateStream(r.protocolName, res, cfg)
+		caseID := fmt.Sprintf("%s.%d", streamCaseID, i)
+		if ev.Meta == nil {
+			ev.Meta = map[string]any{}
+		}
+		ev.Meta["streamIndex"] = i
+		ev.Meta["streamTotal"] = count
+		ev.Meta["streamPrompt"] = cfg.Prompt
+		if ev.RunError != "" && i < count {
+			ev.Meta["streamStoppedEarly"] = true
+		}
+		for j := range ev.Checks {
+			ev.Checks[j].CaseID = caseID
+		}
+		r.recordStreamItem(res, endpoint, ev, caseID, fmt.Sprintf("流式响应检测（第 %d/%d 次）", i, count))
+		attempts = append(attempts, streamAttempt{index: i, res: res, ev: ev})
+		if ev.RunError != "" {
+			r.setRunError(ev.RunError)
+			break
+		}
 	}
-	for i := range ev.Checks {
-		ev.Checks[i].CaseID = caseID
+	if len(attempts) == 0 {
+		return
 	}
-	r.add(ev.Checks...)
-	r.recordStreamItem(res, endpoint, ev, caseID, "流式响应检测")
+	checks, suspicious := aggregateStreamChecks(attempts, cfg, count)
+	r.streamSuspicious = suspicious
+	r.add(checks...)
+}
+
+func aggregateStreamChecks(attempts []streamAttempt, cfg StreamConfig, configuredCount int) ([]CheckReport, bool) {
+	suspicious := false
+	totalDuration := int64(0)
+	for _, a := range attempts {
+		if a.ev.Suspicious {
+			suspicious = true
+		}
+		totalDuration += int64(a.res.TotalMs)
+	}
+	out := make([]CheckReport, 0, len(streamCheckDefs))
+	for _, def := range streamCheckDefs {
+		statuses := make([]string, 0, len(attempts))
+		details := make([]streamAttemptCheck, 0, len(attempts))
+		for _, a := range attempts {
+			c := findStreamCheck(a.ev.Checks, def.id)
+			if c == nil {
+				continue
+			}
+			statuses = append(statuses, c.Status)
+			details = append(details, streamAttemptCheck{index: a.index, check: *c})
+		}
+		status := aggregateStreamStatus(statuses)
+		evidence := aggregateStreamEvidence(def.id, status, details, attempts, configuredCount)
+		caseID := ""
+		if len(details) > 0 {
+			caseID = details[0].check.CaseID
+		}
+		out = append(out, CheckReport{
+			ID: def.id, Group: GroupStream, Name: def.name,
+			Status: status, Weight: WeightHard, Evidence: evidence,
+			CaseID: caseID, DurationMs: totalDuration,
+		})
+	}
+	return out, suspicious
+}
+
+type streamAttemptCheck struct {
+	index int
+	check CheckReport
+}
+
+func findStreamCheck(checks []CheckReport, id string) *CheckReport {
+	for i := range checks {
+		if checks[i].ID == id {
+			return &checks[i]
+		}
+	}
+	return nil
+}
+
+func aggregateStreamStatus(statuses []string) string {
+	if len(statuses) == 0 {
+		return StatusNA
+	}
+	allNA := true
+	anyFail, anyWarn, anyNA := false, false, false
+	for _, s := range statuses {
+		if s != StatusNA {
+			allNA = false
+		}
+		switch s {
+		case StatusFail:
+			anyFail = true
+		case StatusWarn:
+			anyWarn = true
+		case StatusNA:
+			anyNA = true
+		}
+	}
+	if allNA {
+		return StatusNA
+	}
+	if anyFail {
+		return StatusFail
+	}
+	if anyWarn || anyNA {
+		return StatusWarn
+	}
+	return StatusPass
+}
+
+func streamStatusLabel(s string) string {
+	switch s {
+	case StatusPass:
+		return "通过"
+	case StatusFail:
+		return "失败"
+	case StatusWarn:
+		return "警告"
+	case StatusNA:
+		return "N/A"
+	}
+	return s
+}
+
+func aggregateStreamEvidence(id, status string, details []streamAttemptCheck, attempts []streamAttempt, configuredCount int) string {
+	if configuredCount == 1 && len(attempts) == 1 && len(details) == 1 {
+		return details[0].check.Evidence
+	}
+	if status == StatusPass {
+		summary := streamPassSummary(id, attempts)
+		notes := make([]string, 0, 1)
+		for _, d := range details {
+			if strings.Contains(d.check.Evidence, "已截断") {
+				notes = append(notes, fmt.Sprintf("第 %d/%d 次：原始响应已截断", d.index, configuredCount))
+			}
+		}
+		if len(notes) > 0 {
+			summary += "；" + strings.Join(notes, "；")
+		}
+		return summary
+	}
+	passCount := 0
+	for _, d := range details {
+		if d.check.Status == StatusPass {
+			passCount++
+		}
+	}
+	parts := []string{fmt.Sprintf("%d/%d 次通过", passCount, configuredCount)}
+	if len(attempts) < configuredCount {
+		parts = append(parts, fmt.Sprintf("实际执行 %d/%d 次，后续请求因执行错误已停止", len(attempts), configuredCount))
+	}
+	for _, d := range details {
+		if d.check.Status == StatusPass {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("第 %d/%d 次（%s）：%s",
+			d.index, configuredCount, streamStatusLabel(d.check.Status), truncateText(d.check.Evidence, 500)))
+	}
+	return strings.Join(parts, "；")
+}
+
+func streamPassSummary(id string, attempts []streamAttempt) string {
+	n := len(attempts)
+	eventCounts := make([]float64, 0, n)
+	contentChunks := make([]float64, 0, n)
+	contentRunes := make([]float64, 0, n)
+	ttfts := make([]float64, 0, n)
+	spans := make([]float64, 0, n)
+	totals := make([]float64, 0, n)
+	batches := make([]float64, 0, n)
+	maxGaps := make([]float64, 0, n)
+	for _, a := range attempts {
+		appendMetric := func(dst *[]float64, key string) {
+			if v, ok := streamMetricNumber(a.ev, key); ok {
+				*dst = append(*dst, v)
+			}
+		}
+		appendMetric(&eventCounts, "eventCount")
+		appendMetric(&contentChunks, "contentChunks")
+		appendMetric(&contentRunes, "contentRunes")
+		appendMetric(&ttfts, "ttftMs")
+		appendMetric(&spans, "spanMs")
+		appendMetric(&totals, "totalMs")
+		appendMetric(&batches, "bursts")
+		appendMetric(&maxGaps, "maxGapMs")
+	}
+	switch id {
+	case "SF1":
+		return fmt.Sprintf("%d/%d 次返回 SSE 事件流；事件数 %s", n, n, streamRangeCount(eventCounts))
+	case "SF2":
+		return fmt.Sprintf("%d/%d 次流式字段与终止标记符合规范；事件数 %s", n, n, streamRangeCount(eventCounts))
+	case "SF3":
+		return fmt.Sprintf("%d/%d 次分块正常；内容块数 %s；字符数 %s",
+			n, n, streamRangeCount(contentChunks), streamRangeCount(contentRunes))
+	case "SF4":
+		return fmt.Sprintf("%d/%d 次时间分布正常；TTFT %s；首末内容跨度 %s；总耗时 %s；到达批次 %s；最大间隔 %s",
+			n, n, streamRangeSeconds(ttfts), streamRangeSeconds(spans), streamRangeSeconds(totals),
+			streamRangeCount(batches), streamRangeSeconds(maxGaps))
+	}
+	return fmt.Sprintf("%d/%d 次通过", n, n)
+}
+
+func streamMetricNumber(ev streamEvaluation, key string) (float64, bool) {
+	metrics, ok := ev.Meta["streamMetrics"].(map[string]any)
+	if !ok || metrics == nil {
+		return 0, false
+	}
+	switch v := metrics[key].(type) {
+	case float64:
+		return v, true
+	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	case json.Number:
+		f, err := v.Float64()
+		return f, err == nil
+	}
+	return 0, false
+}
+
+func streamRangeCount(vals []float64) string {
+	if len(vals) == 0 {
+		return "-"
+	}
+	minV, maxV := vals[0], vals[0]
+	for _, v := range vals[1:] {
+		if v < minV {
+			minV = v
+		}
+		if v > maxV {
+			maxV = v
+		}
+	}
+	if minV == maxV {
+		return fmt.Sprintf("%.0f", minV)
+	}
+	return fmt.Sprintf("%.0f–%.0f", minV, maxV)
+}
+
+func streamRangeSeconds(vals []float64) string {
+	if len(vals) == 0 {
+		return "-"
+	}
+	minV, maxV := vals[0], vals[0]
+	for _, v := range vals[1:] {
+		if v < minV {
+			minV = v
+		}
+		if v > maxV {
+			maxV = v
+		}
+	}
+	if minV == maxV {
+		return formatSeconds(minV)
+	}
+	return formatSeconds(minV) + "–" + formatSeconds(maxV)
 }
 
 func evaluateStream(proto model.Protocol, res streamHTTPResult, cfg StreamConfig) streamEvaluation {
@@ -792,6 +1107,7 @@ func evaluateStream(proto model.Protocol, res streamHTTPResult, cfg StreamConfig
 		"streamMetrics":    metrics,
 		"streamViolations": violations,
 		"streamSummary":    a.Summary,
+		"streamTimelineMs": compactTimelineMs(a.ContentTimes, streamTimelineMaxPoints),
 	}
 	return out
 }
@@ -871,6 +1187,7 @@ func streamEarlyMeta(res streamHTTPResult, cfg StreamConfig, summary string, pse
 		"streamMetrics":    metrics,
 		"streamSummary":    summary,
 		"streamViolations": []string{},
+		"streamTimelineMs": []float64{},
 	}
 }
 

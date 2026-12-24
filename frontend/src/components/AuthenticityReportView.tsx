@@ -1,5 +1,5 @@
 import ScrollTable from './ScrollTable'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import {
@@ -38,13 +38,17 @@ function formatStreamSeconds(ms: number): string {
 }
 
 // 兼容旧报告中以 ms 保存的流式证据，展示时统一转换为秒。
+function convertStreamEvidenceText(text: string): string {
+  // 兼容旧报告中的“突发”文案和 ms 单位，展示时统一转换。
+  let out = (text || '').replace(/突发/g, '到达批次')
+  if (!/\d\s*ms\b/.test(out)) return out
+  return out.replace(/(\d+(?:\.\d+)?)\s*ms\b/g, (_, num: string) => formatStreamSeconds(Number(num)))
+}
+
 function checkEvidenceText(check: AuthenticityCheck): string {
-  let text = check.evidence || ''
+  const text = check.evidence || ''
   if (check.group !== 'stream') return text
-  // 兼容旧报告中的“突发”文案，展示时统一改为“到达批次”。
-  text = text.replace(/突发/g, '到达批次')
-  if (!/\d\s*ms\b/.test(text)) return text
-  return text.replace(/(\d+(?:\.\d+)?)\s*ms\b/g, (_, num: string) => formatStreamSeconds(Number(num)))
+  return convertStreamEvidenceText(text)
 }
 
 const statusColor: Record<string, string> = { pass: 'green', fail: 'red', na: 'default', warn: 'gold' }
@@ -291,6 +295,11 @@ function CheckRow({
   const [previewOpen, setPreviewOpen] = useState(false)
   const [previewItems, setPreviewItems] = useState<any[]>([])
   const [previewLoading, setPreviewLoading] = useState(false)
+  const [streamOpen, setStreamOpen] = useState(false)
+  const [streamItems, setStreamItems] = useState<any[]>([])
+  const [streamLoading, setStreamLoading] = useState(false)
+  const [streamItemId, setStreamItemId] = useState<number | undefined>(undefined)
+  const [streamDrawerOpen, setStreamDrawerOpen] = useState(false)
 
   // 按 caseId 找回产生该检查证据的 item，再取完整正文。列表接口不返回
   // 请求/响应体，所以这里先定位 id，再调用单条详情接口。
@@ -328,6 +337,33 @@ function CheckRow({
       return (a.startedAt || 0) - (b.startedAt || 0)
     })
     return details
+  }
+
+  const openStreamPreview = async () => {
+    setStreamLoading(true)
+    try {
+      const res = await api.items(runId, { targetId, model, category: 'stream', limit: 200 })
+      const list = (res.items || []).filter((it: any) =>
+        (!targetId || it.targetId === targetId) &&
+        (!model || it.model === model) &&
+        (!check.repetition || it.repetition === check.repetition))
+      list.sort((a: any, b: any) => {
+        const ai = Number(a.meta?.streamIndex || 0)
+        const bi = Number(b.meta?.streamIndex || 0)
+        if (ai !== bi) return ai - bi
+        return (a.startedAt || 0) - (b.startedAt || 0)
+      })
+      if (!list.length) {
+        message.warning('没有可展示的流式检测结果')
+        return
+      }
+      setStreamItems(list)
+      setStreamOpen(true)
+    } catch (e: any) {
+      message.error(e?.message || '读取流式检测结果失败')
+    } finally {
+      setStreamLoading(false)
+    }
   }
 
   // 结果直接渲染在沙箱 iframe 里；sandbox 为空字符串表示禁用脚本、表单、
@@ -382,7 +418,12 @@ function CheckRow({
               查看结果
             </Button>
           )}
-          {check.caseId && (
+          {check.group === 'stream' && (
+            <Button size="small" type="link" icon={<EyeOutlined />} loading={streamLoading} onClick={openStreamPreview}>
+              流式明细
+            </Button>
+          )}
+          {check.caseId && check.group !== 'stream' && (
             <Button size="small" type="link" icon={<CodeOutlined />} onClick={toggle}>
               {expanded ? '收起' : '请求/响应'}
             </Button>
@@ -492,6 +533,36 @@ function CheckRow({
           {previewItems.map((item, i) => <IntelPreviewCard key={item.id || i} item={item} index={i} runId={runId} />)}
         </div>
       </Modal>
+      <Modal
+        open={streamOpen}
+        onCancel={() => setStreamOpen(false)}
+        footer={null}
+        width={1220}
+        title={`流式响应检测结果（${streamItems.length} 项）`}
+        styles={{ body: { maxHeight: '72vh', overflowY: 'auto' } }}
+        destroyOnClose
+      >
+        <StreamPreviewSummary items={streamItems} />
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 12 }}>
+          {streamItems.map((item, i) => (
+            <StreamPreviewCard
+              key={item.id || i}
+              item={item}
+              index={i}
+              onDetail={() => {
+                setStreamItemId(item.id)
+                setStreamDrawerOpen(true)
+              }}
+            />
+          ))}
+        </div>
+      </Modal>
+      <ItemDrawer
+        runId={runId}
+        itemId={streamItemId}
+        open={streamDrawerOpen}
+        onClose={() => setStreamDrawerOpen(false)}
+      />
     </div>
   )
 }
@@ -636,6 +707,167 @@ function IntelPreviewCard({ item, index, runId }: { item: any; index: number; ru
           />
         </div>
       )}
+    </div>
+  )
+}
+
+function streamItemStatus(item: any): string {
+  return String(item?.verdict || item?.meta?.checkStatus || '')
+}
+
+function streamStatusLabel(status: string): string {
+  switch (status) {
+  case 'pass': return '正常'
+  case 'warn': return '警告'
+  case 'fail': return '失败'
+  case 'na': return 'N/A'
+  default: return status || '-'
+  }
+}
+
+function sampleTimeline(times: number[], max = 160): number[] {
+  if (times.length <= max) return times
+  const out: number[] = []
+  for (let i = 0; i < max; i++) {
+    out.push(times[Math.round((i * (times.length - 1)) / (max - 1))])
+  }
+  return out
+}
+
+function StreamTimeline({ metrics, timeline }: { metrics: Record<string, any>; timeline: number[] }) {
+  const totalMs = Math.max(Number(metrics.totalMs || 0), 1)
+  let times = timeline.map(Number).filter(t => Number.isFinite(t) && t >= 0).sort((a, b) => a - b)
+  if (!times.length) {
+    const first = Number(metrics.ttftMs || 0)
+    const last = Number(metrics.lastContentMs || first || 0)
+    if (first > 0) times = first === last ? [first] : [first, last]
+  }
+  const sampled = sampleTimeline(times)
+  const first = times.length ? times[0] : 0
+  const last = times.length ? times[times.length - 1] : 0
+  const leftPct = Math.max(0, Math.min(100, (first / totalMs) * 100))
+  const spanPct = Math.max(0, Math.min(100 - leftPct, ((last - first) / totalMs) * 100))
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div style={{ position: 'relative', height: 30, borderRadius: 6, background: '#f2f4f7', overflow: 'hidden' }}>
+        {times.length > 0 && (
+          <div
+            style={{
+              position: 'absolute', left: `${leftPct}%`, width: `${Math.max(spanPct, 0.8)}%`,
+              top: 0, bottom: 0, background: 'rgba(22,119,255,0.12)',
+            }}
+          />
+        )}
+        {sampled.map((t, i) => (
+          <div
+            key={i}
+            title={formatStreamSeconds(t)}
+            style={{
+              position: 'absolute', left: `${Math.min(99.5, Math.max(0, (t / totalMs) * 100))}%`,
+              top: 5, bottom: 5, width: 1.5, background: '#1677ff', opacity: 0.6,
+            }}
+          />
+        ))}
+      </div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginTop: 4, fontSize: 11, color: '#86909c' }}>
+        <span>0s</span>
+        <span>TTFT {times.length ? formatStreamSeconds(first) : '-'}</span>
+        <span>首末跨度 {times.length ? formatStreamSeconds(last - first) : '-'}</span>
+        <span>总耗时 {formatStreamSeconds(totalMs)}</span>
+      </div>
+    </div>
+  )
+}
+
+function StreamPreviewSummary({ items }: { items: any[] }) {
+  const counts: Record<string, number> = {}
+  for (const it of items) {
+    const s = streamItemStatus(it)
+    counts[s] = (counts[s] || 0) + 1
+  }
+  return (
+    <Space wrap style={{ marginBottom: 10 }}>
+      <Tag>共 {items.length} 次</Tag>
+      {!!counts.pass && <Tag color="green">正常 {counts.pass}</Tag>}
+      {!!counts.warn && <Tag color="gold">警告 {counts.warn}</Tag>}
+      {!!counts.fail && <Tag color="red">失败 {counts.fail}</Tag>}
+      {!!counts.na && <Tag>N/A {counts.na}</Tag>}
+      <span className="muted" style={{ fontSize: 12 }}>点击卡片「请求/响应」查看完整 SSE 原始内容</span>
+    </Space>
+  )
+}
+
+function StreamPreviewCard({ item, index, onDetail }: { item: any; index: number; onDetail: () => void }) {
+  const meta = item.meta || {}
+  const metrics = meta.streamMetrics || {}
+  const status = streamItemStatus(item)
+  const total = Number(meta.streamTotal || 0)
+  const current = Number(meta.streamIndex || index + 1)
+  const timeline = Array.isArray(meta.streamTimelineMs) ? meta.streamTimelineMs : []
+  const checks = Array.isArray(item.checks) ? item.checks : []
+  const abnormal = checks.filter((c: any) => c.status && c.status !== 'pass')
+  const note = abnormal.length
+    ? abnormal.map((c: any) => `${c.check?.value || c.check?.description || ''} ${c.evidence || ''}`).join('；')
+    : (checks.find((c: any) => c.check?.value === 'SF4')?.evidence || '')
+  const metricCell = (label: string, value: ReactNode) => (
+    <div>
+      <div className="muted" style={{ fontSize: 11 }}>{label}</div>
+      <div style={{ fontSize: 13, fontWeight: 600 }}>{value}</div>
+    </div>
+  )
+  const sec = (v: any) => Number.isFinite(Number(v)) ? formatStreamSeconds(Number(v)) : '-'
+  return (
+    <div style={{ border: '1px solid #e5e6eb', borderRadius: 10, padding: 10, background: '#fff', minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 4 }}>
+        <b style={{ fontSize: 13, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {total ? `${current}/${total} · ` : ''}{item.model}
+        </b>
+        <Tag color={statusColor[status] || 'default'} style={{ marginInlineEnd: 0 }}>
+          {streamStatusLabel(status)}
+        </Tag>
+      </div>
+      <div className="muted" style={{ fontSize: 11 }}>
+        HTTP {metrics.httpStatus ?? item.status ?? '-'} · finish={metrics.finishReason || item.finishReason || '-'}
+        {metrics.upstreamModel ? ` · model=${metrics.upstreamModel}` : ''}
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '8px 10px', marginTop: 8 }}>
+        {metricCell('TTFT', sec(metrics.ttftMs))}
+        {metricCell('总耗时', sec(metrics.totalMs))}
+        {metricCell('首末跨度', sec(metrics.spanMs))}
+        {metricCell('内容块', metrics.contentChunks ?? '-')}
+        {metricCell('字符数', metrics.contentRunes ?? '-')}
+        {metricCell('到达批次', metrics.bursts ?? '-')}
+        {metricCell('最大间隔', sec(metrics.maxGapMs))}
+        {metricCell('窗口', sec(metrics.burstWindowMs))}
+        {metricCell('事件数', metrics.eventCount ?? '-')}
+      </div>
+      <StreamTimeline metrics={metrics} timeline={timeline} />
+      {note && (
+        <div
+          className="small-mono"
+          style={{
+            marginTop: 8, padding: '6px 8px', borderRadius: 6, background: abnormal.length ? '#fff2f0' : '#f7f8fa',
+            color: abnormal.length ? '#a8071a' : '#4e5969', fontSize: 12, lineHeight: 1.5, maxHeight: 110, overflow: 'auto', whiteSpace: 'pre-wrap',
+          }}
+        >
+          {convertStreamEvidenceText(note)}
+        </div>
+      )}
+      {!!meta.streamPrompt && (
+        <div
+          className="small-mono"
+          style={{
+            marginTop: 6, padding: '6px 8px', borderRadius: 6, background: '#f7f8fa',
+            color: '#4e5969', fontSize: 12, lineHeight: 1.5, maxHeight: 66, overflow: 'auto', whiteSpace: 'pre-wrap',
+          }}
+        >
+          {String(meta.streamPrompt)}
+        </div>
+      )}
+      <div style={{ marginTop: 6, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+        <span className="muted" style={{ fontSize: 11 }}>请求时间 {fmtTime(item.startedAt)} · 耗时 {fmtMs(item.latencyMs)}</span>
+        <Button size="small" type="link" icon={<CodeOutlined />} onClick={onDetail}>请求/响应</Button>
+      </div>
     </div>
   )
 }

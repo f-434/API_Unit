@@ -127,6 +127,8 @@ type StreamConfig struct {
 	TimeoutMs     int    `json:"timeoutMs,omitempty"`
 	MinTotalMs    int    `json:"minTotalMs,omitempty"`
 	BurstWindowMs int    `json:"burstWindowMs,omitempty"`
+	// Count 是单个模型在当前轮次内的流式请求次数，用于识别偶发伪流式。
+	Count int `json:"count,omitempty"`
 }
 
 // BuiltinToolConfig 控制内置代码执行测试的提示词、期望结果与请求参数。
