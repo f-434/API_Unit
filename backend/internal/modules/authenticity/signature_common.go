@@ -151,7 +151,7 @@ func replayConsumedResult(text string, want signatureToolResult) (bool, string) 
 	code := strings.ToUpper(want.ConfirmationCode)
 	timeCore := strings.ToUpper(want.timeCore())
 	codeSeen := code != "" && strings.Contains(normalized, code)
-	timeSeen := timeCore != "" && strings.Contains(normalized, strings.ReplaceAll(timeCore, " ", ""))
+	timeSeen := timeCore != "" && containsTimeCore(normalized, strings.ReplaceAll(timeCore, " ", ""))
 	lower := strings.ToLower(text)
 	delaySeen := strings.Contains(lower, "delay") || strings.Contains(lower, "延误") || strings.Contains(lower, "晚点")
 	if codeSeen || (timeSeen && delaySeen) {
@@ -165,6 +165,25 @@ func replayConsumedResult(text string, want signatureToolResult) (bool, string) 
 		return false, fmt.Sprintf("模型明确拒答/声称没有工具，未使用工具结果（期望 %s）", want.evidence())
 	}
 	return false, fmt.Sprintf("回答中未出现动态验证码或动态起飞时间+延误状态（期望 %s）", want.evidence())
+}
+
+// containsTimeCore 要求时间核心前面不是数字，避免 "17:45" 误命中 "7:45"。
+func containsTimeCore(text, core string) bool {
+	if core == "" {
+		return false
+	}
+	start := 0
+	for {
+		idx := strings.Index(text[start:], core)
+		if idx < 0 {
+			return false
+		}
+		abs := start + idx
+		if abs == 0 || text[abs-1] < '0' || text[abs-1] > '9' {
+			return true
+		}
+		start = abs + 1
+	}
 }
 
 func looksLikeToolRefusal(text string) bool {

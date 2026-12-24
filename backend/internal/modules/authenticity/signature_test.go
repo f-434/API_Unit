@@ -751,3 +751,53 @@ func TestGeminiTurn1UpstreamFailureBlocksInsteadOfToolCallFailure(t *testing.T) 
 		t.Fatalf("SG2 should not blame model for upstream failure: %s", statuses["SG2"].Reason)
 	}
 }
+
+func TestSignatureToolResultMatchingBoundaries(t *testing.T) {
+	want := signatureToolResult{Status: "delayed", DepartureTime: "7:45 AM", ConfirmationCode: "SIG-ABC12345"}
+	if ok, _ := replayConsumedResult("航班延误，预计 17:45 起飞", want); ok {
+		t.Fatal("17:45 must not match dynamic time 7:45")
+	}
+	if ok, _ := replayConsumedResult("航班延误，预计 7:45 起飞", want); !ok {
+		t.Fatal("7:45 + 延误 should match dynamic tool result")
+	}
+	if ok, _ := replayConsumedResult("确认码 sig-abc12345", want); !ok {
+		t.Fatal("confirmation code should match case-insensitively")
+	}
+	if ok, _ := replayConsumedResult("航班延误，建议查看延误信息", want); ok {
+		t.Fatal("generic 延误 must not match without dynamic time or code")
+	}
+}
+
+func TestGeminiTurn1RetryDoesNotReportSuccessOnNonTransientFailure(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		calls++
+		if calls == 1 {
+			w.WriteHeader(503)
+			_, _ = w.Write([]byte(`{"error":{"message":"The service is currently unavailable.","code":503}}`))
+			return
+		}
+		w.WriteHeader(400)
+		_, _ = w.Write([]byte(`{"error":{"message":"Invalid request.","code":400}}`))
+	}))
+	defer srv.Close()
+
+	report := runSignatureProtocolModule(t, srv.URL, model.ProtocolGemini, "gemini-4-carbon")
+	if calls != 2 {
+		t.Fatalf("calls=%d, want 2", calls)
+	}
+	for _, c := range report.Models[0].Checks {
+		if c.ID == "SG1" {
+			if c.Status != StatusFail {
+				t.Fatalf("SG1=%s, want fail", c.Status)
+			}
+			if strings.Contains(c.Reason+c.Evidence, "已重试成功") {
+				t.Fatalf("non-2xx retry must not be reported as success: %s", c.Reason)
+			}
+			if !strings.Contains(c.Reason, "400") {
+				t.Fatalf("SG1 reason should reflect final 400 response: %s", c.Reason)
+			}
+		}
+	}
+}

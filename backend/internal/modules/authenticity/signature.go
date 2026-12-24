@@ -269,8 +269,16 @@ func (r *modelRun) geminiSignatureFirst() (signatureCall, httpResult) {
 	if signatureTurn1Retryable(res) {
 		firstFail := res
 		res2 := r.geminiSignaturePost(prompt, forced)
-		if !signatureTurn1Retryable(res2) {
+		switch {
+		case res2.Err == nil && res2.statusOK():
 			fallback = appendFallback(fallback, fmt.Sprintf("第 1 轮遇到瞬时上游错误（%s），已重试成功", signatureReplayFailureKind(firstFail)))
+			res = res2
+		case signatureTurn1Retryable(res2):
+			fallback = appendFallback(fallback, fmt.Sprintf("第 1 轮遇到瞬时上游错误（%s），重试仍失败：%s",
+				signatureReplayFailureKind(firstFail), signatureReplayFailureKind(res2)))
+		default:
+			fallback = appendFallback(fallback, fmt.Sprintf("第 1 轮遇到瞬时上游错误（%s），重试后返回 %s，以该响应为准",
+				signatureReplayFailureKind(firstFail), signatureReplayFailureKind(res2)))
 			res = res2
 		}
 	}
