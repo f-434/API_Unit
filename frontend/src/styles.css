@@ -371,6 +371,22 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 }
 
 /* 模型真实性：结果页一条一条的检查列表 */
+.native-api-hint {
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 6px;
+  border: 1px dashed #d9d9d9;
+  border-radius: 6px;
+  background: #fafafa;
+  color: #4e5969;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .auth-check-group { margin: 12px 0; }
 .auth-check-group-title {
   display: flex;

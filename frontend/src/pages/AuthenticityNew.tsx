@@ -27,6 +27,41 @@ interface Row {
 
 const emptyRow = (): Row => ({ targetId: '', models: [], label: '', protocol: 'auto', apiStyle: 'chat', authMode: 'api-key', apiVersion: '' })
 
+const openAIAPIStyleOptions = [
+  { value: 'chat', label: 'OpenAI Chat' },
+  { value: 'responses', label: 'OpenAI Responses' },
+  { value: 'auto', label: '自动（仅 OpenAI）' },
+]
+
+function inferModelProtocol(model: string): 'openai' | 'claude' | 'gemini' {
+  const name = model.trim().toLowerCase()
+  if (name.includes('claude')) return 'claude'
+  if (name.includes('gemini') || name.includes('learnlm')) return 'gemini'
+  return 'openai'
+}
+
+// 返回 null 表示该行可能走 OpenAI，需要展示 apiStyle 选择；
+// 返回字符串表示该行只会走 Claude / Gemini 原生接口，展示对应提示。
+function rowNativeProtocolHint(row: Row, targetProtocol?: string): string | null {
+  const rowProto = (row.protocol || 'auto').toLowerCase()
+  if (rowProto === 'openai') return null
+  if (rowProto === 'claude' || rowProto === 'gemini') {
+    return rowProto === 'claude' ? 'Claude 原生接口' : 'Gemini 原生接口'
+  }
+  const targetProto = (targetProtocol || 'auto').toLowerCase()
+  if (targetProto === 'openai') return null
+  if (targetProto === 'claude' || targetProto === 'gemini') {
+    return targetProto === 'claude' ? 'Claude 原生接口' : 'Gemini 原生接口'
+  }
+  if (!row.models.length) return null
+  const inferred = new Set(row.models.map(inferModelProtocol))
+  if (inferred.has('openai')) return null
+  if (inferred.size === 1) {
+    return [...inferred][0] === 'claude' ? 'Claude 原生接口' : 'Gemini 原生接口'
+  }
+  return 'Claude / Gemini 原生接口'
+}
+
 interface CheckState {
   fingerprint: boolean
   source: boolean
@@ -371,28 +406,39 @@ export default function AuthenticityNew() {
                   />
                 </Col>
                 <Col xs={12} lg={2}>
-                  <Select
-                    value={row.protocol}
-                    onChange={v => setRow(i, { protocol: v })}
-                    options={['auto', 'openai', 'claude', 'gemini'].map(p => ({ value: p, label: p === 'auto' ? '自动' : p }))}
-                    style={{ width: '100%' }}
-                  />
-                </Col>
-                <Col xs={12} lg={3}>
-                  <Tooltip title="来源探针接口（仅 OpenAI 生效；指纹、身份与一致性仍走 Chat Completions）">
+                  <Tooltip title="认证协议：自动时按目标协议或模型名推断；Claude / Gemini 始终使用各自原生接口">
                     <Select
-                      value={row.apiStyle}
-                      onChange={v => setRow(i, { apiStyle: v })}
-                      options={[
-                        { value: 'chat', label: 'Chat 接口' },
-                        { value: 'responses', label: 'Responses' },
-                        { value: 'auto', label: '自动' },
-                      ]}
-                      disabled={row.protocol === 'claude' || row.protocol === 'gemini'}
-                      aria-label="来源探针接口"
+                      value={row.protocol}
+                      onChange={v => setRow(i, { protocol: v })}
+                      options={['auto', 'openai', 'claude', 'gemini'].map(p => ({ value: p, label: p === 'auto' ? '自动' : p }))}
+                      aria-label="认证协议"
                       style={{ width: '100%' }}
                     />
                   </Tooltip>
+                </Col>
+                <Col xs={12} lg={3}>
+                  {(() => {
+                    const targetProto = targets.find(t => t.id === row.targetId)?.protocol
+                    const nativeHint = rowNativeProtocolHint(row, targetProto)
+                    if (nativeHint) {
+                      return (
+                        <Tooltip title="Claude / Gemini 始终走各自原生接口，不受 OpenAI 来源探针接口影响">
+                          <div className="native-api-hint">{nativeHint}</div>
+                        </Tooltip>
+                      )
+                    }
+                    return (
+                      <Tooltip title="OpenAI 来源探针接口（仅对 OpenAI 生效；不影响 Gemini / Claude 原生接口）">
+                        <Select
+                          value={row.apiStyle}
+                          onChange={v => setRow(i, { apiStyle: v })}
+                          options={openAIAPIStyleOptions}
+                          aria-label="OpenAI 来源探针接口"
+                          style={{ width: '100%' }}
+                        />
+                      </Tooltip>
+                    )
+                  })()}
                 </Col>
                 <Col xs={12} lg={3}>
                   <Select
