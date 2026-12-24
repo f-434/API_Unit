@@ -166,7 +166,7 @@ export const api = {
     return get<{ items: RunRow[]; total: number }>(`/api/runs?${q}`)
   },
   run: (id: string) => get<RunView>(`/api/runs/${id}`),
-  stopRun: (id: string) => post<{ ok: boolean }>(`/api/runs/${id}/stop`),
+  stopRun: (id: string) => post<{ ok: boolean; reason?: string }>(`/api/runs/${id}/stop`),
   retestRun: (id: string, selections: { targetId: string; model: string }[]) =>
     post<{ id: string; run: Run; models: number }>(`/api/runs/${id}/retest`, { selections }),
   deleteRun: (id: string) => del<{ ok: boolean }>(`/api/runs/${id}`),

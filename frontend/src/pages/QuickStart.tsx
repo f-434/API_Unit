@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -29,10 +29,12 @@ export default function QuickStart() {
   const [submitting, setSubmitting] = useState(false)
   const [fetchingModels, setFetchingModels] = useState(false)
   const [modelOptions, setModelOptions] = useState<{ value: string; label: string }[]>([])
+  const [modelsFetchedFor, setModelsFetchedFor] = useState('')
   const [advanced, setAdvanced] = useState(false)
   const [moduleConfigs, setModuleConfigs] = useState<Record<string, any>>({})
   const [moduleErrors, setModuleErrors] = useState<Record<string, string>>({})
   const selectedSchemeId = Form.useWatch('schemeId', form)
+  const watchedBaseUrl = Form.useWatch('baseUrl', form)
   const selectedModules = (Form.useWatch('modules', form) || []) as Kind[]
   const { data: meta } = useQuery({ queryKey: ['meta'], queryFn: api.meta })
   const { data: schemeData, isLoading: schemesLoading } = useQuery({ queryKey: ['quickSchemes'], queryFn: api.quickSchemes })
@@ -46,6 +48,14 @@ export default function QuickStart() {
     () => schemes.find((s: QuickScheme) => s.id === selectedSchemeId),
     [schemes, selectedSchemeId],
   )
+
+  useEffect(() => {
+    if (modelsFetchedFor && watchedBaseUrl !== modelsFetchedFor) {
+      setModelOptions([])
+      setModelsFetchedFor('')
+      form.setFieldsValue({ models: [] })
+    }
+  }, [watchedBaseUrl, modelsFetchedFor, form])
   const moduleOptions = useMemo(
     () => (meta?.kinds || []).map(k => ({ value: k.kind as Kind, label: k.title || kindLabel(k.kind) })),
     [meta],
@@ -103,6 +113,7 @@ export default function QuickStart() {
       if (!res?.ok) throw new Error(res?.error || '获取模型失败')
       const ids = Array.from(new Set((res.models || []).map((m: any) => String(m.id || '')).filter(Boolean))) as string[]
       setModelOptions(ids.map(id => ({ value: id, label: id })))
+      setModelsFetchedFor(baseUrl)
       if (ids.length) message.success(`获取到 ${ids.length} 个模型`)
       else message.warning('接口未返回可用模型，可手动输入模型名')
     } catch (e: any) {
@@ -263,7 +274,7 @@ export default function QuickStart() {
               showIcon
               style={{ marginBottom: 14 }}
               message="暂无测试方案"
-              description="请先到「项目配置」创建测试方案，选择模型、测试项目及模块参数。"
+              description="请先到「项目配置」创建测试方案，配置测试项目及模块参数；测试模型在快速开始中选择。"
               action={<Button size="small" onClick={() => navigate('/project-configs')}>去项目配置</Button>}
             />
           )}

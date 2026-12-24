@@ -167,8 +167,9 @@ export default function RunDetail() {
   const stop = async () => {
     setStopping(true)
     try {
-      await api.stopRun(id)
-      message.success('已发送停止指令')
+      const res = await api.stopRun(id)
+      if (res.ok) message.success('已发送停止指令')
+      else message.warning(res.reason || '测试不在排队或运行中')
       setTimeout(() => refetch(), 800)
     } catch (e: any) {
       message.error(e?.message || '停止失败')

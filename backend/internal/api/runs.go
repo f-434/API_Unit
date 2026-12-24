@@ -252,6 +252,10 @@ func (s *Server) handleRunRetest(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusConflict, "原测试仍在运行，请结束后再重测")
 		return
 	}
+	if src.Source == "quick_start" {
+		apiError(w, http.StatusBadRequest, "快速开始记录使用临时上游，无法直接重测；请重新在快速开始中发起测试")
+		return
+	}
 	var req struct {
 		Selections []retestSelection `json:"selections"`
 	}
@@ -388,12 +392,27 @@ func (s *Server) handleRunDelete(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRunStop(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	ok := s.manager.Stop(id)
-	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "reason": "测试不在运行中"})
+	if ok := s.manager.Stop(id); ok {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	run, err := s.store.GetRun(id)
+	if err != nil {
+		apiError(w, http.StatusNotFound, "测试不存在")
+		return
+	}
+	if run.Status == model.StatusQueued {
+		stopped, err := s.store.StopQueuedRun(id)
+		if err != nil {
+			apiError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if stopped {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": false, "reason": "测试不在排队或运行中"})
 }
 
 func (s *Server) handleRunItems(w http.ResponseWriter, r *http.Request) {

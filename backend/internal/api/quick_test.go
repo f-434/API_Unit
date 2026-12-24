@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -116,6 +117,22 @@ func TestQuickSchemeAndQuickStartFlow(t *testing.T) {
 	if strings.Contains(finished.Config, "sk-secret-key") || strings.Contains(finished.Config, upstream.URL) {
 		t.Fatalf("quick run config leaked URL/key: %s", finished.Config)
 	}
+	if strings.Contains(finished.Summary, upstream.URL) || strings.Contains(finished.Summary, "sk-secret-key") {
+		t.Fatalf("quick summary leaked URL/key: %s", finished.Summary)
+	}
+	items, _, err := st.ListItems(store.ItemFilter{RunID: runID, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawItems, _ := json.Marshal(items)
+	if strings.Contains(string(rawItems), upstream.URL) || strings.Contains(string(rawItems), "sk-secret-key") {
+		t.Fatalf("quick items leaked URL/key: %s", rawItems)
+	}
+	if code := doJSON(t, http.MethodPost, apiSrv.URL+"/api/runs/"+runID+"/retest", map[string]any{
+		"selections": []map[string]any{{"targetId": "any", "model": "mock-model"}},
+	}, &badResp); code != http.StatusBadRequest {
+		t.Fatalf("quick retest HTTP %d body=%v", code, badResp)
+	}
 	// 临时上游不写入持久化 targets，完成后从内存移除。
 	if targets, err := st.ListTargets(); err != nil || len(targets) != 0 {
 		t.Fatalf("transient target persisted: %+v err=%v", targets, err)
@@ -190,5 +207,24 @@ func TestQuickSchemeAndQuickStartFlow(t *testing.T) {
 	}
 	if advRun == nil || advRun.Status != model.StatusCompleted || advRun.Source != "quick_start" {
 		t.Fatalf("advanced quick run=%+v", advRun)
+	}
+	if strings.Contains(advRun.Summary, upstream.URL) || strings.Contains(advRun.Config, "sk-advanced") {
+		t.Fatalf("advanced quick run leaked URL/key: %+v", advRun)
+	}
+
+	// 尚未执行的 queued 运行也可以被停止。
+	queued := &model.Run{ID: model.NewID("r_"), Kind: model.KindStress, Status: model.StatusQueued, Config: "{}"}
+	if err := st.CreateRun(queued); err != nil {
+		t.Fatal(err)
+	}
+	var stopResp struct {
+		OK bool `json:"ok"`
+	}
+	if code := doJSON(t, http.MethodPost, apiSrv.URL+"/api/runs/"+queued.ID+"/stop", map[string]any{}, &stopResp); code != http.StatusOK || !stopResp.OK {
+		t.Fatalf("stop queued run HTTP %d resp=%+v", code, stopResp)
+	}
+	stopped, err := st.GetRun(queued.ID)
+	if err != nil || stopped.Status != model.StatusStopped {
+		t.Fatalf("queued run not stopped: %+v err=%v", stopped, err)
 	}
 }

@@ -179,7 +179,7 @@ type quickRunPlan struct {
 
 func (s *Server) handleQuickStart(w http.ResponseWriter, r *http.Request) {
 	var req quickStartReq
-	if err := decode(r, &req, 1<<20); err != nil {
+	if err := decode(r, &req, 2<<20); err != nil {
 		apiError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -328,10 +328,11 @@ func (s *Server) executeQuickBatch(targetID string, plans []quickRunPlan) {
 
 func (s *Server) waitQuickStart(plan quickRunPlan) bool {
 	for {
-		if cur, err := s.store.GetRun(plan.run.ID); err == nil && cur.Status != model.StatusQueued {
+		cur, err := s.store.GetRun(plan.run.ID)
+		if err != nil || cur.Status != model.StatusQueued {
 			return false
 		}
-		_, err := s.manager.StartExisting(plan.kind, plan.raw, plan.run.ID)
+		_, err = s.manager.StartExisting(plan.kind, plan.raw, plan.run.ID)
 		if err == nil {
 			return true
 		}
@@ -354,7 +355,11 @@ func (s *Server) waitQuickRunTerminal(runID string) {
 		}
 		switch run.Status {
 		case model.StatusCompleted, model.StatusStopped, model.StatusFailed, model.StatusInterrupted:
-			return
+			// FinishSession 会在 FinishRun 之后刷出最后一批 item；等待会话
+			// 彻底结束再清理临时上游，避免末批结果漏掉 URL 脱敏。
+			if s.manager.Session(runID) == nil {
+				return
+			}
 		}
 	}
 }

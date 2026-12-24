@@ -67,7 +67,19 @@ export default function History() {
   const [expandedKeys, setExpandedKeys] = useState<string[]>([])
   const { data, isLoading, refetch, isFetching } = useQuery({
     queryKey: ['runs', kind, status],
-    queryFn: () => api.runs({ kind, status, limit: 500, offset: 0 }),
+    queryFn: async () => {
+      // 后端单页上限 500；逐页拉取完整历史，避免截断更早记录或跨页批次。
+      const items: RunRow[] = []
+      let offset = 0
+      for (let page = 0; page < 100; page++) {
+        const res = await api.runs({ kind, status, limit: 500, offset })
+        const batch = (res.items || []) as RunRow[]
+        items.push(...batch)
+        offset += batch.length
+        if (!batch.length || items.length >= (res.total || 0)) break
+      }
+      return { items, total: items.length }
+    },
     refetchOnMount: 'always',
     refetchInterval: (query) => {
       const items = (query.state.data as any)?.items as RunRow[] | undefined

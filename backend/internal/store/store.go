@@ -845,13 +845,26 @@ func (s *Store) StartRun(id string) error {
 	return err
 }
 
+// StopQueuedRun 停止尚未开始执行的 queued 运行（例如快速开始批次中排在后面的项目）。
+func (s *Store) StopQueuedRun(id string) (bool, error) {
+	res, err := s.db.Exec(`UPDATE runs SET status=?, error=?, finished_at=? WHERE id=? AND status=?`,
+		model.StatusStopped, "已停止（未开始执行）", model.NowMs(), id, model.StatusQueued)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
 func (s *Store) FinishRun(id string, status model.RunStatus, summary any, errMsg string) error {
 	raw, err := json.Marshal(summary)
 	if err != nil {
 		return err
 	}
+	safeSummary := s.redactTransientText(string(raw))
+	safeErr := s.redactTransientText(errMsg)
 	_, err = s.db.Exec(`UPDATE runs SET status=?, summary_json=?, error=?, finished_at=? WHERE id=?`,
-		status, string(raw), errMsg, model.NowMs(), id)
+		status, safeSummary, safeErr, model.NowMs(), id)
 	return err
 }
 
@@ -992,6 +1005,15 @@ func (s *Store) InsertItems(items []model.Item) error {
 		if len(checks) == 0 || string(checks) == "null" {
 			checks = []byte("[]")
 		}
+		// 快速开始等临时上游的 URL/Key 不落库。
+		judge = []byte(s.redactTransientText(string(judge)))
+		checks = []byte(s.redactTransientText(string(checks)))
+		meta = []byte(s.redactTransientText(string(meta)))
+		it.ErrorMessage = s.redactTransientText(it.ErrorMessage)
+		it.RequestJSON = s.redactTransientText(it.RequestJSON)
+		it.ResponseJSON = s.redactTransientText(it.ResponseJSON)
+		it.OutputText = s.redactTransientText(it.OutputText)
+		it.OutputPreview = s.redactTransientText(it.OutputPreview)
 		if it.StartedAt == 0 {
 			it.StartedAt = model.NowMs()
 		}
@@ -1245,6 +1267,11 @@ func (s *Store) InsertSnapshots(list []model.Snapshot) error {
 		if len(findings) == 0 {
 			findings = []byte("[]")
 		}
+		sn.Endpoint = s.redactTransientText(sn.Endpoint)
+		sn.Body = s.redactTransientText(sn.Body)
+		sn.Canonical = s.redactTransientText(sn.Canonical)
+		fp = []byte(s.redactTransientText(string(fp)))
+		findings = []byte(s.redactTransientText(string(findings)))
 		if sn.CreatedAt == 0 {
 			sn.CreatedAt = model.NowMs()
 		}
