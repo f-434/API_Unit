@@ -661,7 +661,7 @@ export default function AuthenticityNew() {
                   </Form.Item>
                 </Col>
                 <Col xs={12} lg={4}>
-                  <Form.Item name="streamBurstWindowMs" label="突发窗口（ms）" style={{ marginBottom: 0 }}>
+                  <Form.Item name="streamBurstWindowMs" label="到达批次窗口（ms）" style={{ marginBottom: 0 }}>
                     <InputNumber min={10} max={60000} step={10} style={{ width: '100%' }} />
                   </Form.Item>
                 </Col>

@@ -69,7 +69,7 @@ func normalizeStreamConfig(c *StreamConfig) error {
 		c.BurstWindowMs = streamDefaultBurstWindowMs
 	}
 	if c.BurstWindowMs < 10 || c.BurstWindowMs > 60000 {
-		return fmt.Errorf("流式检测突发窗口必须在 0.01-60 秒之间")
+		return fmt.Errorf("流式检测到达批次窗口必须在 0.01-60 秒之间")
 	}
 	return nil
 }
@@ -709,7 +709,7 @@ func evaluateStream(proto model.Protocol, res streamHTTPResult, cfg StreamConfig
 		sf4.Evidence = fmt.Sprintf("流未正常结束，不评估到达时间伪流式（已观察 %d 个内容块）", a.ContentChunks)
 	} else {
 		metric := fmt.Sprintf(
-			"TTFT %s；首末内容跨度 %s；总耗时 %s；突发 %d 次；最大间隔 %s；窗口 %s",
+			"TTFT %s；首末内容跨度 %s；总耗时 %s；到达批次 %d 次；最大间隔 %s；窗口 %s",
 			formatSeconds(firstContentMs), formatSeconds(spanMs), formatSeconds(totalMs),
 			bursts, formatSeconds(maxGapMs), formatSeconds(float64(cfg.BurstWindowMs)),
 		)

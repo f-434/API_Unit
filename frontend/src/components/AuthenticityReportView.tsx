@@ -39,8 +39,11 @@ function formatStreamSeconds(ms: number): string {
 
 // 兼容旧报告中以 ms 保存的流式证据，展示时统一转换为秒。
 function checkEvidenceText(check: AuthenticityCheck): string {
-  const text = check.evidence || ''
-  if (check.group !== 'stream' || !/\d\s*ms\b/.test(text)) return text
+  let text = check.evidence || ''
+  if (check.group !== 'stream') return text
+  // 兼容旧报告中的“突发”文案，展示时统一改为“到达批次”。
+  text = text.replace(/突发/g, '到达批次')
+  if (!/\d\s*ms\b/.test(text)) return text
   return text.replace(/(\d+(?:\.\d+)?)\s*ms\b/g, (_, num: string) => formatStreamSeconds(Number(num)))
 }
 

@@ -210,7 +210,7 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
     { path: 'stream.maxTokens', label: '流式输出上限（tokens）', type: 'number', min: 256, max: 16384, step: 256, defaultValue: 4096, span: 6 },
     { path: 'stream.timeoutMs', label: '流式检测超时（ms）', type: 'number', min: 1000, max: 900000, step: 1000, defaultValue: 180000, span: 6 },
     { path: 'stream.minTotalMs', label: '最短判定时长（ms）', type: 'number', min: 100, max: 600000, step: 100, defaultValue: 1500, span: 6 },
-    { path: 'stream.burstWindowMs', label: '突发窗口（ms）', type: 'number', min: 10, max: 60000, step: 10, defaultValue: 150, span: 6 },
+    { path: 'stream.burstWindowMs', label: '到达批次窗口（ms）', type: 'number', min: 10, max: 60000, step: 10, defaultValue: 150, span: 6 },
     { path: 'intelligence.modes', label: '测试方式', type: 'tags', defaultValue: ['svg'], span: 12, options: [
       { value: 'svg', label: 'SVG 动画' },
       { value: 'math', label: '数学逻辑' },
