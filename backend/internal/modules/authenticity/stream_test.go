@@ -3,6 +3,7 @@ package authenticity
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -222,7 +223,7 @@ func TestStreamNonSSEJSONSuspicious(t *testing.T) {
 		Prompt: "write a long answer", MaxTokens: 512, TimeoutMs: 5000,
 	})
 	cfg.Targets = []TargetSpec{{TargetID: targetID, Models: []string{"gpt-6-luna"}, Protocol: "openai"}}
-	report := runModuleWith(t, st, targetID, cfg)
+	report, runID := runModuleWithID(t, st, targetID, cfg)
 	m := report.Models[0]
 	sf1 := streamCheck(m.Checks, "SF1")
 	if sf1 == nil || sf1.Status != StatusFail {
@@ -230,6 +231,17 @@ func TestStreamNonSSEJSONSuspicious(t *testing.T) {
 	}
 	if m.Verdict != VerdictSuspicious {
 		t.Fatalf("verdict=%s, want suspicious", m.Verdict)
+	}
+	items, _, err := st.ListItems(store.ItemFilter{RunID: runID, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) == 0 {
+		t.Fatal("missing stream item")
+	}
+	metrics, _ := items[0].Meta["streamMetrics"].(map[string]any)
+	if metrics == nil || metrics["pseudoStream"] != true || metrics["httpStatus"] != float64(200) {
+		t.Fatalf("missed early stream metrics: %v", items[0].Meta)
 	}
 }
 
@@ -375,6 +387,21 @@ func TestStreamVertexEndpoints(t *testing.T) {
 			want: "https://us-central1-aiplatform.googleapis.com/v1/projects/proj/locations/us-central1/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
 		},
 		{
+			name: "vertex without version", base: "https://us-central1-aiplatform.googleapis.com/projects/proj/locations/us-central1/publishers/google",
+			model: "gemini-2.5-pro", stream: true,
+			want: "https://us-central1-aiplatform.googleapis.com/v1/projects/proj/locations/us-central1/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+		},
+		{
+			name: "vertex with port", base: "https://us-central1-aiplatform.googleapis.com:443/v1/projects/proj/locations/us-central1/publishers/google",
+			model: "gemini-2.5-pro", stream: true,
+			want: "https://us-central1-aiplatform.googleapis.com:443/v1/projects/proj/locations/us-central1/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+		},
+		{
+			name: "vertex custom gateway path", base: "https://gateway.example.com/vertex/v1/projects/proj/locations/us-central1/publishers/google",
+			model: "gemini-2.5-pro", stream: true,
+			want: "https://gateway.example.com/vertex/v1/projects/proj/locations/us-central1/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+		},
+		{
 			name: "ai studio", base: "https://generativelanguage.googleapis.com",
 			model: "gemini-2.5-pro", stream: true,
 			want: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
@@ -417,6 +444,34 @@ func TestStreamVertexEndpoints(t *testing.T) {
 	if headers["x-goog-api-key"] != "" {
 		t.Fatalf("vertex should not send x-goog-api-key: %v", headers)
 	}
+	targetPort := model.TargetSecret{
+		Target: model.Target{BaseURL: "https://us-central1-aiplatform.googleapis.com:443/v1/projects/proj/locations/us-central1/publishers/google", Protocol: model.ProtocolGemini},
+		APIKey: "ya29.oauth-token",
+	}
+	endpointPort, err := resolveStreamEndpoint(targetPort, spec, model.ProtocolGemini, "gemini-2.5-pro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rPort := &modelRun{protocolName: model.ProtocolGemini, job: job{target: targetPort, spec: spec}, headers: map[string]string{}}
+	if h := rPort.streamHeaders(endpointPort); h["Authorization"] != "Bearer ya29.oauth-token" {
+		t.Fatalf("vertex with port auth header=%v", h)
+	}
+	if h := authHeaders(targetPort, spec, model.ProtocolGemini, "https://us-central1-aiplatform.googleapis.com:443/v1/projects/proj/locations/us-central1/publishers/google/models/gemini-2.5-pro:generateContent"); h["Authorization"] != "Bearer ya29.oauth-token" {
+		t.Fatalf("non-stream vertex with port auth header=%v", h)
+	}
+	gatewayTarget := model.TargetSecret{
+		Target: model.Target{BaseURL: "https://gateway.example.com/vertex/v1/projects/proj/locations/us-central1/publishers/google", Protocol: model.ProtocolGemini},
+		APIKey: "ya29.oauth-token",
+	}
+	gatewayEndpoint, err := resolveStreamEndpoint(gatewayTarget, spec, model.ProtocolGemini, "gemini-2.5-pro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rGateway := &modelRun{protocolName: model.ProtocolGemini, job: job{target: gatewayTarget, spec: spec}, headers: map[string]string{}}
+	h := rGateway.streamHeaders(gatewayEndpoint)
+	if h["Authorization"] != "Bearer ya29.oauth-token" || h["x-goog-api-key"] != "" {
+		t.Fatalf("custom vertex gateway auth header=%v", h)
+	}
 }
 
 func TestStreamAzureEndpointAndAuth(t *testing.T) {
@@ -451,7 +506,7 @@ func TestStreamOptionsRejectedFallback(t *testing.T) {
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":{"message":"Unknown parameter: 'stream_options'","type":"invalid_request_error"}}`))
+			_, _ = w.Write([]byte(`{"error":{"message":"invalid request body","type":"invalid_request_error"}}`))
 			return
 		}
 		if _, ok := body["stream_options"]; ok {
@@ -512,5 +567,424 @@ func TestStreamProtocolViolationsDetected(t *testing.T) {
 	}
 	if m.Verdict == VerdictSuspicious {
 		t.Fatalf("protocol violation without pseudo evidence should not mark suspicious")
+	}
+}
+
+func TestStreamReasoningTokensDoNotMakeShortAnswerPseudo(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		writeSSE(w, flusher, "", `{"id":"chatcmpl-reason","object":"chat.completion.chunk","created":1,"model":"gpt-6-luna","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}`)
+		writeSSE(w, flusher, "", `{"id":"chatcmpl-reason","object":"chat.completion.chunk","created":1,"model":"gpt-6-luna","choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}]}`)
+		writeSSE(w, flusher, "", `{"id":"chatcmpl-reason","object":"chat.completion.chunk","created":1,"model":"gpt-6-luna","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":300,"total_tokens":310,"completion_tokens_details":{"reasoning_tokens":299}}}`)
+		writeSSE(w, flusher, "", "[DONE]")
+	}))
+	defer srv.Close()
+
+	st, targetID := testStore(t)
+	if err := st.SaveTarget(&model.Target{ID: targetID, Name: "mock", BaseURL: srv.URL, Protocol: model.ProtocolOpenAI}, "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := streamTestConfig(StreamConfig{
+		Prompt: "write a long answer", MaxTokens: 512, TimeoutMs: 5000,
+		MinTotalMs: 10000, BurstWindowMs: 100,
+	})
+	cfg.Targets = []TargetSpec{{TargetID: targetID, Models: []string{"gpt-6-luna"}, Protocol: "openai"}}
+	report := runModuleWith(t, st, targetID, cfg)
+	m := report.Models[0]
+	sf3 := streamCheck(m.Checks, "SF3")
+	if sf3 == nil || sf3.Status == StatusFail {
+		t.Fatalf("SF3=%+v checks=%+v", sf3, m.Checks)
+	}
+	if m.Verdict == VerdictSuspicious || m.Verdict == VerdictCounterfeit {
+		t.Fatalf("short visible answer with hidden reasoning should not be suspicious: %s", m.Verdict)
+	}
+}
+
+func TestStreamMissingTerminalNotSuspicious(t *testing.T) {
+	long := strings.Repeat("word ", 50)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		writeSSE(w, flusher, "", `{"id":"chatcmpl-cut","object":"chat.completion.chunk","created":1,"model":"gpt-6-luna","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}`)
+		data, _ := json.Marshal(map[string]any{
+			"id": "chatcmpl-cut", "object": "chat.completion.chunk", "created": 1, "model": "gpt-6-luna",
+			"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": long}, "finish_reason": nil}},
+		})
+		writeSSE(w, flusher, "", string(data))
+	}))
+	defer srv.Close()
+
+	st, targetID := testStore(t)
+	if err := st.SaveTarget(&model.Target{ID: targetID, Name: "mock", BaseURL: srv.URL, Protocol: model.ProtocolOpenAI}, "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := streamTestConfig(StreamConfig{
+		Prompt: "write a long answer", MaxTokens: 512, TimeoutMs: 5000,
+		MinTotalMs: 10, BurstWindowMs: 100,
+	})
+	cfg.Targets = []TargetSpec{{TargetID: targetID, Models: []string{"gpt-6-luna"}, Protocol: "openai"}}
+	report := runModuleWith(t, st, targetID, cfg)
+	m := report.Models[0]
+	if m.Verdict == VerdictSuspicious || m.Verdict == VerdictCounterfeit {
+		t.Fatalf("missing terminal should not be suspicious: %s", m.Verdict)
+	}
+	if c := streamCheck(m.Checks, "SF2"); c == nil || c.Status != StatusFail {
+		t.Fatalf("SF2=%+v checks=%+v", c, m.Checks)
+	}
+	for _, id := range []string{"SF3", "SF4"} {
+		if c := streamCheck(m.Checks, id); c == nil || c.Status != StatusNA {
+			t.Fatalf("%s=%+v checks=%+v", id, c, m.Checks)
+		}
+	}
+}
+
+func TestEvaluateStreamReadErrorAndLimitNotSuspicious(t *testing.T) {
+	long := strings.Repeat("word ", 50)
+	events := []streamEvent{
+		{Data: `{"id":"x","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}`, AtMs: 1},
+		{Data: fmt.Sprintf(`{"id":"x","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"content":%q},"finish_reason":"stop"}]}`, long), AtMs: 2},
+		{Data: "[DONE]", AtMs: 2},
+	}
+	cfg := StreamConfig{Prompt: "p", MaxTokens: 512, TimeoutMs: 5000, MinTotalMs: 100, BurstWindowMs: 100}
+	res := streamHTTPResult{Status: 200, ContentType: "text/event-stream", TotalMs: 5000, Events: events, ReadErr: io.ErrUnexpectedEOF}
+	ev := evaluateStream(model.ProtocolOpenAI, res, cfg)
+	if ev.Suspicious {
+		t.Fatalf("read error should not mark suspicious")
+	}
+	if ev.RunError == "" {
+		t.Fatal("read error should set run error")
+	}
+	for _, id := range []string{"SF3", "SF4"} {
+		if c := streamCheck(ev.Checks, id); c == nil || c.Status != StatusNA {
+			t.Fatalf("%s=%+v checks=%+v", id, c, ev.Checks)
+		}
+	}
+
+	res2 := res
+	res2.ReadErr = nil
+	res2.LimitReached = true
+	ev2 := evaluateStream(model.ProtocolOpenAI, res2, cfg)
+	if ev2.Suspicious {
+		t.Fatalf("limit reached should not mark suspicious")
+	}
+	if c := streamCheck(ev2.Checks, "SF2"); c == nil || c.Status != StatusFail {
+		t.Fatalf("SF2=%+v checks=%+v", c, ev2.Checks)
+	}
+	for _, id := range []string{"SF3", "SF4"} {
+		if c := streamCheck(ev2.Checks, id); c == nil || c.Status != StatusNA {
+			t.Fatalf("%s=%+v checks=%+v", id, c, ev2.Checks)
+		}
+	}
+}
+
+func TestStreamShortTotalTimingAnomalyWarns(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		writeSSE(w, flusher, "", `{"id":"chatcmpl-short","object":"chat.completion.chunk","created":1,"model":"gpt-6-luna","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}`)
+		time.Sleep(100 * time.Millisecond)
+		for i := 0; i < 3; i++ {
+			writeSSE(w, flusher, "", fmt.Sprintf(`{"id":"chatcmpl-short","object":"chat.completion.chunk","created":1,"model":"gpt-6-luna","choices":[{"index":0,"delta":{"content":"x%d"},"finish_reason":null}]}`, i))
+		}
+		writeSSE(w, flusher, "", `{"id":"chatcmpl-short","object":"chat.completion.chunk","created":1,"model":"gpt-6-luna","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`)
+		writeSSE(w, flusher, "", "[DONE]")
+	}))
+	defer srv.Close()
+
+	st, targetID := testStore(t)
+	if err := st.SaveTarget(&model.Target{ID: targetID, Name: "mock", BaseURL: srv.URL, Protocol: model.ProtocolOpenAI}, "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := streamTestConfig(StreamConfig{
+		Prompt: "write a long answer", MaxTokens: 512, TimeoutMs: 5000,
+		MinTotalMs: 10000, BurstWindowMs: 80,
+	})
+	cfg.Targets = []TargetSpec{{TargetID: targetID, Models: []string{"gpt-6-luna"}, Protocol: "openai"}}
+	report := runModuleWith(t, st, targetID, cfg)
+	m := report.Models[0]
+	sf4 := streamCheck(m.Checks, "SF4")
+	if sf4 == nil || sf4.Status != StatusWarn || !strings.Contains(sf4.Evidence, "总耗时低于判定阈值") {
+		t.Fatalf("SF4=%+v checks=%+v", sf4, m.Checks)
+	}
+}
+
+func TestEvaluateStreamSingleShortBlockWording(t *testing.T) {
+	events := []streamEvent{
+		{Data: `{"id":"x","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}`, AtMs: 1},
+		{Data: `{"id":"x","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}]}`, AtMs: 900},
+		{Data: "[DONE]", AtMs: 950},
+	}
+	cfg := StreamConfig{Prompt: "p", MaxTokens: 512, TimeoutMs: 5000, MinTotalMs: 100, BurstWindowMs: 100}
+	ev := evaluateStream(model.ProtocolOpenAI, streamHTTPResult{Status: 200, ContentType: "text/event-stream", TotalMs: 950, Events: events}, cfg)
+	sf4 := streamCheck(ev.Checks, "SF4")
+	if sf4 == nil || sf4.Status != StatusWarn {
+		t.Fatalf("SF4=%+v checks=%+v", sf4, ev.Checks)
+	}
+	if strings.Contains(sf4.Evidence, "分块数正常") {
+		t.Fatalf("contradictory SF4 evidence: %s", sf4.Evidence)
+	}
+}
+
+func TestStreamTruncatedMetaAndEvidence(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		writeSSE(w, flusher, "", `{"id":"chatcmpl-trunc","object":"chat.completion.chunk","created":1,"model":"gpt-6-luna","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}`)
+		writeSSE(w, flusher, "", `{"id":"chatcmpl-trunc","object":"chat.completion.chunk","created":1,"model":"gpt-6-luna","choices":[{"index":0,"delta":{"content":"a"},"finish_reason":null}]}`)
+		writeSSE(w, flusher, "", `{"id":"chatcmpl-trunc","object":"chat.completion.chunk","created":1,"model":"gpt-6-luna","choices":[{"index":0,"delta":{"content":"b"},"finish_reason":"stop"}]}`)
+		writeSSE(w, flusher, "", "[DONE]")
+	}))
+	defer srv.Close()
+
+	st, targetID := testStore(t)
+	if err := st.SaveTarget(&model.Target{ID: targetID, Name: "mock", BaseURL: srv.URL, Protocol: model.ProtocolOpenAI}, "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := streamTestConfig(StreamConfig{
+		Prompt: "write a long answer", MaxTokens: 512, TimeoutMs: 5000,
+	})
+	cfg.Targets = []TargetSpec{{TargetID: targetID, Models: []string{"gpt-6-luna"}, Protocol: "openai"}}
+	cfg.Thresholds.MaxResponseBytes = 100
+	report, runID := runModuleWithID(t, st, targetID, cfg)
+	m := report.Models[0]
+	sf1 := streamCheck(m.Checks, "SF1")
+	if sf1 == nil || !strings.Contains(sf1.Evidence, "已截断") {
+		t.Fatalf("SF1=%+v checks=%+v", sf1, m.Checks)
+	}
+	items, _, err := st.ListItems(store.ItemFilter{RunID: runID, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) == 0 || items[0].Meta["truncated"] != true {
+		t.Fatalf("items=%+v", items)
+	}
+}
+
+func TestStreamAuthFailureMarksRunError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"message":"invalid api key","type":"authentication_error"}}`))
+	}))
+	defer srv.Close()
+
+	st, targetID := testStore(t)
+	if err := st.SaveTarget(&model.Target{ID: targetID, Name: "mock", BaseURL: srv.URL, Protocol: model.ProtocolOpenAI}, "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := streamTestConfig(StreamConfig{
+		Prompt: "write a long answer", MaxTokens: 512, TimeoutMs: 5000,
+	})
+	cfg.Targets = []TargetSpec{{TargetID: targetID, Models: []string{"gpt-6-luna"}, Protocol: "openai"}}
+	report := runModuleWith(t, st, targetID, cfg)
+	m := report.Models[0]
+	if m.Verdict != VerdictError {
+		t.Fatalf("verdict=%s, want error; checks=%+v", m.Verdict, m.Checks)
+	}
+	if c := streamCheck(m.Checks, "SF1"); c == nil || c.Status != StatusFail {
+		t.Fatalf("SF1=%+v", c)
+	}
+}
+
+func TestStreamUnsupportedEndpointMarkedNA(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"streaming is not supported for this model","type":"invalid_request_error"}}`))
+	}))
+	defer srv.Close()
+
+	st, targetID := testStore(t)
+	if err := st.SaveTarget(&model.Target{ID: targetID, Name: "mock", BaseURL: srv.URL, Protocol: model.ProtocolOpenAI}, "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := streamTestConfig(StreamConfig{
+		Prompt: "write a long answer", MaxTokens: 512, TimeoutMs: 5000,
+	})
+	cfg.Targets = []TargetSpec{{TargetID: targetID, Models: []string{"gpt-6-luna"}, Protocol: "openai"}}
+	report := runModuleWith(t, st, targetID, cfg)
+	m := report.Models[0]
+	if c := streamCheck(m.Checks, "SF1"); c == nil || c.Status != StatusNA {
+		t.Fatalf("SF1=%+v checks=%+v", c, m.Checks)
+	}
+	if m.Verdict != VerdictInconclusive {
+		t.Fatalf("verdict=%s, want inconclusive", m.Verdict)
+	}
+}
+
+func TestEvaluateStreamGeminiReasoningDoesNotHideShortAnswer(t *testing.T) {
+	content := strings.Repeat("a", 60)
+	data := fmt.Sprintf(`{"candidates":[{"content":{"role":"model","parts":[{"text":%q}]},"finishReason":"STOP"}],"responseId":"resp_reason","modelVersion":"gemini-2.5-pro-001","usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":100,"thoughtsTokenCount":300,"totalTokenCount":410}}`, content)
+	events := []streamEvent{{Data: data, AtMs: 500}}
+	cfg := StreamConfig{Prompt: "p", MaxTokens: 512, TimeoutMs: 5000, MinTotalMs: 100, BurstWindowMs: 100}
+	ev := evaluateStream(model.ProtocolGemini, streamHTTPResult{Status: 200, ContentType: "text/event-stream", TotalMs: 600, Events: events}, cfg)
+	if c := streamCheck(ev.Checks, "SF3"); c == nil || c.Status != StatusFail {
+		t.Fatalf("Gemini candidatesTokenCount should count as visible completion: %+v checks=%+v", c, ev.Checks)
+	}
+	if !ev.Suspicious {
+		t.Fatal("single-chunk Gemini answer with enough visible completion tokens should be suspicious")
+	}
+}
+
+func TestOpenAIStreamContentAndReasoningRunesConsistent(t *testing.T) {
+	longReasoning := strings.Repeat("r", 200)
+	data := fmt.Sprintf(`{"id":"x","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"OK","reasoning_content":%q},"finish_reason":"stop"}]}`, longReasoning)
+	a := analyzeOpenAIStream([]streamEvent{{Data: data, AtMs: 1}, {Data: "[DONE]", AtMs: 2}})
+	if a.ContentChunks != 1 || a.ContentRunes != 2 {
+		t.Fatalf("chunks=%d runes=%d, want 1/2", a.ContentChunks, a.ContentRunes)
+	}
+}
+
+func TestStreamOpenAIMissingDoneNotSuspicious(t *testing.T) {
+	long := strings.Repeat("word ", 50)
+	data, _ := json.Marshal(map[string]any{
+		"id": "chatcmpl-nodone", "object": "chat.completion.chunk", "created": 1, "model": "gpt-6-luna",
+		"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"role": "assistant", "content": long}, "finish_reason": "stop"}},
+	})
+	events := []streamEvent{{Data: string(data), AtMs: 900}}
+	cfg := StreamConfig{Prompt: "p", MaxTokens: 512, TimeoutMs: 5000, MinTotalMs: 100, BurstWindowMs: 100}
+	ev := evaluateStream(model.ProtocolOpenAI, streamHTTPResult{Status: 200, ContentType: "text/event-stream", TotalMs: 950, Events: events}, cfg)
+	if ev.Suspicious {
+		t.Fatalf("missing [DONE] should not trigger pseudo-stream: %+v", ev.Checks)
+	}
+	if c := streamCheck(ev.Checks, "SF2"); c == nil || c.Status != StatusWarn {
+		t.Fatalf("SF2=%+v checks=%+v", c, ev.Checks)
+	}
+	for _, id := range []string{"SF3", "SF4"} {
+		if c := streamCheck(ev.Checks, id); c == nil || c.Status != StatusNA {
+			t.Fatalf("%s=%+v checks=%+v", id, c, ev.Checks)
+		}
+	}
+}
+
+func TestEvaluateStreamBufferedFourChunksSuspicious(t *testing.T) {
+	chunkText := strings.Repeat("x", 250)
+	makeChunk := func(finish any) string {
+		data, _ := json.Marshal(map[string]any{
+			"id": "chatcmpl-burst", "object": "chat.completion.chunk", "created": 1, "model": "gpt-6-luna",
+			"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": chunkText}, "finish_reason": finish}},
+		})
+		return string(data)
+	}
+	role := `{"id":"chatcmpl-burst","object":"chat.completion.chunk","created":1,"model":"gpt-6-luna","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}`
+	events := []streamEvent{
+		{Data: role, AtMs: 1},
+		{Data: makeChunk(nil), AtMs: 900},
+		{Data: makeChunk(nil), AtMs: 902},
+		{Data: makeChunk(nil), AtMs: 904},
+		{Data: makeChunk("stop"), AtMs: 906},
+		{Data: "[DONE]", AtMs: 907},
+	}
+	cfg := StreamConfig{Prompt: "p", MaxTokens: 512, TimeoutMs: 5000, MinTotalMs: 100, BurstWindowMs: 100}
+	ev := evaluateStream(model.ProtocolOpenAI, streamHTTPResult{Status: 200, ContentType: "text/event-stream", TotalMs: 910, Events: events}, cfg)
+	if c := streamCheck(ev.Checks, "SF4"); c == nil || c.Status != StatusFail {
+		t.Fatalf("SF4=%+v checks=%+v", c, ev.Checks)
+	}
+	if !ev.Suspicious {
+		t.Fatal("buffered 4-chunk large answer should be suspicious")
+	}
+}
+
+func TestStreamOptionsFallbackPolicy(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"generic invalid body", `{"error":{"message":"invalid request body","type":"invalid_request_error"}}`, true},
+		{"stream options mentioned", `{"error":{"message":"Unknown parameter: stream_options"}}`, true},
+		{"incorrect api key", `{"error":{"message":"Incorrect API key provided","type":"invalid_request_error"}}`, false},
+		{"model not found", `{"error":{"message":"The model gpt-x does not exist"}}`, false},
+		{"unrelated param", `{"error":{"message":"max_tokens too large"}}`, false},
+	}
+	for _, tc := range cases {
+		if got := streamOptionsFallbackAllowed([]byte(tc.body)); got != tc.want {
+			t.Fatalf("%s: got=%v want=%v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestStreamBadAPIKey400MarksRunErrorWithoutRetry(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"Incorrect API key provided","type":"invalid_request_error"}}`))
+	}))
+	defer srv.Close()
+	st, targetID := testStore(t)
+	if err := st.SaveTarget(&model.Target{ID: targetID, Name: "mock", BaseURL: srv.URL, Protocol: model.ProtocolOpenAI}, "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := streamTestConfig(StreamConfig{Prompt: "write a long answer", MaxTokens: 512, TimeoutMs: 5000})
+	cfg.Targets = []TargetSpec{{TargetID: targetID, Models: []string{"gpt-6-luna"}, Protocol: "openai"}}
+	report := runModuleWith(t, st, targetID, cfg)
+	if requests.Load() != 1 {
+		t.Fatalf("auth 400 should not retry without stream_options: requests=%d", requests.Load())
+	}
+	if report.Models[0].Verdict != VerdictError {
+		t.Fatalf("verdict=%s, want error", report.Models[0].Verdict)
+	}
+}
+
+func TestStreamGeneric404NotNA(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	st, targetID := testStore(t)
+	if err := st.SaveTarget(&model.Target{ID: targetID, Name: "mock", BaseURL: srv.URL, Protocol: model.ProtocolOpenAI}, "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := streamTestConfig(StreamConfig{Prompt: "write a long answer", MaxTokens: 512, TimeoutMs: 5000})
+	cfg.Targets = []TargetSpec{{TargetID: targetID, Models: []string{"gpt-6-luna"}, Protocol: "openai"}}
+	report := runModuleWith(t, st, targetID, cfg)
+	m := report.Models[0]
+	if c := streamCheck(m.Checks, "SF1"); c == nil || c.Status != StatusFail {
+		t.Fatalf("generic 404 should fail SF1, got %+v", c)
+	}
+	if m.Verdict != VerdictError {
+		t.Fatalf("verdict=%s, want error", m.Verdict)
+	}
+}
+
+func TestStreamErrorBodyTruncatedFlag(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":{"message":"` + strings.Repeat("x", 500) + `"}}`))
+	}))
+	defer srv.Close()
+	st, targetID := testStore(t)
+	if err := st.SaveTarget(&model.Target{ID: targetID, Name: "mock", BaseURL: srv.URL, Protocol: model.ProtocolOpenAI}, "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := streamTestConfig(StreamConfig{Prompt: "write a long answer", MaxTokens: 512, TimeoutMs: 5000})
+	cfg.Targets = []TargetSpec{{TargetID: targetID, Models: []string{"gpt-6-luna"}, Protocol: "openai"}}
+	cfg.Thresholds.MaxResponseBytes = 100
+	_, runID := runModuleWithID(t, st, targetID, cfg)
+	items, _, err := st.ListItems(store.ItemFilter{RunID: runID, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) == 0 || items[0].Meta["truncated"] != true {
+		t.Fatalf("error body truncation not flagged: %+v", items)
+	}
+}
+
+func TestStreamUnsupportedReasonRequiresExplicitStreamCapabilityError(t *testing.T) {
+	if ok, _ := streamUnsupportedReason(http.StatusBadRequest, `{"error":{"message":"max_tokens is invalid for streaming"}}`); ok {
+		t.Fatal("parameter error mentioning streaming should not be classified as unsupported")
+	}
+	if ok, _ := streamUnsupportedReason(http.StatusNotFound, "404 page not found"); ok {
+		t.Fatal("generic 404 should not be classified as unsupported streaming")
+	}
+	if ok, _ := streamUnsupportedReason(http.StatusBadRequest, `{"error":{"message":"streaming is not supported for this model"}}`); !ok {
+		t.Fatal("explicit streaming unsupported error should be recognized")
+	}
+	if ok, _ := streamUnsupportedReason(http.StatusUnprocessableEntity, `{"error":{"message":"streamGenerateContent is unsupported"}}`); !ok {
+		t.Fatal("422 explicit streaming unsupported error should be recognized")
 	}
 }

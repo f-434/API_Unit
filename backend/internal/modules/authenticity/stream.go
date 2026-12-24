@@ -23,6 +23,8 @@ const (
 	streamDefaultBurstWindowMs = 150
 	streamCaseID               = "stream.sse"
 	streamCaptureLimit         = 1 << 20
+	streamMaxReadBytes         = 8 << 20
+	streamMaxEvents            = 20000
 )
 
 // DefaultStreamConfig 返回与后端校验一致的流式响应检测默认参数。
@@ -96,6 +98,7 @@ type streamHTTPResult struct {
 	LatencyMs    float64
 	Events       []streamEvent
 	Truncated    bool
+	LimitReached bool
 	Err          error
 	ReadErr      error
 }
@@ -128,6 +131,7 @@ type streamEvaluation struct {
 	MessageID  string
 	Model      string
 	Finish     string
+	RunError   string
 	Suspicious bool
 }
 
@@ -257,8 +261,15 @@ func (r *modelRun) postStreamOnce(ctx context.Context, endpoint string, headers 
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		data, readErr := io.ReadAll(io.LimitReader(resp.Body, limit))
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		overLimit := int64(len(data)) > limit
+		if overLimit {
+			data = data[:limit]
+		}
 		addRaw(string(data))
+		if overLimit {
+			truncated = true
+		}
 		if readErr != nil && out.ReadErr == nil {
 			out.ReadErr = readErr
 		}
@@ -269,11 +280,21 @@ func (r *modelRun) postStreamOnce(ctx context.Context, endpoint string, headers 
 		return out
 	}
 
-	br := bufio.NewReaderSize(resp.Body, 64*1024)
+	// 用 LimitedReader 同时约束单行与总读取量，避免异常上游无视 max_tokens
+	// 持续吐流导致内存或 CPU 耗尽。
+	limited := &io.LimitedReader{R: resp.Body, N: streamMaxReadBytes + 1}
+	br := bufio.NewReaderSize(limited, 64*1024)
+	readBytes := int64(0)
 	var eventName string
 	var dataLines []string
 	flush := func(at time.Time) {
 		if eventName == "" && len(dataLines) == 0 {
+			return
+		}
+		if len(out.Events) >= streamMaxEvents {
+			out.LimitReached = true
+			eventName = ""
+			dataLines = dataLines[:0]
 			return
 		}
 		out.Events = append(out.Events, streamEvent{
@@ -287,6 +308,11 @@ func (r *modelRun) postStreamOnce(ctx context.Context, endpoint string, headers 
 	for {
 		line, rerr := br.ReadString('\n')
 		if len(line) > 0 {
+			readBytes += int64(len(line))
+			if readBytes > streamMaxReadBytes {
+				out.LimitReached = true
+				break
+			}
 			addRaw(line)
 			trimmed := strings.TrimRight(line, "\r\n")
 			switch {
@@ -307,6 +333,9 @@ func (r *modelRun) postStreamOnce(ctx context.Context, endpoint string, headers 
 					dataLines = append(dataLines, value)
 				}
 			}
+			if out.LimitReached {
+				break
+			}
 		}
 		if rerr != nil {
 			if rerr == io.EOF {
@@ -320,13 +349,55 @@ func (r *modelRun) postStreamOnce(ctx context.Context, endpoint string, headers 
 	out.ResponseJSON = raw.String()
 	out.TotalMs = streamElapsedMs(start, time.Now())
 	out.LatencyMs = out.TotalMs
-	out.Truncated = truncated
+	out.Truncated = truncated || out.LimitReached
 	return out
 }
 
-func streamOptionsRejected(body []byte) bool {
-	s := strings.ToLower(string(body))
-	return strings.Contains(s, "stream_options") || strings.Contains(s, "include_usage")
+// streamAuthFailureBody 在通用鉴权判断之外再覆盖常见 400 鉴权文案。
+func streamAuthFailureBody(body []byte) bool {
+	if isAuthFailureBody(body) {
+		return true
+	}
+	low := strings.ToLower(string(body))
+	for _, kw := range []string{
+		"incorrect api key", "invalid api key", "api key", "api_key",
+		"authentication", "unauthorized", "permission denied", "access denied",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func streamModelNotFoundBody(low string) bool {
+	return strings.Contains(low, "model_not_found") ||
+		(strings.Contains(low, "model") && (strings.Contains(low, "not found") || strings.Contains(low, "does not exist") || strings.Contains(low, "not exist")))
+}
+
+// streamOptionsFallbackAllowed 判断 400/422 是否适合去掉可选的
+// stream_options 再试一次。明确是鉴权、模型不存在或无关参数错误的请求
+// 不回退，避免掩盖真实配置问题或多发一次请求。
+func streamOptionsFallbackAllowed(body []byte) bool {
+	if streamAuthFailureBody(body) {
+		return false
+	}
+	low := strings.ToLower(string(body))
+	if streamModelNotFoundBody(low) {
+		return false
+	}
+	if strings.Contains(low, "stream_options") || strings.Contains(low, "include_usage") {
+		return true
+	}
+	for _, kw := range []string{
+		"invalid request body", "unknown parameter", "unrecognized",
+		"extra inputs", "unexpected parameter", "invalid parameter",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *modelRun) postStreamWithRetry(ctx context.Context, endpoint string, headers map[string]string, body map[string]any, timeout time.Duration) streamHTTPResult {
@@ -344,7 +415,7 @@ func (r *modelRun) postStreamWithRetry(ctx context.Context, endpoint string, hea
 		// 旧版 Azure api-version 或部分兼容网关不接受 stream_options，
 		// 去掉后立即重试一次，不占用普通重试预算。
 		if last.Err == nil && !streamOptRetried && (last.Status == http.StatusBadRequest || last.Status == http.StatusUnprocessableEntity) {
-			if _, ok := body["stream_options"]; ok && streamOptionsRejected([]byte(last.ResponseJSON)) {
+			if _, ok := body["stream_options"]; ok && streamOptionsFallbackAllowed([]byte(last.ResponseJSON)) {
 				delete(body, "stream_options")
 				streamOptRetried = true
 				i--
@@ -389,6 +460,7 @@ func (r *modelRun) runStreamCheck() {
 	endpoint, err := resolveStreamEndpoint(r.job.target, r.job.spec, r.protocolName, r.job.model)
 	if err != nil {
 		reason := "流式端点解析失败: " + err.Error()
+		r.setRunError(reason)
 		r.add(CheckReport{
 			ID: "SF1", Group: GroupStream, Name: "流式传输为 SSE 事件流",
 			Status: StatusFail, Weight: WeightHard, CaseID: caseID,
@@ -406,6 +478,9 @@ func (r *modelRun) runStreamCheck() {
 	res := r.postStreamWithRetry(r.ctx, endpoint, headers, body, r.streamTimeout(cfg))
 	ev := evaluateStream(r.protocolName, res, cfg)
 	r.streamSuspicious = ev.Suspicious
+	if ev.RunError != "" {
+		r.setRunError(ev.RunError)
+	}
 	for i := range ev.Checks {
 		ev.Checks[i].CaseID = caseID
 	}
@@ -423,6 +498,8 @@ func evaluateStream(proto model.Protocol, res streamHTTPResult, cfg StreamConfig
 	if res.Err != nil {
 		sf1.Status = StatusFail
 		sf1.Evidence = "流式请求网络错误: " + truncateText(res.Err.Error(), 300)
+		out.RunError = sf1.Evidence
+		out.Meta = streamEarlyMeta(res, cfg, sf1.Evidence, false)
 		out.Checks = append(out.Checks, sf1)
 		out.Checks = append(out.Checks, streamNA("SF2", "流式事件字段符合官方规范", "流式请求未成功"),
 			streamNA("SF3", "回答内容按增量分块返回", "流式请求未成功"),
@@ -430,13 +507,30 @@ func evaluateStream(proto model.Protocol, res streamHTTPResult, cfg StreamConfig
 		return out
 	}
 	if res.Status < 200 || res.Status >= 300 {
+		bodyText := strings.TrimSpace(res.ResponseJSON)
+		if ok, reason := streamUnsupportedReason(res.Status, bodyText); ok {
+			sf1.Status = StatusNA
+			sf1.Evidence = reason
+			out.Meta = streamEarlyMeta(res, cfg, reason, false)
+			out.Checks = append(out.Checks, sf1)
+			out.Checks = append(out.Checks, streamNA("SF2", "流式事件字段符合官方规范", "上游不支持流式请求"),
+				streamNA("SF3", "回答内容按增量分块返回", "上游不支持流式请求"),
+				streamNA("SF4", "流式事件到达时间分布正常", "上游不支持流式请求"))
+			return out
+		}
 		sf1.Status = StatusFail
-		body := truncateText(strings.TrimSpace(res.ResponseJSON), 300)
+		body := truncateText(bodyText, 300)
 		if body == "" {
 			body = http.StatusText(res.Status)
 		}
 		sf1.Evidence = fmt.Sprintf("HTTP %d %s", res.Status, body)
+		out.Meta = streamEarlyMeta(res, cfg, sf1.Evidence, false)
 		out.Checks = append(out.Checks, sf1)
+		if res.Status == 400 && streamAuthFailureBody([]byte(res.ResponseJSON)) {
+			out.RunError = "流式请求鉴权失败（HTTP 400）"
+		} else if res.Status == 401 || res.Status == 403 || res.Status == 408 || res.Status == 429 || res.Status >= 500 || res.Status == 404 {
+			out.RunError = fmt.Sprintf("流式请求返回 HTTP %d，无法完成检测", res.Status)
+		}
 		reason := fmt.Sprintf("流式请求返回 HTTP %d", res.Status)
 		out.Checks = append(out.Checks, streamNA("SF2", "流式事件字段符合官方规范", reason),
 			streamNA("SF3", "回答内容按增量分块返回", reason),
@@ -460,6 +554,7 @@ func evaluateStream(proto model.Protocol, res streamHTTPResult, cfg StreamConfig
 		default:
 			sf1.Evidence = "响应未包含可解析的 SSE 事件（响应体为空或格式异常）"
 		}
+		out.Meta = streamEarlyMeta(res, cfg, sf1.Evidence, out.Suspicious)
 		out.Checks = append(out.Checks, sf1)
 		out.Checks = append(out.Checks, streamNA("SF2", "流式事件字段符合官方规范", "未返回 SSE 事件流"),
 			streamNA("SF3", "回答内容按增量分块返回", "未返回 SSE 事件流"),
@@ -474,6 +569,9 @@ func evaluateStream(proto model.Protocol, res streamHTTPResult, cfg StreamConfig
 		sf1.Status = StatusWarn
 		sf1.Evidence = fmt.Sprintf("响应体为 SSE，但 Content-Type=%q 不是 text/event-stream；SSE 事件 %d 个", res.ContentType, len(res.Events))
 	}
+	if res.Truncated && !res.LimitReached {
+		sf1.Evidence += "；原始响应超过捕获上限，展示内容已截断"
+	}
 	out.Checks = append(out.Checks, sf1)
 
 	var a streamAnalysis
@@ -487,6 +585,11 @@ func evaluateStream(proto model.Protocol, res streamHTTPResult, cfg StreamConfig
 	}
 	if res.ReadErr != nil {
 		a.HardViolations = append(a.HardViolations, "流读取中断: "+res.ReadErr.Error())
+		out.RunError = "流式读取中断: " + res.ReadErr.Error()
+	}
+	if res.LimitReached {
+		a.HardViolations = append(a.HardViolations, fmt.Sprintf(
+			"流式响应超过解析上限（%d 字节 / %d 个事件），已提前停止读取", streamMaxReadBytes, streamMaxEvents))
 	}
 	if a.Malformed > 0 {
 		a.Warnings = append(a.Warnings, fmt.Sprintf("%d 个 SSE 数据块不是合法 JSON", a.Malformed))
@@ -523,13 +626,34 @@ func evaluateStream(proto model.Protocol, res streamHTTPResult, cfg StreamConfig
 
 	firstContentMs, lastContentMs, spanMs, maxGapMs, bursts := computeStreamTiming(a.ContentTimes, cfg.BurstWindowMs)
 	totalMs := res.TotalMs
-	substantial := a.ContentRunes >= 80 || a.Usage.Completion >= 100
-	structuralStrong := a.ContentChunks == 1 && substantial
-	chunkingAnomaly := a.ContentChunks >= 2 && a.ContentChunks <= 3 && a.ContentRunes >= 300
-	timingUsable := totalMs >= float64(cfg.MinTotalMs)
-	timingAnomaly := timingUsable && a.ContentChunks > 0 &&
+	// completion_tokens 可能包含隐藏推理 token，扣除 reasoning 避免把短回答
+	// 误判为“大块一次性返回”。
+	visibleCompletion := a.Usage.Completion
+	if proto != model.ProtocolGemini && a.Usage.Reasoning > 0 {
+		// OpenAI / Claude 的 completion/output token 包含推理 token；
+		// Gemini 的 thoughtsTokenCount 独立于 candidatesTokenCount，不能扣减。
+		visibleCompletion -= a.Usage.Reasoning
+	}
+	if visibleCompletion < 0 {
+		visibleCompletion = 0
+	}
+	substantial := a.ContentRunes >= 80 || visibleCompletion >= 100
+	cleanStream := res.ReadErr == nil && !res.LimitReached && a.Terminal
+	if proto == model.ProtocolOpenAI {
+		cleanStream = cleanStream && a.DoneSeen && a.FinishReason != ""
+	}
+	structuralStrong := cleanStream && a.ContentChunks == 1 && substantial
+	avgRunesPerChunk := 0
+	if a.ContentChunks > 0 {
+		avgRunesPerChunk = a.ContentRunes / a.ContentChunks
+	}
+	chunkingAnomaly := cleanStream && a.ContentChunks >= 2 && a.ContentRunes >= 300 &&
+		(a.ContentChunks <= 3 || avgRunesPerChunk >= 150)
+	rawTimingAnomaly := a.ContentChunks > 0 &&
 		spanMs <= float64(cfg.BurstWindowMs) &&
 		firstContentMs >= totalMs*0.8
+	timingUsable := totalMs >= float64(cfg.MinTotalMs)
+	timingAnomaly := timingUsable && rawTimingAnomaly
 	timingStrong := timingAnomaly && (structuralStrong || chunkingAnomaly)
 
 	sf3 := CheckReport{
@@ -537,6 +661,9 @@ func evaluateStream(proto model.Protocol, res streamHTTPResult, cfg StreamConfig
 		Weight: WeightHard, CaseID: streamCaseID, DurationMs: int64(totalMs),
 	}
 	switch {
+	case !cleanStream:
+		sf3.Status = StatusNA
+		sf3.Evidence = fmt.Sprintf("流未正常结束，不评估分块伪流式（已观察 %d 个内容块，约 %d 字符）", a.ContentChunks, a.ContentRunes)
 	case a.ContentChunks == 0:
 		sf3.Status = StatusFail
 		sf3.Evidence = "流式响应中没有可解析的内容增量"
@@ -548,13 +675,16 @@ func evaluateStream(proto model.Protocol, res streamHTTPResult, cfg StreamConfig
 		sf3.Evidence = fmt.Sprintf("仅 1 个内容块，但输出较短（%d 字符），无法可靠判断", a.ContentRunes)
 	case chunkingAnomaly:
 		sf3.Status = StatusWarn
-		sf3.Evidence = fmt.Sprintf("输出较长（%d 字符）但仅 %d 个内容块，分块偏少", a.ContentRunes, a.ContentChunks)
+		sf3.Evidence = fmt.Sprintf("输出较长（%d 字符）但仅 %d 个内容块（平均每块约 %d 字符），分块偏少", a.ContentRunes, a.ContentChunks, avgRunesPerChunk)
 	default:
 		sf3.Status = StatusPass
 		sf3.Evidence = fmt.Sprintf("收到 %d 个内容块（约 %d 字符）", a.ContentChunks, a.ContentRunes)
 	}
 	if a.Usage.Reported && a.Usage.Completion > 0 {
 		sf3.Evidence += fmt.Sprintf("；usage completion_tokens=%d", a.Usage.Completion)
+		if a.Usage.Reasoning > 0 {
+			sf3.Evidence += fmt.Sprintf("（reasoning=%d）", a.Usage.Reasoning)
+		}
 	}
 	out.Checks = append(out.Checks, sf3)
 
@@ -565,6 +695,9 @@ func evaluateStream(proto model.Protocol, res streamHTTPResult, cfg StreamConfig
 	if len(a.ContentTimes) == 0 {
 		sf4.Status = StatusNA
 		sf4.Evidence = "没有内容事件可用于到达时间分析"
+	} else if !cleanStream {
+		sf4.Status = StatusNA
+		sf4.Evidence = fmt.Sprintf("流未正常结束，不评估到达时间伪流式（已观察 %d 个内容块）", a.ContentChunks)
 	} else {
 		metric := fmt.Sprintf(
 			"TTFT %.0f ms；首末内容跨度 %.1f ms；总耗时 %.0f ms；突发 %d 次；最大间隔 %.1f ms；窗口 %d ms",
@@ -574,16 +707,20 @@ func evaluateStream(proto model.Protocol, res streamHTTPResult, cfg StreamConfig
 		case !timingUsable:
 			sf4.Status = StatusPass
 			sf4.Evidence = metric + fmt.Sprintf("；总耗时低于判定阈值 %d ms，时间分布仅供参考", cfg.MinTotalMs)
-			if timingAnomaly {
+			if rawTimingAnomaly {
 				sf4.Status = StatusWarn
-				sf4.Evidence += "；内容块集中在响应末尾"
+				sf4.Evidence += "；内容块集中在响应末尾（总耗时低于判定阈值，仅供参考）"
 			}
 		case timingStrong:
 			sf4.Status = StatusFail
 			sf4.Evidence = metric + "；内容块全部集中在响应末尾窗口内，疑似服务端缓冲后一次性返回"
 		case timingAnomaly:
 			sf4.Status = StatusWarn
-			sf4.Evidence = metric + "；内容块到达高度集中，疑似上游缓冲（分块数正常，仅作警告）"
+			if a.ContentChunks <= 1 {
+				sf4.Evidence = metric + "；内容块集中在响应末尾，但仅 1 个内容块，分块数量不足以判定伪流式"
+			} else {
+				sf4.Evidence = metric + "；内容块到达高度集中，疑似上游缓冲（分块数正常，仅作警告）"
+			}
 		default:
 			sf4.Status = StatusPass
 			sf4.Evidence = metric
@@ -591,7 +728,7 @@ func evaluateStream(proto model.Protocol, res streamHTTPResult, cfg StreamConfig
 	}
 	out.Checks = append(out.Checks, sf4)
 
-	if structuralStrong || timingStrong {
+	if cleanStream && (structuralStrong || timingStrong) {
 		out.Suspicious = true
 	}
 
@@ -633,8 +770,11 @@ func evaluateStream(proto model.Protocol, res streamHTTPResult, cfg StreamConfig
 		"usageReported":      a.Usage.Reported,
 		"timingUsable":       timingUsable,
 		"timingAnomaly":      timingAnomaly,
+		"cleanStream":        cleanStream,
 		"structuralPseudo":   structuralStrong,
 		"timingStrongPseudo": timingStrong,
+		"rawTruncated":       res.Truncated,
+		"readLimitReached":   res.LimitReached,
 		"pseudoStream":       out.Suspicious,
 	}
 	out.Meta = map[string]any{
@@ -644,6 +784,84 @@ func evaluateStream(proto model.Protocol, res streamHTTPResult, cfg StreamConfig
 		"streamSummary":    a.Summary,
 	}
 	return out
+}
+
+// streamUnsupportedReason 只把上游明确不支持/未实现流式接口的 400/404/405
+// 记为 N/A；鉴权、限流、网络、模型不存在和 5xx 仍作为执行错误或失败处理。
+func streamUnsupportedReason(status int, body string) (bool, string) {
+	if status == http.StatusMethodNotAllowed {
+		return true, "上游不支持流式请求（HTTP 405）"
+	}
+	if status != http.StatusBadRequest && status != http.StatusNotFound && status != http.StatusUnprocessableEntity {
+		return false, ""
+	}
+	if streamAuthFailureBody([]byte(body)) {
+		return false, ""
+	}
+	low := strings.ToLower(body)
+	if streamModelNotFoundBody(low) {
+		return false, ""
+	}
+	// 去掉 upstream / stream_options 再检查 stream，避免把这两个词误判为
+	// 流式能力错误。
+	norm := strings.ReplaceAll(strings.ReplaceAll(low, "upstream", ""), "stream_options", "")
+	streamMention := strings.Contains(norm, "stream") || strings.Contains(low, "sse")
+	if !streamMention {
+		return false, ""
+	}
+	hasUnsupported := false
+	for _, kw := range []string{
+		"not supported", "unsupported", "does not support", "not implemented",
+		"not available", "not allowed", "not enabled", "streaming disabled",
+		"stream disabled", "unknown parameter",
+	} {
+		if strings.Contains(low, kw) {
+			hasUnsupported = true
+			break
+		}
+	}
+	// 404 且明确提到 stream/sse（如 streamGenerateContent not found）视为不支持。
+	if status == http.StatusNotFound || hasUnsupported {
+		return true, fmt.Sprintf("上游不支持流式请求（HTTP %d）: %s", status, truncateText(body, 240))
+	}
+	return false, ""
+}
+
+func streamBaseMetrics(res streamHTTPResult, cfg StreamConfig) map[string]any {
+	firstEventMs, lastEventMs := 0.0, 0.0
+	if len(res.Events) > 0 {
+		firstEventMs = res.Events[0].AtMs
+		lastEventMs = res.Events[len(res.Events)-1].AtMs
+	}
+	return map[string]any{
+		"httpStatus":       res.Status,
+		"contentType":      res.ContentType,
+		"headerMs":         roundMs(res.HeaderMs),
+		"totalMs":          roundMs(res.TotalMs),
+		"ttftMs":           0.0,
+		"spanMs":           0.0,
+		"firstEventMs":     roundMs(firstEventMs),
+		"lastEventMs":      roundMs(lastEventMs),
+		"eventCount":       len(res.Events),
+		"contentChunks":    0,
+		"contentRunes":     0,
+		"burstWindowMs":    cfg.BurstWindowMs,
+		"minTotalMs":       cfg.MinTotalMs,
+		"rawTruncated":     res.Truncated,
+		"readLimitReached": res.LimitReached,
+		"pseudoStream":     false,
+	}
+}
+
+func streamEarlyMeta(res streamHTTPResult, cfg StreamConfig, summary string, pseudo bool) map[string]any {
+	metrics := streamBaseMetrics(res, cfg)
+	metrics["pseudoStream"] = pseudo
+	return map[string]any{
+		"stream":           true,
+		"streamMetrics":    metrics,
+		"streamSummary":    summary,
+		"streamViolations": []string{},
+	}
 }
 
 func streamNA(id, name, evidence string) CheckReport {
@@ -695,18 +913,19 @@ func computeStreamTiming(times []float64, windowMs int) (first, last, span, maxG
 	return
 }
 
-func addStreamContent(a *streamAnalysis, text string, atMs float64) {
+func addStreamContent(a *streamAnalysis, content *strings.Builder, text string, atMs float64) {
 	if text == "" {
 		return
 	}
 	a.ContentChunks++
 	a.ContentTimes = append(a.ContentTimes, atMs)
 	a.ContentRunes += len([]rune(text))
-	a.ContentText += text
+	content.WriteString(text)
 }
 
 func analyzeOpenAIStream(events []streamEvent) streamAnalysis {
 	var a streamAnalysis
+	var content strings.Builder
 	var firstID, firstModel string
 	var firstCreated float64
 	createdSeen := false
@@ -818,10 +1037,7 @@ func analyzeOpenAIStream(events []streamEvent) streamAnalysis {
 			if total == "" {
 				total = eventTool
 			}
-			addStreamContent(&a, total, ev.AtMs)
-			if eventText != "" && eventReasoning != "" {
-				a.ContentRunes += len([]rune(eventReasoning))
-			}
+			addStreamContent(&a, &content, total, ev.AtMs)
 		}
 	}
 	a.MessageID = firstID
@@ -847,6 +1063,7 @@ func analyzeOpenAIStream(events []streamEvent) streamAnalysis {
 	}
 	a.Summary = fmt.Sprintf("OpenAI Chat：事件 %d 个，id=%q，model=%q，finish_reason=%q，[DONE]=%v",
 		a.EventCount, truncateText(firstID, 80), truncateText(firstModel, 80), a.FinishReason, a.DoneSeen)
+	a.ContentText = content.String()
 	return a
 }
 
@@ -863,6 +1080,7 @@ func openAIUsageFromMap(u map[string]any) usageInfo {
 
 func analyzeClaudeStream(events []streamEvent) streamAnalysis {
 	var a streamAnalysis
+	var content strings.Builder
 	seenStart := false
 	seenStop := false
 	pingCount := 0
@@ -936,7 +1154,7 @@ func analyzeClaudeStream(events []streamEvent) streamAnalysis {
 					text = getString(block, "thinking")
 				}
 				if text != "" {
-					addStreamContent(&a, text, ev.AtMs)
+					addStreamContent(&a, &content, text, ev.AtMs)
 				}
 			}
 		case "content_block_delta":
@@ -947,23 +1165,23 @@ func analyzeClaudeStream(events []streamEvent) streamAnalysis {
 			switch getString(delta, "type") {
 			case "text_delta":
 				if s := getString(delta, "text"); s != "" {
-					addStreamContent(&a, s, ev.AtMs)
+					addStreamContent(&a, &content, s, ev.AtMs)
 				}
 			case "thinking_delta":
 				if s := getString(delta, "thinking"); s != "" {
-					addStreamContent(&a, s, ev.AtMs)
+					addStreamContent(&a, &content, s, ev.AtMs)
 				}
 			case "input_json_delta":
 				if s := getString(delta, "partial_json"); s != "" {
-					addStreamContent(&a, s, ev.AtMs)
+					addStreamContent(&a, &content, s, ev.AtMs)
 				}
 			case "signature_delta":
 				// signature 是 thinking 块结束时的完整性签名，不是正文增量。
 			default:
 				if s := getString(delta, "text"); s != "" {
-					addStreamContent(&a, s, ev.AtMs)
+					addStreamContent(&a, &content, s, ev.AtMs)
 				} else if s := getString(delta, "thinking"); s != "" {
-					addStreamContent(&a, s, ev.AtMs)
+					addStreamContent(&a, &content, s, ev.AtMs)
 				}
 			}
 		case "content_block_stop":
@@ -974,7 +1192,7 @@ func analyzeClaudeStream(events []streamEvent) streamAnalysis {
 					a.FinishReason = sr
 				}
 				if s := getString(d, "thinking"); s != "" {
-					addStreamContent(&a, s, ev.AtMs)
+					addStreamContent(&a, &content, s, ev.AtMs)
 				}
 			}
 			if sr := getString(m, "stop_reason"); sr != "" {
@@ -1027,11 +1245,13 @@ func analyzeClaudeStream(events []streamEvent) streamAnalysis {
 	}
 	a.Summary = fmt.Sprintf("Claude Messages：事件 %d 个，message.id=%q，model=%q，stop_reason=%q，ping=%d",
 		a.EventCount, truncateText(messageID, 80), truncateText(modelName, 80), a.FinishReason, pingCount)
+	a.ContentText = content.String()
 	return a
 }
 
 func analyzeGeminiStream(events []streamEvent) streamAnalysis {
 	var a streamAnalysis
+	var content strings.Builder
 	responseID := ""
 	modelVersion := ""
 	usageSeen := false
@@ -1136,7 +1356,7 @@ func analyzeGeminiStream(events []streamEvent) streamAnalysis {
 			}
 		}
 		if eventChunk && eventText != "" {
-			addStreamContent(&a, eventText, ev.AtMs)
+			addStreamContent(&a, &content, eventText, ev.AtMs)
 		}
 	}
 	a.MessageID = responseID
@@ -1160,6 +1380,7 @@ func analyzeGeminiStream(events []streamEvent) streamAnalysis {
 	}
 	a.Summary = fmt.Sprintf("Gemini GenerateContent：事件 %d 个，responseId=%q，modelVersion=%q，finishReason=%q",
 		a.EventCount, truncateText(responseID, 80), truncateText(modelVersion, 80), a.FinishReason)
+	a.ContentText = content.String()
 	return a
 }
 
@@ -1218,6 +1439,9 @@ func (r *modelRun) recordStreamItem(res streamHTTPResult, endpoint string, ev st
 	}
 	if ev.Model != "" {
 		it.Meta["upstreamModel"] = ev.Model
+	}
+	if res.Truncated || res.LimitReached {
+		it.Meta["truncated"] = true
 	}
 	if len(ev.Checks) > 0 {
 		it.Meta["checkId"] = ev.Checks[0].ID

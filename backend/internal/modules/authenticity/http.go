@@ -72,7 +72,7 @@ func isAzureEndpoint(base string) bool {
 // 区域端点形如 us-central1-aiplatform.googleapis.com，global 端点为
 // aiplatform.googleapis.com，多区域端点形如 aiplatform.us.rep.googleapis.com。
 func isVertexHostName(host string) bool {
-	h := strings.ToLower(host)
+	h := strings.TrimSuffix(strings.ToLower(host), ".")
 	return strings.Contains(h, "aiplatform") && strings.HasSuffix(h, "googleapis.com")
 }
 
@@ -82,7 +82,24 @@ func isVertexURL(raw string) bool {
 	if err != nil {
 		return false
 	}
-	return isVertexHostName(u.Host)
+	return isVertexHostName(u.Hostname()) || isVertexPath(u.Path)
+}
+
+// isVertexPath 判断路径是否包含 Vertex 资源段
+// /projects/{project}/locations/{location}/publishers/{publisher}。
+// 这样通过自定义域名或反向代理访问 Vertex 时也能走 Vertex 路径与 Bearer 鉴权。
+func isVertexPath(rawPath string) bool {
+	parts := splitPath(rawPath)
+	project, location := findVertexLocation(parts)
+	if project == "" || location == "" {
+		return false
+	}
+	for i := 0; i+1 < len(parts); i++ {
+		if parts[i] == "publishers" && parts[i+1] != "" && parts[i+1] != "models" {
+			return true
+		}
+	}
+	return false
 }
 
 // geminiEndpoint 按 AI Studio 或 Vertex AI 的原生路径构造 Gemini 端点。
@@ -100,7 +117,7 @@ func geminiEndpoint(root, modelName string, stream bool) (string, error) {
 	if stream {
 		action = ":streamGenerateContent?alt=sse"
 	}
-	if isVertexHostName(u.Host) {
+	if isVertexHostName(u.Hostname()) || isVertexPath(u.Path) {
 		basePath, parsedModel, err := vertexResourcePath(u.Path, rawName)
 		if err != nil {
 			return "", err
@@ -138,6 +155,19 @@ func vertexResourcePath(rawPath, modelName string) (string, string, error) {
 	if idx >= 0 {
 		prefix = parts[:idx]
 		search = parts[idx:]
+	} else {
+		// 缺少版本段时，不能把 projects/... 资源段一并当作路径前缀，
+		// 否则会在后面再次追加 v1/projects/... 导致路径重复。
+		for i, part := range parts {
+			if part == "projects" {
+				prefix = parts[:i]
+				search = parts[i:]
+				break
+			}
+		}
+		if len(search) > 0 && search[0] != "projects" {
+			prefix = nil
+		}
 	}
 	project, location := findVertexLocation(search)
 	modelID := findVertexModel(search)
