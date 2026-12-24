@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Button, Card, Form, Input } from 'antd'
-import { LockOutlined, ApiOutlined } from '@ant-design/icons'
+import { LockOutlined } from '@ant-design/icons'
 import { api } from '../api'
 
 export default function Login() {
@@ -41,7 +41,14 @@ export default function Login() {
     <div className="login-wrap">
       <Card className="login-card" bordered={false} bodyStyle={{ padding: 30 }}>
         <div className="login-brand">
-          <div className="logo"><ApiOutlined /></div>
+          <img
+            className="logo-img"
+            src="/logo-80.png"
+            srcSet="/logo-80.png 1x, /logo-128.png 2x"
+            width={40}
+            height={40}
+            alt="API Unit"
+          />
           <div style={{ fontSize: 18, fontWeight: 700 }}>API Unit</div>
         </div>
         {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 14 }} />}

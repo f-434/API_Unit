@@ -18,11 +18,9 @@ a { color: #165dff; }
 }
 .app-sider .ant-layout-sider-children { display: flex; flex-direction: column; height: 100%; }
 .app-brand { display: flex; align-items: center; gap: 10px; padding: 18px 18px 14px; color: #1d2129; }
-.app-brand .logo {
-  width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center;
-  background: linear-gradient(135deg, #165dff, #4080ff); color: #fff;
-  font-weight: 700; font-size: 15px; letter-spacing: .2px;
-  box-shadow: 0 6px 14px rgba(22, 93, 255, .24);
+.app-brand .logo-img {
+  width: 34px; height: 34px; object-fit: contain; display: block; flex: 0 0 auto;
+  border-radius: 9px; filter: drop-shadow(0 4px 10px rgba(22, 93, 255, .22));
 }
 .app-brand .name { font-weight: 700; font-size: 15px; letter-spacing: .2px; color: #1d2129; }
 .app-sider.ant-layout-sider-collapsed .app-brand { padding: 18px 0 14px; justify-content: center; }
@@ -140,7 +138,7 @@ a { color: #165dff; }
 }
 .login-card { width: 400px; border-radius: 16px; box-shadow: 0 18px 60px rgba(15, 23, 42, .10); }
 .login-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
-.login-brand .logo { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: linear-gradient(135deg, #165dff, #4080ff); color: #fff; font-weight: 700; box-shadow: 0 6px 16px rgba(22, 93, 255, .24); }
+.login-brand .logo-img { width: 40px; height: 40px; object-fit: contain; display: block; flex: 0 0 auto; border-radius: 11px; filter: drop-shadow(0 6px 16px rgba(22, 93, 255, .22)); }
 .quick-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
 .quick-card {
   display: flex; align-items: center; gap: 10px; padding: 13px 15px;

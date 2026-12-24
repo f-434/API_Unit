@@ -179,7 +179,14 @@ function Shell({ children }: { children: React.ReactNode }) {
         trigger={null}
       >
         <div className="app-brand">
-          <div className="logo">AU</div>
+          <img
+            className="logo-img"
+            src="/logo-64.png"
+            srcSet="/logo-64.png 1x, /logo-128.png 2x"
+            width={34}
+            height={34}
+            alt="API Unit"
+          />
           <div className="brand-text">
             <div className="name">API Unit</div>
           </div>
