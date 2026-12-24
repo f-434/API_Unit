@@ -69,7 +69,7 @@ func normalizeStreamConfig(c *StreamConfig) error {
 		c.BurstWindowMs = streamDefaultBurstWindowMs
 	}
 	if c.BurstWindowMs < 10 || c.BurstWindowMs > 60000 {
-		return fmt.Errorf("流式检测突发窗口必须在 10-60000 ms 之间")
+		return fmt.Errorf("流式检测突发窗口必须在 0.01-60 秒之间")
 	}
 	return nil
 }
@@ -190,6 +190,15 @@ func streamElapsedMs(start, at time.Time) float64 {
 
 func roundMs(v float64) float64 {
 	return math.Round(v*10) / 10
+}
+
+// formatSeconds 把毫秒格式化成秒，供报告证据展示。
+func formatSeconds(ms float64) string {
+	s := ms / 1000
+	if s < 1 {
+		return fmt.Sprintf("%.3fs", s)
+	}
+	return fmt.Sprintf("%.2fs", s)
 }
 
 // postStreamOnce 以流式方式读取一次请求，记录每个 SSE 事件的到达时间。
@@ -700,13 +709,14 @@ func evaluateStream(proto model.Protocol, res streamHTTPResult, cfg StreamConfig
 		sf4.Evidence = fmt.Sprintf("流未正常结束，不评估到达时间伪流式（已观察 %d 个内容块）", a.ContentChunks)
 	} else {
 		metric := fmt.Sprintf(
-			"TTFT %.0f ms；首末内容跨度 %.1f ms；总耗时 %.0f ms；突发 %d 次；最大间隔 %.1f ms；窗口 %d ms",
-			firstContentMs, spanMs, totalMs, bursts, maxGapMs, cfg.BurstWindowMs,
+			"TTFT %s；首末内容跨度 %s；总耗时 %s；突发 %d 次；最大间隔 %s；窗口 %s",
+			formatSeconds(firstContentMs), formatSeconds(spanMs), formatSeconds(totalMs),
+			bursts, formatSeconds(maxGapMs), formatSeconds(float64(cfg.BurstWindowMs)),
 		)
 		switch {
 		case !timingUsable:
 			sf4.Status = StatusPass
-			sf4.Evidence = metric + fmt.Sprintf("；总耗时低于判定阈值 %d ms，时间分布仅供参考", cfg.MinTotalMs)
+			sf4.Evidence = metric + fmt.Sprintf("；总耗时低于判定阈值 %s，时间分布仅供参考", formatSeconds(float64(cfg.MinTotalMs)))
 			if rawTimingAnomaly {
 				sf4.Status = StatusWarn
 				sf4.Evidence += "；内容块集中在响应末尾（总耗时低于判定阈值，仅供参考）"

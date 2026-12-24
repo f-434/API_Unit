@@ -353,7 +353,7 @@ function CheckRow({
             <span>ID {check.id}</span>
             <span>证据 {weightLabel[check.weight] || check.weight}</span>
             {!!check.repetition && <span>第 {check.repetition} 次</span>}
-            {!!check.durationMs && <span>{check.durationMs} ms</span>}
+            {!!check.durationMs && <span>{check.group === 'stream' ? `${(check.durationMs / 1000).toFixed(2)} s` : `${check.durationMs} ms`}</span>}
             {blocked && <span className="sig-blocked-meta">被 {check.blockedBy} 阻塞，未执行</span>}
           </div>
           {check.reason && <div className="auth-check-reason">{check.reason}</div>}

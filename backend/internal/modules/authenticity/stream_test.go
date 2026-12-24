@@ -707,6 +707,9 @@ func TestStreamShortTotalTimingAnomalyWarns(t *testing.T) {
 	if sf4 == nil || sf4.Status != StatusWarn || !strings.Contains(sf4.Evidence, "总耗时低于判定阈值") {
 		t.Fatalf("SF4=%+v checks=%+v", sf4, m.Checks)
 	}
+	if strings.Contains(sf4.Evidence, " ms") || !strings.Contains(sf4.Evidence, "s") {
+		t.Fatalf("SF4 evidence should use seconds: %s", sf4.Evidence)
+	}
 }
 
 func TestEvaluateStreamSingleShortBlockWording(t *testing.T) {
