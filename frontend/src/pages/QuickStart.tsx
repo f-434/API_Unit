@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Alert, Button, Cascader, Col, Collapse, Form, Input, Row, Segmented, Select, Space, message,
+  AutoComplete, Button, Cascader, Col, Collapse, Form, Input, Row, Select, Space, Tag, message,
 } from 'antd'
 import { PlayCircleOutlined, ReloadOutlined } from '@ant-design/icons'
 import { api } from '../api'
@@ -13,7 +13,7 @@ import { pruneHiddenFields, validateModuleConfig, type ModuleConfigContext } fro
 import { isAuthenticityHostedReady } from '../authenticity'
 import { kindLabel } from '../format'
 import { visibleModuleKinds } from '../moduleCatalog'
-import type { Kind, Target, TokenFamilyNode } from '../types'
+import type { Kind, TokenFamilyNode } from '../types'
 
 // 与 TargetFormModal 相同：Token 口径只选到平台/家族层，模型级由审计自动匹配。
 function familyOptions(nodes?: TokenFamilyNode[], depth = 0): any[] {
@@ -30,9 +30,9 @@ export default function QuickStart() {
   const [searchParams] = useSearchParams()
   const initialTargetId = searchParams.get('target') || undefined
   const [form] = Form.useForm()
-  const [connMode, setConnMode] = useState<'saved' | 'temp'>(initialTargetId ? 'saved' : 'temp')
   const [savedTargetId, setSavedTargetId] = useState<string | undefined>(initialTargetId)
-  const [modeTouched, setModeTouched] = useState(!!initialTargetId)
+  const pendingSelect = useRef<string | null>(null)
+  const appliedTargetRef = useRef<string | undefined>()
   const [submitting, setSubmitting] = useState(false)
   const [fetchingModels, setFetchingModels] = useState(false)
   const [modelOptions, setModelOptions] = useState<{ value: string; label: string }[]>([])
@@ -47,7 +47,7 @@ export default function QuickStart() {
     queryFn: api.targets,
     select: d => d.items,
   })
-  const savedModelsQuery = useModels(connMode === 'saved' ? savedTargetId : undefined)
+  const savedModelsQuery = useModels(savedTargetId)
   const { data: meta } = useQuery({ queryKey: ['meta'], queryFn: api.meta })
   const { data: promptData } = useQuery({ queryKey: ['prompts'], queryFn: api.prompts })
   const { data: authConfig, isLoading: authConfigLoading } = useQuery({ queryKey: ['authenticityConfig'], queryFn: api.authenticityConfig })
@@ -63,6 +63,10 @@ export default function QuickStart() {
     () => new Set(watchedModels.map(m => String(m || '').trim()).filter(Boolean)).size,
     [watchedModels],
   )
+  const selectedSavedTarget = useMemo(
+    () => targets.find(t => t.id === savedTargetId),
+    [targets, savedTargetId],
+  )
   const savedModelOptions = useMemo(() => {
     const list = (savedModelsQuery.data?.models || []) as any[]
     return list.map(m => {
@@ -70,50 +74,65 @@ export default function QuickStart() {
       return { value: id, label: `${id}${m?.ownedBy ? ` · ${m.ownedBy}` : ''}` }
     }).filter(o => o.value)
   }, [savedModelsQuery.data])
-  const activeModelOptions = connMode === 'saved' ? savedModelOptions : modelOptions
-  const modelLoading = connMode === 'saved' ? savedModelsQuery.isFetching : fetchingModels
-  const connected = connMode === 'temp' || !!savedTargetId
-  const canStart = modules.length > 0 && modelsCount > 0 && connected
+  const savedTargetOptions = useMemo(
+    () => targets.map(t => ({ value: t.baseUrl, label: `${t.name} · ${t.baseUrl}`, targetId: t.id })),
+    [targets],
+  )
+  const activeModelOptions = savedTargetId ? savedModelOptions : modelOptions
+  const modelLoading = savedTargetId ? savedModelsQuery.isFetching : fetchingModels
+  const canStart = modules.length > 0 && modelsCount > 0
   const moduleTitle = (kind: string) =>
     moduleKinds.find(m => m.kind === kind)?.title || kindLabel(kind)
 
-  // 没有指定 ?target= 且已有保存的上游时，默认使用“已保存上游”模式。
-  useEffect(() => {
-    if (!modeTouched && connMode === 'temp' && targets.length > 0) {
-      setConnMode('saved')
-    }
-  }, [targets.length, modeTouched, connMode])
-
   // 直接通过 ?target= 进入但目标已不存在时，清空失效选择。
   useEffect(() => {
-    if (connMode === 'saved' && savedTargetId && targets.length > 0 &&
-      !targets.some(t => t.id === savedTargetId)) {
+    if (savedTargetId && targets.length > 0 && !targets.some(t => t.id === savedTargetId)) {
       setSavedTargetId(undefined)
     }
-  }, [connMode, savedTargetId, targets])
+  }, [savedTargetId, targets])
 
-  // 切换上游后清空已选模型，避免把上一个上游的模型带到新目标。
+  // 选中已保存上游时把 URL 输入框回填为该上游的 URL。
   useEffect(() => {
-    if (connMode === 'saved') {
-      form.setFieldsValue({ models: [] })
+    if (!savedTargetId) {
+      appliedTargetRef.current = undefined
+      return
     }
-  }, [connMode, savedTargetId, form])
+    if (appliedTargetRef.current === savedTargetId) return
+    const t = targets.find(x => x.id === savedTargetId)
+    if (!t) return
+    appliedTargetRef.current = savedTargetId
+    pendingSelect.current = t.baseUrl
+    form.setFieldsValue({ baseUrl: t.baseUrl, models: [] })
+  }, [savedTargetId, targets, form])
+
+  // 切换上游/清空已保存选择时清空模型，避免把上一个上游的模型带到新目标。
+  useEffect(() => {
+    form.setFieldsValue({ models: [] })
+  }, [savedTargetId, form])
 
   useEffect(() => {
-    if (connMode === 'temp' && modelsFetchedFor && watchedBaseUrl !== modelsFetchedFor) {
+    if (modelsFetchedFor && watchedBaseUrl !== modelsFetchedFor) {
       setModelOptions([])
       setModelsFetchedFor('')
-      form.setFieldsValue({ models: [] })
+      if (!savedTargetId) form.setFieldsValue({ models: [] })
     }
-  }, [connMode, watchedBaseUrl, modelsFetchedFor, form])
+  }, [watchedBaseUrl, modelsFetchedFor, savedTargetId, form])
 
-  const switchMode = (next: 'saved' | 'temp') => {
-    setModeTouched(true)
-    if (next === connMode) return
-    setConnMode(next)
-    form.setFieldsValue({ models: [] })
-    setModelOptions([])
-    setModelsFetchedFor('')
+  const handleValuesChange = (changed: Record<string, any>) => {
+    if (!('baseUrl' in changed)) return
+    const next = String(changed.baseUrl || '')
+    // 下拉选中已保存上游时，onSelect 会设置 pendingSelect；只有手动改 URL 才切回临时测试。
+    if (pendingSelect.current !== null && next === pendingSelect.current) return
+    pendingSelect.current = null
+    setSavedTargetId(prev => (prev ? undefined : prev))
+  }
+
+  const handleSelectSaved = (value: string, option: any) => {
+    const target = targets.find(t => t.id === option?.targetId) || targets.find(t => t.baseUrl === value)
+    if (!target) return
+    pendingSelect.current = target.baseUrl
+    setSavedTargetId(target.id)
+    form.setFieldsValue({ baseUrl: target.baseUrl, apiKey: '', models: [] })
   }
 
   const configCtx: ModuleConfigContext = useMemo(() => {
@@ -156,8 +175,7 @@ export default function QuickStart() {
   }, [promptData, meta, authConfig, imageConfig])
 
   const fetchModels = async () => {
-    if (connMode === 'saved') {
-      if (!savedTargetId) return message.error('请先选择已保存的上游')
+    if (savedTargetId) {
       setFetchingModels(true)
       try {
         const res = await savedModelsQuery.refetch()
@@ -217,14 +235,11 @@ export default function QuickStart() {
     const v = form.getFieldsValue()
     let baseUrl = ''
     let apiKey = ''
-    let targetId: string | undefined
-    if (connMode === 'saved') {
-      if (!savedTargetId) return message.error('请先选择已保存的上游')
-      targetId = savedTargetId
-    } else {
+    const targetId = savedTargetId
+    if (!targetId) {
       baseUrl = String(v.baseUrl || '').trim()
       apiKey = String(v.apiKey || '').trim()
-      if (!baseUrl) return message.error('请输入 URL')
+      if (!baseUrl) return message.error('请输入 URL 或从下拉选择已保存上游')
       if (!apiKey) return message.error('请输入 Key')
     }
     const models = Array.from(new Set((v.models || []).map((m: string) => String(m || '').trim()).filter(Boolean))) as string[]
@@ -254,7 +269,7 @@ export default function QuickStart() {
       const res = await api.quickStart({
         name: String(v.name || '').trim() || undefined,
         targetId,
-        ...(connMode === 'temp' ? {
+        ...(!targetId ? {
           baseUrl,
           apiKey,
           tokenFamily: (v.tokenFamilyPath || []).join('/'),
@@ -264,7 +279,7 @@ export default function QuickStart() {
         moduleConfigs: configsPayload,
       })
       // Key 只用于本次请求，提交后立即清空输入框。
-      if (connMode === 'temp') form.setFieldsValue({ apiKey: '' })
+      if (!targetId) form.setFieldsValue({ apiKey: '' })
       qc.invalidateQueries({ queryKey: ['runs'] })
       message.success(`已创建 ${res.runs.length} 个测试项目，正在后台执行`)
       navigate('/runs')
@@ -279,71 +294,60 @@ export default function QuickStart() {
     <>
       <PageHeader title="新建测试" />
       <div className="panel home-connection">
-        <div className="panel-title">上游连接</div>
-        <div className="connection-mode-row">
-          <Segmented
-            value={connMode}
-            onChange={v => switchMode(v as 'saved' | 'temp')}
-            options={[
-              { value: 'saved', label: '已保存上游' },
-              { value: 'temp', label: '临时 URL / Key' },
-            ]}
-          />
-          {connMode === 'saved' && targets.length > 0 && (
-            <Button type="link" size="small" onClick={() => navigate('/targets')}>管理上游</Button>
-          )}
+        <div className="panel-title" style={{ justifyContent: 'space-between' }}>
+          <span>上游连接</span>
+          <Button
+            type="link"
+            size="small"
+            style={{ padding: 0, height: 'auto', fontWeight: 400 }}
+            onClick={() => navigate('/targets')}
+          >
+            管理上游
+          </Button>
         </div>
-        <Form form={form} layout="vertical" initialValues={{ tokenFamilyPath: [] }}>
-          {connMode === 'saved' ? (
-            targetsLoading ? (
-              <Form.Item label="选择上游" style={{ marginBottom: 14 }}>
-                <Select loading disabled placeholder="正在读取已保存上游…" style={{ width: '100%' }} />
-              </Form.Item>
-            ) : targets.length === 0 ? (
-              <Alert
-                type="info"
-                showIcon
-                style={{ marginBottom: 12 }}
-                message="还没有已保存的上游"
-                description="请先到“上游”页面添加并保存上游，再回来选择它发起测试。"
-                action={<Button size="small" onClick={() => navigate('/targets')}>去添加上游</Button>}
-              />
-            ) : (
-              <Form.Item label="选择上游" required style={{ marginBottom: 14 }}>
-                <Select
-                  showSearch
-                  optionFilterProp="label"
-                  value={savedTargetId}
-                  onChange={v => setSavedTargetId(v)}
-                  placeholder="选择已保存的上游"
-                  style={{ width: '100%' }}
-                  options={targets.map(t => ({ value: t.id, label: `${t.name} · ${t.baseUrl}`, target: t }))}
-                  optionRender={(opt: any) => {
-                    const t = opt.data.target as Target
-                    return (
-                      <Space direction="vertical" size={0}>
-                        <span style={{ fontWeight: 600 }}>{t.name}</span>
-                        <span className="muted small-mono" style={{ fontSize: 12 }}>{t.baseUrl} · {t.protocol}</span>
-                      </Space>
-                    )
+        <Form
+          form={form}
+          layout="vertical"
+          initialValues={{ tokenFamilyPath: [] }}
+          onValuesChange={handleValuesChange}
+        >
+          <Row gutter={[14, 0]}>
+            <Col xs={24} lg={selectedSavedTarget ? 24 : 12}>
+              <Form.Item
+                name="baseUrl"
+                label="URL / 已保存上游"
+                rules={[{ required: true, message: '请输入 URL 或选择已保存上游' }]}
+                extra={selectedSavedTarget
+                  ? (
+                    <Space size={6}>
+                      <Tag color="blue" style={{ marginInlineEnd: 0 }}>已保存上游</Tag>
+                      <span>{selectedSavedTarget.name} · 免填 Key</span>
+                    </Space>
+                  )
+                  : '直接输入 URL 作为临时测试；从下拉选中已保存上游可免填 Key'}
+              >
+                <AutoComplete
+                  allowClear
+                  options={savedTargetOptions}
+                  onSelect={handleSelectSaved}
+                  filterOption={(input: string, option: any) => {
+                    const text = `${option?.value || ''} ${option?.label || ''}`.toLowerCase()
+                    return text.includes(input.toLowerCase())
                   }}
+                  placeholder="https://api.example.com 或选择已保存上游"
+                  notFoundContent={targetsLoading ? '正在读取已保存上游…' : '未找到已保存上游，可直接输入 URL 作为临时测试'}
+                  style={{ width: '100%' }}
                 />
               </Form.Item>
-            )
-          ) : (
-            <Row gutter={[14, 0]}>
-              <Col xs={24} lg={12}>
-                <Form.Item name="baseUrl" label="URL" rules={[{ required: true, message: '请输入 URL' }]}>
-                  <Input placeholder="https://api.example.com 或 http://127.0.0.1:3000" />
-                </Form.Item>
-              </Col>
+            </Col>
+            {!selectedSavedTarget && (
               <Col xs={24} lg={12}>
                 <Form.Item name="apiKey" label="Key" rules={[{ required: true, message: '请输入 Key' }]}>
                   <Input.Password placeholder="sk-...（仅本次使用，不保存）" autoComplete="new-password" />
                 </Form.Item>
               </Col>
-            </Row>
-          )}
+            )}
+          </Row>
           <Form.Item label="测试模型" required style={{ marginBottom: 8 }}>
             <Space.Compact style={{ width: '100%' }}>
               <Form.Item
@@ -355,9 +359,8 @@ export default function QuickStart() {
                   mode="tags"
                   tokenSeparators={[',', ' ', '\n']}
                   options={activeModelOptions}
-                  disabled={connMode === 'saved' && !savedTargetId}
-                  placeholder={connMode === 'saved'
-                    ? (savedTargetId ? '选择或手动输入模型，可多选' : '请先选择上游')
+                  placeholder={savedTargetId
+                    ? '选择或手动输入模型，可多选'
                     : '点击右侧获取模型，或手动输入模型名后回车，可多选'}
                   style={{ width: '100%' }}
                 />
@@ -365,13 +368,12 @@ export default function QuickStart() {
               <Button
                 icon={<ReloadOutlined />}
                 loading={modelLoading}
-                disabled={connMode === 'saved' && !savedTargetId}
                 onClick={fetchModels}
               >
-                {connMode === 'saved' ? '刷新模型' : '获取模型'}
+                {savedTargetId ? '刷新模型' : '获取模型'}
               </Button>
             </Space.Compact>
-            {connMode === 'saved' && savedModelsQuery.isError && (
+            {savedTargetId && savedModelsQuery.isError && (
               <div className="module-error">
                 模型列表获取失败：{(savedModelsQuery.error as any)?.message || '请检查上游配置'}
               </div>
@@ -383,15 +385,15 @@ export default function QuickStart() {
             className="home-more-collapse"
             items={[{
               key: 'more',
-              label: connMode === 'saved' ? '更多选项（测试名称）' : '更多选项（测试名称、Token 统计口径）',
+              label: savedTargetId ? '更多选项（测试名称）' : '更多选项（测试名称、Token 统计口径）',
               children: (
                 <Row gutter={[14, 0]}>
-                  <Col xs={24} lg={connMode === 'saved' ? 24 : 12}>
+                  <Col xs={24} lg={savedTargetId ? 24 : 12}>
                     <Form.Item name="name" label="测试名称（可选）">
                       <Input placeholder="留空将自动生成，例如：测试 · 时间" />
                     </Form.Item>
                   </Col>
-                  {connMode === 'temp' && (
+                  {!savedTargetId && (
                     <Col xs={24} lg={12}>
                       <Form.Item name="tokenFamilyPath" label="Token 统计口径">
                         <Cascader
@@ -449,10 +451,10 @@ export default function QuickStart() {
         <div className="start-bar-summary">
           {modules.length === 0 ? (
             <span className="muted">请启用至少一个测试项目</span>
-          ) : connMode === 'saved' && !savedTargetId ? (
-            <span className="muted">请选择已保存的上游</span>
           ) : modelsCount === 0 ? (
-            <span className="muted">{connMode === 'saved' ? '请选择测试模型' : '请填写连接信息并选择测试模型'}</span>
+            <span className="muted">
+              {savedTargetId ? '请选择测试模型' : '请输入 URL 或选择上游，并选择测试模型'}
+            </span>
           ) : (
             <>
               <b>已启用 {modules.length} 个测试项目</b>
