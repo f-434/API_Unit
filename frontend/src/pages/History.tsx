@@ -206,9 +206,10 @@ export default function History() {
         const modelText = models.length
           ? `${models.slice(0, 2).join('、')}${models.length > 2 ? ` 等 ${models.length} 个` : ''}`
           : '-'
+        const isBatch = r.source === 'quick_start'
         return (
           <Space direction="vertical" size={2} style={{ width: '100%' }}>
-            <TargetTags targets={targets} max={2} />
+            {!isBatch && <TargetTags targets={targets} max={2} />}
             <Tooltip title={models.length ? models.join('、') : undefined}>
               <span className="history-subline">{modelText}</span>
             </Tooltip>
