@@ -253,7 +253,7 @@ func (s *Server) handleRunRetest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if src.Source == "quick_start" {
-		apiError(w, http.StatusBadRequest, "快速开始记录使用临时上游，无法直接重测；请重新在快速开始中发起测试")
+		apiError(w, http.StatusBadRequest, "首页批量测试使用临时上游，无法直接重测；请重新在首页发起测试")
 		return
 	}
 	var req struct {

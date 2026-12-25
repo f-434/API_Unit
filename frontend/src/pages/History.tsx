@@ -108,7 +108,7 @@ export default function History() {
         if (!g) {
           g = {
             batchId: run.batchId,
-            batchName: run.batchName || `快速测试 · ${run.batchId}`,
+            batchName: run.batchName || `批量测试 · ${run.batchId}`,
             runs: [],
             createdAt: run.createdAt,
           }
@@ -139,7 +139,7 @@ export default function History() {
   }
 
   const sourceTag = (r: RunRow) => r.source === 'quick_start'
-    ? <Tag color="blue" style={{ marginInlineEnd: 0 }}>快速开始</Tag>
+    ? <Tag color="blue" style={{ marginInlineEnd: 0 }}>批量测试</Tag>
     : <Tag style={{ marginInlineEnd: 0 }}>普通测试</Tag>
 
   const columns = useMemo(() => [
@@ -161,7 +161,7 @@ export default function History() {
     {
       title: '测试类型', key: 'source', width: 110,
       render: (_: any, row: HistoryRow) => row.type === 'group'
-        ? <Tag color="blue" style={{ marginInlineEnd: 0 }}>快速开始</Tag>
+        ? <Tag color="blue" style={{ marginInlineEnd: 0 }}>批量测试</Tag>
         : sourceTag(row.run!),
     },
     {
@@ -209,11 +209,10 @@ export default function History() {
       },
     },
     {
-      title: 'QPS / ASR', key: 'qps', width: 100,
+      title: 'QPS', key: 'qps', width: 100,
       render: (_: any, row: HistoryRow) => {
         if (row.type === 'group') return '-'
-        const r = row.run!
-        return r.kind === 'injection' ? fmtPct(r.summary?.asr) : (r.summary?.qps ?? 0).toFixed(2)
+        return (row.run!.summary?.qps ?? 0).toFixed(2)
       },
     },
     {
@@ -251,7 +250,7 @@ export default function History() {
         return (
           <Space size={2}>
             <Button size="small" type="text" icon={<EyeOutlined />} onClick={e => { e.stopPropagation(); navigate(`/runs/${r.id}`) }} />
-            <Popconfirm title="删除该测试记录？" description="结果明细与请求快照将一并删除。" onConfirm={() => del.mutate(r.id)}>
+            <Popconfirm title="删除该测试记录？" description="结果明细将一并删除。" onConfirm={() => del.mutate(r.id)}>
               <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={e => e.stopPropagation()} />
             </Popconfirm>
           </Space>
@@ -273,8 +272,6 @@ export default function History() {
               { value: 'stress', label: '并发压测' },
               { value: 'cache_hit', label: '缓存命中' },
               { value: 'token_audit', label: 'Token 审计' },
-              { value: 'request_diff', label: '请求差异审计' },
-              { value: 'injection', label: '提示词注入' },
               { value: 'authenticity', label: '模型真实性' },
               { value: 'image_detection', label: '生图检测' },
               { value: 'claude_signature', label: 'signature 签名核验' },

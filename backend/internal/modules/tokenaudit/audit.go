@@ -48,7 +48,7 @@ type Module struct {
 func New(st *store.Store) *Module { return &Module{store: st} }
 
 func (m *Module) Kind() model.RunKind { return model.KindTokenAudit }
-func (m *Module) Title() string       { return "Token 审计 / 注入检测" }
+func (m *Module) Title() string       { return "Token 审计" }
 
 func (m *Module) Validate(raw json.RawMessage) (any, error) {
 	var c Config

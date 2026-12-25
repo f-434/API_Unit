@@ -20,12 +20,10 @@ import (
 	"apiunit/internal/modules/cachehit"
 	"apiunit/internal/modules/claudesignature"
 	"apiunit/internal/modules/imagedetection"
-	"apiunit/internal/modules/injection"
 	"apiunit/internal/modules/stress"
 	"apiunit/internal/modules/tokenaudit"
 	"apiunit/internal/netguard"
 	"apiunit/internal/protocol"
-	"apiunit/internal/requestdiff"
 	"apiunit/internal/scheduler"
 	"apiunit/internal/secret"
 	"apiunit/internal/seed"
@@ -107,8 +105,6 @@ func main() {
 	manager.Register(stress.New(st))
 	manager.Register(cachehit.New(st))
 	manager.Register(tokenaudit.New(st))
-	manager.Register(requestdiff.New(st))
-	manager.Register(injection.New(st, client))
 	manager.Register(authenticity.New(st))
 	manager.Register(imagedetection.New(st, imagedetection.ImageDir(cfg.DataDir)))
 	manager.Register(claudesignature.New(st))

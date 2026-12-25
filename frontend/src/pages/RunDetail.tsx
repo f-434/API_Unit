@@ -2,30 +2,28 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Alert, Button, Dropdown, Popconfirm, Space, Spin, Tabs, Tag, message,
+  Alert, Button, Dropdown, Popconfirm, Space, Spin, Tabs, message,
 } from 'antd'
 import {
   ArrowLeftOutlined, DeleteOutlined, DownloadOutlined, ReloadOutlined, StopOutlined,
 } from '@ant-design/icons'
 import { api, download, subscribeRun } from '../api'
 import type {
-  AuditReport, AuthenticityReport, CacheHitReport, ImageDetectionReport, InjectionReport, Live, RequestDiffReport, SignatureReport,
+  AuditReport, AuthenticityReport, CacheHitReport, ImageDetectionReport, Live, SignatureReport,
 } from '../types'
 import {
   kindLabel, fmtInt, fmtPct, fmtDuration, fmtCost, auditCellStats,
 } from '../format'
-import { EmptyPanel, JsonBlock, Kpi, NotesCollapse, PageHeader, StatusTag, KindTag } from '../components/common'
+import { EmptyPanel, JsonBlock, Kpi, PageHeader, StatusTag, KindTag } from '../components/common'
 import { SeriesCharts } from '../components/charts'
 import StressReportView from '../components/StressReportView'
 import AuditReportView from '../components/AuditReportView'
-import InjectionReportView from '../components/InjectionReportView'
 import AuthenticityReportView from '../components/AuthenticityReportView'
 import CacheHitReportView from '../components/CacheHitReportView'
 import ImageDetectionReportView from '../components/ImageDetectionReportView'
 import SignatureReportView from '../components/SignatureReportView'
 import { summarizeSignatureTime } from '../signatureTime'
 import RunItems from '../components/RunItems'
-import { DiffPanel, FindingsTable, SnapshotTable } from '../components/RequestDiffTabs'
 import { stressPlan } from '../progress'
 
 function RunningOverview({ live, successLabel = '成功率' }: { live?: Live; successLabel?: string }) {
@@ -44,43 +42,6 @@ function RunningOverview({ live, successLabel = '成功率' }: { live?: Live; su
         <Kpi label="耗时" value={fmtDuration(live.elapsedMs)} />
       </div>
       <SeriesCharts series={live.series || []} />
-    </div>
-  )
-}
-
-function RequestDiffOverview({ report, live, running }: { report?: RequestDiffReport; live?: Live; running: boolean }) {
-  if (!report) return <RunningOverview live={live} />
-  return (
-    <div>
-      <div className="kpi-grid" style={{ marginBottom: 14 }}>
-        <Kpi label="请求快照" value={report.snapshotCount} />
-        <Kpi label="隐藏指令线索" value={report.findingCount} color={report.findingCount ? '#dc2626' : '#16a34a'} />
-        <Kpi label="用例数" value={report.cases.length} />
-        <Kpi label="目标数" value={report.targets.length} />
-        {Object.entries(report.findingsBySeverity || {}).map(([k, v]) => <Kpi key={k} label={`线索级别 ${k}`} value={v} color={k === 'high' ? '#dc2626' : k === 'medium' ? '#d97706' : '#2563eb'} />)}
-      </div>
-      {!!report.warnings?.length && <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={report.warnings.join('；')} />}
-      <div className="panel" style={{ marginBottom: 14 }}>
-        <div className="panel-title">请求用例</div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
-          {report.cases.map(c => (
-            <div key={c.id} className="case-card" style={{ marginTop: 0 }}>
-              <div style={{ fontWeight: 650 }}>{c.name}</div>
-              <div className="muted" style={{ fontSize: 12 }}>{c.id}</div>
-              <Space wrap style={{ marginTop: 8 }}>
-                <Tag>{c.messageCount} 消息</Tag>
-                {c.hasHistory && <Tag color="blue">历史</Tag>}
-                {c.hasTools && <Tag color="purple">Tools</Tag>}
-                {c.hasMedia && <Tag color="orange">多模态</Tag>}
-                {c.hasWebSearch && <Tag color="cyan">Web Search</Tag>}
-                {c.hasFunctionResponse && <Tag color="magenta">Function Response</Tag>}
-              </Space>
-            </div>
-          ))}
-        </div>
-      </div>
-      <AuditReportView report={report.audit} allowBaseline={false} />
-      <NotesCollapse title="快照边界" notes={report.notes} />
     </div>
   )
 }
@@ -299,6 +260,7 @@ export default function RunDetail() {
           ) : (
             <Kpi label="QPS" value={((summary?.qps ?? live?.qps) || 0).toFixed(2)} />
           )}
+          {/* 提示词注入已下线，历史记录仍可查看原有 ASR 指标 */}
           {kind === 'stress' && <Kpi label="RPM" value={((summary?.rpm ?? live?.rpm) || 0).toFixed(2)} />}
           {kind === 'stress' && isRunning && plan && (
             <Kpi
@@ -346,23 +308,13 @@ export default function RunDetail() {
       { key: 'raw', label: '原始报告', children: <JsonBlock value={reportData || {}} maxHeight={620} /> },
       { key: 'config', label: '配置', children: <JsonBlock value={data.config} maxHeight={620} /> },
     ]
-  } else if (kind === 'request_diff') {
+  } else if (kind === 'request_diff' || kind === 'injection') {
     tabs = [
       {
-        key: 'overview', label: '审计总览',
-        children: <RequestDiffOverview report={reportData as RequestDiffReport} live={live} running={isRunning} />,
+        key: 'offline',
+        label: '提示',
+        children: <EmptyPanel text="该测试类型已下线，仅保留历史记录与导出。" />,
       },
-      { key: 'snapshots', label: '请求快照', children: <SnapshotTable runId={id} report={reportData as RequestDiffReport} polling={isRunning && tabKey === 'snapshots'} /> },
-      { key: 'diff', label: '差异对比', children: <DiffPanel runId={id} polling={isRunning && tabKey === 'diff'} /> },
-      { key: 'findings', label: '隐藏指令', children: <FindingsTable runId={id} polling={isRunning && tabKey === 'findings'} /> },
-      { key: 'items', label: '结果明细', children: <RunItems runId={id} kind={kind} models={models.filter(Boolean)} polling={isRunning && tabKey === 'items'} /> },
-      { key: 'config', label: '配置', children: <JsonBlock value={data.config} maxHeight={620} /> },
-    ]
-  } else if (kind === 'injection') {
-    tabs = [
-      { key: 'overview', label: '风险总览', children: <InjectionReportView report={reportData as InjectionReport} live={live} /> },
-      { key: 'items', label: '结果明细', children: <RunItems runId={id} kind={kind} models={models.filter(Boolean)} polling={isRunning && tabKey === 'items'} /> },
-      { key: 'raw', label: '原始报告', children: <JsonBlock value={reportData || {}} maxHeight={620} /> },
       { key: 'config', label: '配置', children: <JsonBlock value={data.config} maxHeight={620} /> },
     ]
   } else if (kind === 'authenticity') {
@@ -415,7 +367,7 @@ export default function RunDetail() {
           <Button key="refresh" icon={<ReloadOutlined />} loading={isFetching} onClick={() => refetch()}>刷新</Button>,
           isRunning && <Popconfirm key="stop" title="停止当前测试？" onConfirm={stop}><Button danger icon={<StopOutlined />} loading={stopping}>停止</Button></Popconfirm>,
           <Dropdown key="export" menu={exportMenu}><Button icon={<DownloadOutlined />}>导出</Button></Dropdown>,
-          <Popconfirm key="del" title="删除该测试？" description="结果明细与请求快照会一并删除。" onConfirm={remove} disabled={isRunning}>
+          <Popconfirm key="del" title="删除该测试？" description="结果明细会一并删除。" onConfirm={remove} disabled={isRunning}>
             <Button danger icon={<DeleteOutlined />} disabled={isRunning}>删除</Button>
           </Popconfirm>,
         ]}

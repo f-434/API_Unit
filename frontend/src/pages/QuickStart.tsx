@@ -2,16 +2,17 @@ import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Alert, Button, Cascader, Checkbox, Col, Form, Input, Row, Select, Space, Spin, Switch, Tag, message,
+  Button, Cascader, Col, Collapse, Form, Input, Row, Select, Space, message,
 } from 'antd'
-import { PlayCircleOutlined, ProjectOutlined, ReloadOutlined, RocketOutlined } from '@ant-design/icons'
+import { PlayCircleOutlined, ReloadOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { PageHeader } from '../components/common'
-import { useTargets } from '../components/TargetModel'
-import { ScheduleModuleConfig, pruneHiddenFields, type ModuleConfigContext } from '../components/ScheduleModuleConfigs'
+import TestProjectCard from '../components/TestProjectCard'
+import { pruneHiddenFields, type ModuleConfigContext } from '../components/ScheduleModuleConfigs'
 import { isAuthenticityHostedReady } from '../authenticity'
 import { kindLabel } from '../format'
-import type { Kind, QuickScheme, TokenFamilyNode } from '../types'
+import { visibleModuleKinds } from '../moduleCatalog'
+import type { Kind, TokenFamilyNode } from '../types'
 
 // 与 TargetFormModal 相同：Token 口径只选到平台/家族层，模型级由审计自动匹配。
 function familyOptions(nodes?: TokenFamilyNode[], depth = 0): any[] {
@@ -30,24 +31,29 @@ export default function QuickStart() {
   const [fetchingModels, setFetchingModels] = useState(false)
   const [modelOptions, setModelOptions] = useState<{ value: string; label: string }[]>([])
   const [modelsFetchedFor, setModelsFetchedFor] = useState('')
-  const [advanced, setAdvanced] = useState(false)
+  const [enabledKinds, setEnabledKinds] = useState<Kind[]>([])
   const [moduleConfigs, setModuleConfigs] = useState<Record<string, any>>({})
   const [moduleErrors, setModuleErrors] = useState<Record<string, string>>({})
-  const selectedSchemeId = Form.useWatch('schemeId', form)
   const watchedBaseUrl = Form.useWatch('baseUrl', form)
-  const selectedModules = (Form.useWatch('modules', form) || []) as Kind[]
+  const watchedModels = (Form.useWatch('models', form) || []) as string[]
   const { data: meta } = useQuery({ queryKey: ['meta'], queryFn: api.meta })
-  const { data: schemeData, isLoading: schemesLoading } = useQuery({ queryKey: ['quickSchemes'], queryFn: api.quickSchemes })
-  const { data: targets = [] } = useTargets()
   const { data: promptData } = useQuery({ queryKey: ['prompts'], queryFn: api.prompts })
-  const { data: attackData } = useQuery({ queryKey: ['attacks'], queryFn: api.attacks })
   const { data: authConfig, isLoading: authConfigLoading } = useQuery({ queryKey: ['authenticityConfig'], queryFn: api.authenticityConfig })
   const { data: imageConfig, isLoading: imageConfigLoading } = useQuery({ queryKey: ['imageDetectionConfig'], queryFn: api.imageDetectionConfig })
-  const schemes = schemeData?.items || []
-  const selectedScheme = useMemo(
-    () => schemes.find((s: QuickScheme) => s.id === selectedSchemeId),
-    [schemes, selectedSchemeId],
+
+  const moduleKinds = useMemo(() => visibleModuleKinds(meta?.kinds), [meta])
+  const enabledSet = useMemo(() => new Set<string>(enabledKinds), [enabledKinds])
+  const modules = useMemo(
+    () => moduleKinds.map(m => m.kind).filter(k => enabledSet.has(k)),
+    [moduleKinds, enabledSet],
   )
+  const modelsCount = useMemo(
+    () => new Set(watchedModels.map(m => String(m || '').trim()).filter(Boolean)).size,
+    [watchedModels],
+  )
+  const canStart = modules.length > 0 && modelsCount > 0
+  const moduleTitle = (kind: string) =>
+    moduleKinds.find(m => m.kind === kind)?.title || kindLabel(kind)
 
   useEffect(() => {
     if (modelsFetchedFor && watchedBaseUrl !== modelsFetchedFor) {
@@ -56,12 +62,7 @@ export default function QuickStart() {
       form.setFieldsValue({ models: [] })
     }
   }, [watchedBaseUrl, modelsFetchedFor, form])
-  const moduleOptions = useMemo(
-    () => (meta?.kinds || []).map(k => ({ value: k.kind as Kind, label: k.title || kindLabel(k.kind) })),
-    [meta],
-  )
-  const moduleTitle = (kind: string) =>
-    moduleOptions.find(m => m.value === kind)?.label || kindLabel(kind)
+
   const configCtx: ModuleConfigContext = useMemo(() => {
     const hosted = authConfig?.settings
     const hostedReady = isAuthenticityHostedReady(hosted)
@@ -91,15 +92,14 @@ export default function QuickStart() {
     }
     return {
       prompts: promptData?.items || [],
-      attacks: attackData?.items || [],
+      attacks: [],
       tokenizerStrategies: meta?.tokenizerStrategies || [],
-      targets: targets.map(t => ({ id: t.id, name: t.name })),
       moduleDefaults: {
         authenticity: authenticityDefaults,
         image_detection: { 'signature.online': !!imageConfig?.settings?.hasKey },
       },
     }
-  }, [promptData, attackData, meta, targets, authConfig, imageConfig])
+  }, [promptData, meta, authConfig, imageConfig])
 
   const fetchModels = async () => {
     const v = form.getFieldsValue()
@@ -123,36 +123,53 @@ export default function QuickStart() {
     }
   }
 
+  const toggleKind = (kind: Kind, enabled: boolean) => {
+    setEnabledKinds(prev => (
+      enabled
+        ? (prev.includes(kind) ? prev : [...prev, kind])
+        : prev.filter(k => k !== kind)
+    ))
+    if (!enabled) {
+      setModuleErrors(prev => {
+        if (!(kind in prev)) return prev
+        const next = { ...prev }
+        delete next[kind]
+        return next
+      })
+    }
+  }
+
+  const scrollToCard = (kind: string) => {
+    document.getElementById(`module-card-${kind}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }
+
   const submit = async () => {
     const v = form.getFieldsValue()
     if (!String(v.baseUrl || '').trim()) return message.error('请输入 URL')
     if (!String(v.apiKey || '').trim()) return message.error('请输入 Key')
     const models = Array.from(new Set((v.models || []).map((m: string) => String(m || '').trim()).filter(Boolean))) as string[]
     if (!models.length) return message.error('请至少选择一个测试模型')
-    let modules: Kind[] = []
-    let configsPayload: Record<string, any> = {}
-    if (advanced) {
-      modules = (v.modules || []) as Kind[]
-      if (!modules.length) return message.error('请至少选择一个测试项目')
-      if (modules.includes('authenticity') && authConfigLoading) return message.error('模型真实性配置加载中，请稍后重试')
-      if (modules.includes('image_detection') && imageConfigLoading) return message.error('生图检测配置加载中，请稍后重试')
-      if (modules.includes('authenticity') &&
-        moduleConfigs.authenticity?.hosted?.enabled === true &&
-        !isAuthenticityHostedReady(authConfig?.settings)) {
-        return message.error('已启用工具调用，但设置中尚未配置 MCP / 证明页，请先到“设置 → 模型真实性 / 工具调用”完成配置')
+    if (!modules.length) return message.error('请至少启用一个测试项目')
+    if (modules.includes('authenticity') && authConfigLoading) return message.error('模型真实性配置加载中，请稍后重试')
+    if (modules.includes('image_detection') && imageConfigLoading) return message.error('生图检测配置加载中，请稍后重试')
+    if (modules.includes('authenticity') &&
+      moduleConfigs.authenticity?.hosted?.enabled === true &&
+      !isAuthenticityHostedReady(authConfig?.settings)) {
+      scrollToCard('authenticity')
+      return message.error('已启用工具调用，但设置中尚未配置 MCP / 证明页，请先到“设置 → 模型真实性 / 工具调用”完成配置')
+    }
+    const firstErrorKind = modules.find(kind => moduleErrors[kind])
+    if (firstErrorKind) {
+      scrollToCard(firstErrorKind)
+      return message.error(`${moduleTitle(firstErrorKind)}：${moduleErrors[firstErrorKind]}`)
+    }
+    const configsPayload: Record<string, any> = {}
+    for (const kind of modules) {
+      const cfg = moduleConfigs[kind]
+      if (cfg && typeof cfg === 'object' && Object.keys(cfg).length > 0) {
+        const cleaned = pruneHiddenFields(kind, cfg, configCtx)
+        if (cleaned && Object.keys(cleaned).length > 0) configsPayload[kind] = cleaned
       }
-      for (const kind of modules) {
-        if (moduleErrors[kind]) return message.error(`${moduleTitle(kind)}：${moduleErrors[kind]}`)
-      }
-      for (const kind of modules) {
-        const cfg = moduleConfigs[kind]
-        if (cfg && typeof cfg === 'object' && Object.keys(cfg).length > 0) {
-          const cleaned = pruneHiddenFields(kind, cfg, configCtx)
-          if (cleaned && Object.keys(cleaned).length > 0) configsPayload[kind] = cleaned
-        }
-      }
-    } else if (!v.schemeId) {
-      return message.error('请选择测试方案')
     }
     setSubmitting(true)
     try {
@@ -161,10 +178,9 @@ export default function QuickStart() {
         baseUrl: String(v.baseUrl || '').trim(),
         apiKey: String(v.apiKey || '').trim(),
         tokenFamily: (v.tokenFamilyPath || []).join('/'),
-        schemeId: advanced ? undefined : v.schemeId,
         models,
-        modules: advanced ? modules : undefined,
-        moduleConfigs: advanced ? configsPayload : undefined,
+        modules,
+        moduleConfigs: configsPayload,
       })
       // Key 只用于本次请求，提交后立即清空输入框。
       form.setFieldsValue({ apiKey: '' })
@@ -180,32 +196,10 @@ export default function QuickStart() {
 
   return (
     <>
-      <PageHeader
-        title={<Space><RocketOutlined /> 快速开始</Space>}
-        extra={[
-          <Button key="config" icon={<ProjectOutlined />} onClick={() => navigate('/project-configs')}>项目配置</Button>,
-        ]}
-      />
-      <div className="panel">
+      <PageHeader title="新建测试" />
+      <div className="panel home-connection">
+        <div className="panel-title">上游连接</div>
         <Form form={form} layout="vertical" initialValues={{ tokenFamilyPath: [] }}>
-          <Row gutter={[14, 0]}>
-            <Col xs={24} lg={12}>
-              <Form.Item name="name" label="测试名称（可选）">
-                <Input placeholder="留空将自动生成，例如：快速测试 · 方案名 · 时间" />
-              </Form.Item>
-            </Col>
-            <Col xs={24} lg={12}>
-              <Form.Item name="tokenFamilyPath" label="Token 统计口径">
-                <Cascader
-                  options={familyOptions(meta?.tokenFamilies)}
-                  allowClear
-                  changeOnSelect
-                  placeholder="未标注（按模型名匹配基准）"
-                  expandTrigger="hover"
-                />
-              </Form.Item>
-            </Col>
-          </Row>
           <Row gutter={[14, 0]}>
             <Col xs={24} lg={12}>
               <Form.Item name="baseUrl" label="URL" rules={[{ required: true, message: '请输入 URL' }]}>
@@ -218,7 +212,7 @@ export default function QuickStart() {
               </Form.Item>
             </Col>
           </Row>
-          <Form.Item label="测试模型" required style={{ marginBottom: 18 }}>
+          <Form.Item label="测试模型" required style={{ marginBottom: 8 }}>
             <Space.Compact style={{ width: '100%' }}>
               <Form.Item
                 name="models"
@@ -236,118 +230,95 @@ export default function QuickStart() {
               <Button icon={<ReloadOutlined />} loading={fetchingModels} onClick={fetchModels}>获取模型</Button>
             </Space.Compact>
           </Form.Item>
-          <div className="case-card" style={{ marginBottom: 14, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-            <div>
-              <b>高级选项</b>
-              <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>直接选择并配置测试项目，无需指定测试方案</div>
-            </div>
-            <Switch checked={advanced} onChange={v => setAdvanced(v)} aria-label="高级选项" />
-          </div>
-          {!advanced && (<>
-          <Form.Item name="schemeId" label="测试方案" rules={[{ required: true, message: '请选择测试方案' }]}>
-            <Select
-              loading={schemesLoading}
-              placeholder={schemes.length ? '选择预配置的测试方案' : '还没有测试方案，请先到项目配置创建'}
-              optionFilterProp="label"
-              showSearch
-              options={schemes.map((s: QuickScheme) => ({
-                value: s.id,
-                label: s.name,
-                scheme: s,
-              }))}
-              optionRender={(option: any) => {
-                const s = option.data.scheme as QuickScheme
-                return (
-                  <Space direction="vertical" size={2} style={{ padding: '2px 0' }}>
-                    <span style={{ fontWeight: 600 }}>{s.name}</span>
-                    <span className="muted" style={{ fontSize: 12 }}>
-                      {(s.modules || []).map((k: Kind) => kindLabel(k)).join(' / ')}
-                    </span>
-                  </Space>
-                )
-              }}
-            />
-          </Form.Item>
-          {!schemes.length && !schemesLoading && (
-            <Alert
-              type="warning"
-              showIcon
-              style={{ marginBottom: 14 }}
-              message="暂无测试方案"
-              description="请先到「项目配置」创建测试方案，配置测试项目及模块参数；测试模型在快速开始中选择。"
-              action={<Button size="small" onClick={() => navigate('/project-configs')}>去项目配置</Button>}
-            />
-          )}
-          {selectedScheme && (
-            <div className="case-card" style={{ marginBottom: 14 }}>
-              <div style={{ fontWeight: 600, marginBottom: 6 }}>{selectedScheme.name}</div>
-              {selectedScheme.description && (
-                <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>{selectedScheme.description}</div>
-              )}
-              <Space direction="vertical" size={6} style={{ width: '100%' }}>
-                <div>
-                  <span className="muted" style={{ fontSize: 12, marginRight: 8 }}>测试项目</span>
-                  <Space size={4} wrap>
-                    {(selectedScheme.modules || []).map(k => <Tag key={k} color="blue">{kindLabel(k)}</Tag>)}
-                  </Space>
-                </div>
-              </Space>
-            </div>
-          )}
-          </>)}
-          {advanced && (
-            <div>
-              <Form.Item name="modules" label="测试项目" rules={[{ required: true, message: '请至少选择一个测试项目' }]}>
-                <Checkbox.Group options={moduleOptions} />
-              </Form.Item>
-              {selectedModules.length > 0 && (
-                <div style={{ marginTop: 8 }}>
-                  <div className="field-label" style={{ marginBottom: 6 }}>项目配置（选中测试项目后自动展开）</div>
-                  {selectedModules.map(kind => {
-                    const configLoading = (kind === 'authenticity' && authConfigLoading) ||
-                      (kind === 'image_detection' && imageConfigLoading)
-                    if (configLoading) {
-                      return (
-                        <div className="case-card" key={kind} style={{ marginBottom: 8 }}>
-                          <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>{moduleTitle(kind)}</div>
-                          <Space size={6}><Spin size="small" /><span className="muted">读取设置默认值…</span></Space>
-                        </div>
-                      )
-                    }
-                    return (
-                      <ScheduleModuleConfig
-                        key={kind}
-                        kind={kind}
-                        title={moduleTitle(kind)}
-                        value={moduleConfigs[kind]}
-                        ctx={configCtx}
-                        onChange={next => setModuleConfigs(prev => ({ ...prev, [kind]: next }))}
-                        onError={msg => setModuleErrors(prev => {
-                          const next = { ...prev }
-                          if (msg) next[kind] = msg
-                          else delete next[kind]
-                          return next
-                        })}
+          <Collapse
+            ghost
+            size="small"
+            className="home-more-collapse"
+            items={[{
+              key: 'more',
+              label: '更多选项（测试名称、Token 统计口径）',
+              children: (
+                <Row gutter={[14, 0]}>
+                  <Col xs={24} lg={12}>
+                    <Form.Item name="name" label="测试名称（可选）">
+                      <Input placeholder="留空将自动生成，例如：测试 · 时间" />
+                    </Form.Item>
+                  </Col>
+                  <Col xs={24} lg={12}>
+                    <Form.Item name="tokenFamilyPath" label="Token 统计口径">
+                      <Cascader
+                        options={familyOptions(meta?.tokenFamilies)}
+                        allowClear
+                        changeOnSelect
+                        placeholder="未标注（按模型名匹配基准）"
+                        expandTrigger="hover"
                       />
-                    )
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 16 }}>
-            <Button
-              type="primary"
-              size="large"
-              icon={<PlayCircleOutlined />}
-              loading={submitting}
-              disabled={!advanced && !schemes.length}
-              onClick={submit}
-            >
-              开始测试
-            </Button>
-          </div>
+                    </Form.Item>
+                  </Col>
+                </Row>
+              ),
+            }]}
+          />
         </Form>
+      </div>
+
+      <div className="home-section-head">
+        <div>
+          <h2>测试项目</h2>
+          <div className="muted">启用需要运行的项目后展开配置，未修改的参数沿用默认值。</div>
+        </div>
+      </div>
+      <div className="module-grid">
+        {moduleKinds.map(m => {
+          const kind = m.kind
+          const loading = (kind === 'authenticity' && authConfigLoading) ||
+            (kind === 'image_detection' && imageConfigLoading)
+          return (
+            <TestProjectCard
+              key={kind}
+              kind={kind}
+              title={m.title || kindLabel(kind)}
+              enabled={enabledSet.has(kind)}
+              onToggle={on => toggleKind(kind, on)}
+              value={moduleConfigs[kind]}
+              ctx={configCtx}
+              loading={loading}
+              error={moduleErrors[kind]}
+              onChange={next => setModuleConfigs(prev => ({ ...prev, [kind]: next }))}
+              onError={msg => setModuleErrors(prev => {
+                const next = { ...prev }
+                if (msg) next[kind] = msg
+                else delete next[kind]
+                return next
+              })}
+            />
+          )
+        })}
+      </div>
+
+      <div className="start-bar">
+        <div className="start-bar-summary">
+          {modules.length === 0 ? (
+            <span className="muted">请启用至少一个测试项目</span>
+          ) : modelsCount === 0 ? (
+            <span className="muted">请填写连接信息并选择测试模型</span>
+          ) : (
+            <>
+              <b>已启用 {modules.length} 个测试项目</b>
+              <span className="muted"> · {modelsCount} 个测试模型</span>
+            </>
+          )}
+        </div>
+        <Button
+          type="primary"
+          size="large"
+          icon={<PlayCircleOutlined />}
+          loading={submitting}
+          disabled={!canStart}
+          onClick={submit}
+        >
+          开始测试
+        </Button>
       </div>
     </>
   )

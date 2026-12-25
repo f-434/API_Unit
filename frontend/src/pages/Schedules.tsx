@@ -14,6 +14,7 @@ import { ModelMultiSelect, TargetSelect, useTargets } from '../components/Target
 import { fmtDuration, fmtTime, kindLabel } from '../format'
 import { ScheduleModuleConfig, pruneHiddenFields, type ModuleConfigContext } from '../components/ScheduleModuleConfigs'
 import { isAuthenticityHostedReady } from '../authenticity'
+import { visibleModuleKinds } from '../moduleCatalog'
 import type { Kind, ScheduledTask } from '../types'
 
 interface TargetRow {
@@ -64,7 +65,6 @@ export default function Schedules() {
   const { data: targets = [] } = useTargets()
   const { data: meta } = useQuery({ queryKey: ['meta'], queryFn: api.meta })
   const { data: promptData } = useQuery({ queryKey: ['prompts'], queryFn: api.prompts })
-  const { data: attackData } = useQuery({ queryKey: ['attacks'], queryFn: api.attacks })
   const { data: authConfig, isLoading: authConfigLoading } = useQuery({ queryKey: ['authenticityConfig'], queryFn: api.authenticityConfig })
   const { data: imageConfig, isLoading: imageConfigLoading } = useQuery({ queryKey: ['imageDetectionConfig'], queryFn: api.imageDetectionConfig })
   const [form] = Form.useForm()
@@ -84,7 +84,7 @@ export default function Schedules() {
 
   // 测试内容列表直接来自后端已注册模块，后续新增模块会自动出现在这里。
   const moduleOptions = useMemo(
-    () => (meta?.kinds || []).map(k => ({ value: k.kind as Kind, label: k.title || kindLabel(k.kind) })),
+    () => visibleModuleKinds(meta?.kinds).map(k => ({ value: k.kind as Kind, label: k.title || kindLabel(k.kind) })),
     [meta],
   )
   const moduleTitle = (kind: string) =>
@@ -120,7 +120,7 @@ export default function Schedules() {
     }
     return {
       prompts: promptData?.items || [],
-      attacks: attackData?.items || [],
+      attacks: [],
       tokenizerStrategies: meta?.tokenizerStrategies || [],
       targets: targets.map(t => ({ id: t.id, name: t.name })),
       // 定时任务默认值与手动新建页保持一致：跟随设置页里的默认启用 / 在线验签 Key / Advisor 默认参数。
@@ -129,7 +129,7 @@ export default function Schedules() {
         image_detection: { 'signature.online': !!imageConfig?.settings?.hasKey },
       },
     }
-  }, [promptData, attackData, meta, targets, authConfig, imageConfig])
+  }, [promptData, meta, targets, authConfig, imageConfig])
 
   const targetName = (targetId: string, fallback?: string) =>
     targets.find(t => t.id === targetId)?.name || fallback || targetId

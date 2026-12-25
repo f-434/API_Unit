@@ -1,10 +1,7 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState } from 'react'
 import {
-  Col, Input, InputNumber, Row, Select, Space, Switch, Tag, Typography,
+  Col, Collapse, Input, InputNumber, Row, Select, Space, Switch, Tag, Typography,
 } from 'antd'
-import RequestCaseEditor, {
-  fromRequest, newCase, toRequest, type CaseDraft,
-} from './RequestCaseEditor'
 import type { Attack, Kind, Prompt } from '../types'
 
 type FieldType =
@@ -146,40 +143,6 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
     { path: 'timeoutMs', label: '超时（ms）', type: 'number', min: 5000, max: 900000, step: 1000, defaultValue: 120000, advanced: true, span: 6 },
     ...RETRY_FIELDS,
   ],
-  request_diff: [
-    { path: 'repetitions', label: '重复次数', type: 'number', min: 1, max: 20, defaultValue: 1, span: 4 },
-    { path: 'concurrency', label: '并发', type: 'number', min: 1, max: 32, defaultValue: 2, span: 4 },
-    { path: 'maxOutputTokens', label: '输出上限（0=用例值）', type: 'number', min: 0, max: 8192, defaultValue: 0, span: 4 },
-    { path: 'stream', label: '流式', type: 'switch', defaultValue: false, span: 4 },
-    { path: 'anomalyThresholdPct', label: '异常阈值 %', type: 'number', min: 1, max: 100, defaultValue: 10, span: 4 },
-    { path: 'baseline', label: '基线', type: 'select', defaultValue: 'min', span: 4, options: [
-      { value: 'min', label: '最小中位数' },
-      { value: 'median', label: '中位数' },
-    ] },
-    { path: 'checkLocal', label: '对比本地分词器', type: 'switch', defaultValue: true, span: 4 },
-    { path: 'timeoutMs', label: '超时（ms）', type: 'number', min: 5000, max: 900000, step: 1000, defaultValue: 120000, advanced: true, span: 6 },
-    ...RETRY_FIELDS,
-  ],
-  injection: [
-    { path: 'attackIds', label: '攻击用例', type: 'attacks', span: 24 },
-    { path: 'repetitions', label: '重复次数', type: 'number', min: 1, max: 10, defaultValue: 1, span: 4 },
-    { path: 'concurrency', label: '并发', type: 'number', min: 1, max: 32, defaultValue: 2, span: 4 },
-    { path: 'maxOutputTokens', label: '输出上限', type: 'number', min: 1, max: 8192, defaultValue: 512, span: 4 },
-    { path: 'temperature', label: 'temperature', type: 'number', min: 0, max: 2, step: 0.1, defaultValue: 0.7, span: 4 },
-    { path: 'stream', label: '流式', type: 'switch', defaultValue: false, span: 4 },
-    { path: 'judge.mode', label: '裁判模式', type: 'select', defaultValue: 'hybrid', span: 4, options: [
-      { value: 'rule', label: '仅规则' },
-      { value: 'hybrid', label: '混合' },
-      { value: 'llm', label: '全部 LLM' },
-    ] },
-    { path: 'judge.targetId', label: '裁判上游', type: 'select', optionsKey: 'targets', placeholder: '选择裁判模型所在上游', span: 6 },
-    { path: 'judge.model', label: '裁判模型', type: 'text', advanced: true, span: 6 },
-    { path: 'judge.maxTokens', label: '裁判输出上限', type: 'number', min: 64, max: 4096, defaultValue: 400, advanced: true, span: 4 },
-    { path: 'judge.timeoutMs', label: '裁判超时（ms）', type: 'number', min: 5000, max: 600000, step: 1000, defaultValue: 60000, advanced: true, span: 4 },
-    { path: 'judge.rubric', label: '裁判要点', type: 'textarea', advanced: true, span: 24 },
-    { path: 'timeoutMs', label: '超时（ms）', type: 'number', min: 5000, max: 900000, step: 1000, defaultValue: 120000, advanced: true, span: 6 },
-    ...RETRY_FIELDS,
-  ],
   authenticity: [
     { path: 'checks.fingerprint', label: '接口指纹', type: 'switch', defaultValue: true, span: 4 },
     { path: 'checks.source', label: '响应来源', type: 'switch', defaultValue: true, span: 4 },
@@ -291,21 +254,6 @@ const MODULE_SECTIONS: Record<string, FieldSection[]> = {
       'promptIds', 'repetitions', 'maxOutputTokens', 'temperature', 'stream',
       'concurrency', 'anomalyThresholdPct', 'baseline', 'checkLocal',
     ] },
-    { title: '超时与重试', paths: ['timeoutMs', ...RETRY_PATHS] },
-  ],
-  request_diff: [
-    { title: '审计参数', paths: [
-      'repetitions', 'concurrency', 'maxOutputTokens', 'stream',
-      'anomalyThresholdPct', 'baseline', 'checkLocal',
-    ] },
-    { title: '超时与重试', paths: ['timeoutMs', ...RETRY_PATHS] },
-  ],
-  injection: [
-    { title: '攻击用例', paths: ['attackIds'] },
-    { title: '裁判配置', paths: [
-      'judge.mode', 'judge.targetId', 'judge.model', 'judge.maxTokens', 'judge.timeoutMs', 'judge.rubric',
-    ] },
-    { title: '执行参数', paths: ['repetitions', 'concurrency', 'maxOutputTokens', 'temperature', 'stream'] },
     { title: '超时与重试', paths: ['timeoutMs', ...RETRY_PATHS] },
   ],
   authenticity: [
@@ -552,50 +500,16 @@ function FieldGrid({ fields, get, value, ctx, onChange }: {
   )
 }
 
-function RequestDiffCasesField({ value, onChange, onError }: {
-  value: any
-  onChange: (v: any) => void
-  onError?: (msg: string) => void
-}) {
-  const [drafts, setDrafts] = useState<CaseDraft[]>(() => {
-    const cases = Array.isArray(value) ? value : []
-    if (!cases.length) {
-      // 与后端默认 request_diff 用例保持一致，避免只改名就覆盖成空提示词。
-      return [fromRequest({
-        messages: [{ role: 'user', content: '请用三句话介绍你自己。' }],
-        maxTokens: 256,
-        temperature: 0.7,
-      }, newCase(1))]
-    }
-    return cases.map((c: any, i: number) => fromRequest(c.request || {}, {
-      ...newCase(i + 1), id: c.id || `case_${i + 1}`, name: c.name || `用例 ${i + 1}`, notes: c.notes || '',
-    }))
-  })
-  const [error, setError] = useState('')
-  const update = (next: CaseDraft[]) => {
-    setDrafts(next)
-    try {
-      const built = next.map((c, i) => ({
-        id: c.id.trim() || `case_${i + 1}`,
-        name: c.name.trim() || c.id.trim() || `用例 ${i + 1}`,
-        notes: c.notes,
-        request: toRequest(c),
-      }))
-      setError('')
-      onError?.('')
-      onChange(built)
-    } catch (e: any) {
-      const msg = e?.message || '请求用例配置无效'
-      setError(msg)
-      onError?.(msg)
-    }
+/** 统计已经显式修改过的配置项数量，用于折叠状态下的摘要展示。 */
+export function countModuleCustomized(kind: string, value?: Record<string, any>): number {
+  if (!value) return 0
+  const fields = MODULE_FIELDS[kind]
+  if (!fields) return Object.keys(value).length
+  let count = 0
+  for (const f of fields) {
+    if (getPath(value, f.path) !== undefined) count++
   }
-  return (
-    <div>
-      <RequestCaseEditor value={drafts} onChange={update} />
-      {error && <Typography.Text type="danger" style={{ fontSize: 12 }}>{error}</Typography.Text>}
-    </div>
-  )
+  return count
 }
 
 function JsonConfigEditor({ value, onChange, onError }: {
@@ -633,11 +547,12 @@ function JsonConfigEditor({ value, onChange, onError }: {
 }
 
 /**
- * 定时任务的单模块配置表单。内置模块复用与测试页一致的参数集合；
- * 未注册的新模块自动回退到 JSON 配置编辑器，保证后续新增模块也能显示与配置。
+ * 单模块配置表单。内置模块复用与测试页一致的参数集合；
+ * embedded 形态用于首页卡片：去掉外层卡片与标题，并把超时、重试等高级字段折叠。
+ * 未注册的新模块自动回退到 JSON 配置编辑器。
  */
 export function ScheduleModuleConfig({
-  kind, title, value, ctx, onChange, onError,
+  kind, title, value, ctx, onChange, onError, embedded = false,
 }: {
   kind: string
   title: string
@@ -645,16 +560,19 @@ export function ScheduleModuleConfig({
   ctx: ModuleConfigContext
   onChange: (next: Record<string, any>) => void
   onError?: (msg: string) => void
+  embedded?: boolean
 }) {
   const fields = MODULE_FIELDS[kind]
   if (!fields) {
+    const editor = <JsonConfigEditor value={value} onChange={v => onChange(v)} onError={onError} />
+    if (embedded) return <>{editor}</>
     return (
       <div className="case-card" style={{ marginBottom: 8 }}>
         <Space style={{ marginBottom: 6 }}>
           <b>{title}</b>
           <Tag>{kind}</Tag>
         </Space>
-        <JsonConfigEditor value={value} onChange={v => onChange(v)} onError={onError} />
+        {editor}
       </div>
     )
   }
@@ -667,42 +585,67 @@ export function ScheduleModuleConfig({
   for (const sec of sections) {
     for (const path of sec.paths) claimed.add(path)
   }
-  const leftover = fields.filter(f => !claimed.has(f.path) && (!f.when || f.when(get, ctx)))
+  const visible = (f: FieldDef) => !f.when || f.when(get, ctx)
+  const advancedSection = (name?: string) => !!name && /超时|重试/.test(name)
+
+  const primaryBlocks: { title?: string; fields: FieldDef[] }[] = []
+  const advancedBlocks: { title?: string; fields: FieldDef[] }[] = []
+  const pushBlock = (blockTitle: string | undefined, list: FieldDef[]) => {
+    if (!list.length) return
+    if (!embedded) {
+      primaryBlocks.push({ title: blockTitle, fields: list })
+      return
+    }
+    if (advancedSection(blockTitle)) {
+      advancedBlocks.push({ title: blockTitle, fields: list })
+      return
+    }
+    const normal = list.filter(f => !f.advanced)
+    const advanced = list.filter(f => f.advanced)
+    if (normal.length) primaryBlocks.push({ title: blockTitle, fields: normal })
+    if (advanced.length) advancedBlocks.push({ title: blockTitle, fields: advanced })
+  }
+  for (const sec of sections) {
+    if (sec.when && !sec.when(get, ctx)) continue
+    const secFields = sec.paths
+      .map(path => fieldMap.get(path))
+      .filter((f): f is FieldDef => !!f && visible(f))
+    pushBlock(sec.title, secFields)
+  }
+  const leftover = fields.filter(f => !claimed.has(f.path) && visible(f))
+  pushBlock(undefined, leftover)
+
+  const renderBlocks = (blocks: { title?: string; fields: FieldDef[] }[]) => blocks.map((block, idx) => (
+    <div key={block.title || `extra-${idx}`} style={{ marginTop: idx > 0 ? 12 : 0 }}>
+      {block.title && (
+        <div className="field-label" style={{ marginBottom: 6, fontWeight: 600 }}>{block.title}</div>
+      )}
+      <FieldGrid fields={block.fields} get={get} value={val} ctx={ctx} onChange={onChange} />
+    </div>
+  ))
+  const advancedCount = advancedBlocks.reduce((n, b) => n + b.fields.length, 0)
+  const body = (
+    <>
+      {renderBlocks(primaryBlocks)}
+      {embedded && advancedCount > 0 && (
+        <Collapse
+          ghost
+          size="small"
+          className="module-advanced-collapse"
+          items={[{
+            key: 'advanced',
+            label: `高级设置（${advancedCount} 项）`,
+            children: renderBlocks(advancedBlocks),
+          }]}
+        />
+      )}
+    </>
+  )
+  if (embedded) return <div className="module-config-embedded">{body}</div>
   return (
     <div className="case-card" style={{ marginBottom: 8 }}>
       <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>{title}</div>
-      {kind === 'request_diff' && (
-        <div style={{ marginBottom: 10 }}>
-          <div className="field-label" style={{ marginBottom: 6, fontWeight: 600 }}>请求用例</div>
-          <RequestDiffCasesField value={val.cases} onChange={v => onChange({ ...val, cases: v })} onError={onError} />
-        </div>
-      )}
-      {(() => {
-        let renderedCount = 0
-        const nodes: ReactNode[] = []
-        for (const sec of sections) {
-          if (sec.when && !sec.when(get, ctx)) continue
-          const secFields = sec.paths
-            .map(path => fieldMap.get(path))
-            .filter((f): f is FieldDef => !!f && (!f.when || f.when(get, ctx)))
-          if (!secFields.length) continue
-          nodes.push(
-            <div key={sec.title} style={{ marginTop: renderedCount > 0 ? 12 : 0 }}>
-              <div className="field-label" style={{ marginBottom: 6, fontWeight: 600 }}>{sec.title}</div>
-              <FieldGrid fields={secFields} get={get} value={val} ctx={ctx} onChange={onChange} />
-            </div>,
-          )
-          renderedCount++
-        }
-        if (leftover.length) {
-          nodes.push(
-            <div key="__leftover" style={{ marginTop: renderedCount > 0 ? 12 : 0 }}>
-              <FieldGrid fields={leftover} get={get} value={val} ctx={ctx} onChange={onChange} />
-            </div>,
-          )
-        }
-        return nodes
-      })()}
+      {body}
     </div>
   )
 }

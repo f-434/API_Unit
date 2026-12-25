@@ -218,7 +218,7 @@ func (s *Server) handleQuickStart(w http.ResponseWriter, r *http.Request) {
 	}
 	batchName := name
 	if batchName == "" {
-		batchName = fmt.Sprintf("快速测试 · %s · %s", sourceName, time.Now().Format("01-02 15:04"))
+		batchName = fmt.Sprintf("批量测试 · %s · %s", sourceName, time.Now().Format("01-02 15:04"))
 	}
 	seenModels := map[string]bool{}
 	models := make([]string, 0, len(req.Models))
