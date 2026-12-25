@@ -50,8 +50,25 @@ a { color: #165dff; }
   .app-header { padding: 0 14px; }
   .page-container { padding: 20px 14px 104px; }
 }
-.page-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
-.page-header h1 { font-size: 20px; margin: 0; font-weight: 650; color: #1d2129; min-width: 0; overflow-wrap: anywhere; }
+.page-header {
+  position: relative; display: flex; align-items: center; justify-content: space-between;
+  gap: 16px; margin-bottom: 20px; padding-bottom: 14px; flex-wrap: wrap;
+}
+.page-header::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 1px;
+  background: linear-gradient(90deg, rgba(22, 93, 255, .35) 0%, #e5e6eb 28%, rgba(229, 230, 235, .35) 70%, transparent 100%);
+  pointer-events: none;
+}
+.page-title-group { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.page-title-accent {
+  width: 5px; height: 28px; border-radius: 999px; flex: 0 0 auto;
+  background: linear-gradient(180deg, #165dff 0%, #6d5efc 55%, #7c3aed 100%);
+  box-shadow: 0 0 0 4px rgba(22, 93, 255, .08), 0 4px 12px rgba(22, 93, 255, .25);
+}
+.page-header h1 {
+  font-size: 24px; margin: 0; font-weight: 700; letter-spacing: .2px; line-height: 1.25;
+  color: #1d2129; min-width: 0; overflow-wrap: anywhere;
+}
 .summary-line { display: flex; flex-wrap: wrap; gap: 4px 18px; color: #86909c; font-size: 12.5px; }
 .summary-line b { color: #1d2129; font-weight: 600; }
 .notes-collapse { margin-top: 8px; }
