@@ -14,6 +14,8 @@ import (
 const (
 	ModelKindImages = "images"
 	ModelKindChat   = "chat"
+	// ModelKindGemini 走 Gemini 原生 generateContent 生图接口。
+	ModelKindGemini = "gemini"
 )
 
 const (
@@ -23,8 +25,11 @@ const (
 	PhaseEditImages     = "edit_images_edits"
 	PhaseEditAlias      = "edit_alias_edits"
 	PhaseChatGeneration = "chat_generation"
+	PhaseGeminiGen      = "gemini_generation"
+	PhaseGeminiEdit     = "gemini_edit"
 	// PhaseEditSource 只在「仅勾选改图」时出现：自动补跑一次文生图作为改图输入。
-	PhaseEditSource = "edit_source"
+	PhaseEditSource       = "edit_source"
+	PhaseGeminiEditSource = "gemini_edit_source"
 )
 
 const (
@@ -63,6 +68,8 @@ var PhaseInfos = []PhaseInfo{
 	{PhaseEditImages, "改图 · /v1/images/edits", ModelKindImages},
 	{PhaseEditAlias, "改图 · /v1/edits", ModelKindImages},
 	{PhaseChatGeneration, "聊天生图 · /v1/chat/completions", ModelKindChat},
+	{PhaseGeminiGen, "Gemini 文生图 · generateContent", ModelKindGemini},
+	{PhaseGeminiEdit, "Gemini 改图 · generateContent", ModelKindGemini},
 }
 
 // Config 是本次生图检测的运行配置。
@@ -260,8 +267,14 @@ func phaseLabel(name string) string {
 		return "改图 · /v1/edits"
 	case PhaseChatGeneration:
 		return "聊天生图"
+	case PhaseGeminiGen:
+		return "Gemini 文生图"
+	case PhaseGeminiEdit:
+		return "Gemini 改图"
 	case PhaseEditSource:
 		return "自动生成改图原图"
+	case PhaseGeminiEditSource:
+		return "Gemini 自动生成改图原图"
 	default:
 		return name
 	}

@@ -25,6 +25,7 @@ import (
 	"apiunit/internal/engine"
 	"apiunit/internal/model"
 	"apiunit/internal/netguard"
+	"apiunit/internal/protocol"
 )
 
 const (
@@ -159,7 +160,8 @@ func (r *runner) runModel(ctx context.Context, j job) ModelReport {
 		}
 
 		// 改图需要原图；优先使用 transparent 的结果，其次任意成功的文生图。
-		if imgBytes != nil && (phase == PhaseGenTransparent || phase == PhaseEditSource || state.sourceBytes == nil) {
+		if imgBytes != nil && (phase == PhaseGenTransparent || phase == PhaseEditSource ||
+			phase == PhaseGeminiGen || phase == PhaseGeminiEditSource || state.sourceBytes == nil) {
 			state.sourceBytes = imgBytes
 			state.sourceFormat = imageFormatOf(imgBytes)
 			state.sourceBackground = backgroundOfPhase(phase)
@@ -249,6 +251,13 @@ func (r *runner) failStatus(pr PhaseReport, status int, detail string) PhaseRepo
 func (r *runner) runPhase(ctx context.Context, j job, phase string, state *modelState) (PhaseReport, []byte) {
 	switch phase {
 	case PhaseGenTransparent, PhaseGenOpaque, PhaseGenAuto, PhaseEditSource:
+		if j.protocol == model.ProtocolGemini {
+			pr, img := r.doGeminiGeneration(ctx, j, phase)
+			if phase == PhaseEditSource && pr.Status == StatusPass {
+				pr.Reason = "自动生成原图（仅勾选改图测试，作为编辑输入）"
+			}
+			return pr, img
+		}
 		background := backgroundOfPhase(phase)
 		if phase == PhaseEditSource {
 			background = "transparent"
@@ -258,9 +267,27 @@ func (r *runner) runPhase(ctx context.Context, j job, phase string, state *model
 			pr.Reason = "自动生成原图（仅勾选改图测试，作为编辑输入）"
 		}
 		return pr, img
+	case PhaseGeminiGen, PhaseGeminiEditSource:
+		pr, img := r.doGeminiGeneration(ctx, j, phase)
+		if phase == PhaseGeminiEditSource && pr.Status == StatusPass {
+			pr.Reason = "自动生成原图（仅勾选改图测试，作为编辑输入）"
+		}
+		return pr, img
+	case PhaseGeminiEdit:
+		return r.doGeminiEdit(ctx, j, phase, state), nil
 	case PhaseEditImages, PhaseEditAlias:
+		if j.protocol == model.ProtocolGemini {
+			return r.doGeminiEdit(ctx, j, phase, state), nil
+		}
 		return r.doEdit(ctx, j, phase, state), nil
 	case PhaseChatGeneration:
+		if j.protocol == model.ProtocolGemini {
+			pr, _ := r.doGeminiGeneration(ctx, j, phase)
+			if pr.Status == StatusPass {
+				pr.Reason = "全部参数检查通过（Gemini 原生接口）"
+			}
+			return pr, nil
+		}
 		return r.doChat(ctx, j, phase), nil
 	default:
 		return PhaseReport{
@@ -323,7 +350,7 @@ func (r *runner) doGeneration(ctx context.Context, j job, phase, background stri
 	}
 	pr.Checks = append(pr.Checks, CheckDetail{Name: "图片提取", Status: StatusPass, Detail: fmt.Sprintf("%d 字节", len(imgBytes))})
 
-	image, ok := r.finishImage(ctx, &pr, token, phase, imgBytes, upstreamURL, j.model.Size, background)
+	image, ok := r.finishImage(ctx, &pr, token, phase, imgBytes, upstreamURL, j.model.Size, r.cfg.OutputFormat, background)
 	if !ok {
 		return pr, imgBytes
 	}
@@ -394,7 +421,7 @@ func (r *runner) doEdit(ctx context.Context, j job, phase string, state *modelSt
 	}
 	pr.Checks = append(pr.Checks, CheckDetail{Name: "图片提取", Status: StatusPass, Detail: fmt.Sprintf("%d 字节", len(imgBytes))})
 
-	image, ok := r.finishImage(ctx, &pr, token, phase, imgBytes, upstreamURL, j.model.Size, state.sourceBackground)
+	image, ok := r.finishImage(ctx, &pr, token, phase, imgBytes, upstreamURL, j.model.Size, r.cfg.OutputFormat, state.sourceBackground)
 	if !ok {
 		return pr
 	}
@@ -452,7 +479,7 @@ func (r *runner) doChat(ctx context.Context, j job, phase string) (pr PhaseRepor
 	}
 	pr.Checks = append(pr.Checks, CheckDetail{Name: "图片提取", Status: StatusPass, Detail: fmt.Sprintf("%d 字节", len(imgBytes))})
 
-	image, ok := r.finishImage(ctx, &pr, token, phase, imgBytes, upstreamURL, j.model.Size, "auto")
+	image, ok := r.finishImage(ctx, &pr, token, phase, imgBytes, upstreamURL, j.model.Size, r.cfg.OutputFormat, "auto")
 	if !ok {
 		return pr
 	}
@@ -465,8 +492,302 @@ func (r *runner) doChat(ctx context.Context, j job, phase string) (pr PhaseRepor
 	return pr
 }
 
+// ---------------- Gemini 原生生图 ----------------
+
+// doGeminiGeneration 通过 Gemini generateContent 执行文生图。
+func (r *runner) doGeminiGeneration(ctx context.Context, j job, phase string) (pr PhaseReport, img []byte) {
+	start := time.Now()
+	pr = PhaseReport{ID: phase, Name: phaseLabel(phase), Checks: make([]CheckDetail, 0, 8)}
+	defer func() { pr.DurationMs = time.Since(start).Milliseconds() }()
+
+	token := randomHex(6)
+	reqBody := geminiImageBody(j.model.Name, r.cfg.GenerationPrompt, j.model.Size, nil, "")
+	pr.RequestJSON = clip(string(reqBody), maxStoredRequest)
+	r.saveAux(token, phase, "request", reqBody)
+
+	endpoint := imageEndpointFor(j.target.BaseURL, j.model.Kind, j.protocol, j.model.Name)
+	res, err := r.postGeminiJSON(ctx, endpoint, reqBody, j)
+	pr.StatusCode = res.Status
+	pr.RequestID = res.RequestID
+	if err != nil {
+		return r.failTransport(pr, "请求失败: "+err.Error()), nil
+	}
+	r.saveAux(token, phase, "response", res.Body)
+	pr.ResponseJSON = sanitizeResponse(res.Body)
+	if res.Status != http.StatusOK {
+		return r.failStatus(pr, res.Status, fmt.Sprintf("HTTP %d: %s", res.Status, truncateText(string(res.Body), 500))), nil
+	}
+	pr.Checks = append(pr.Checks, CheckDetail{Name: "HTTP 状态码", Status: StatusPass, Detail: "200"})
+
+	imgBytes, responseModel, err := r.extractImageFromGemini(ctx, res.Body)
+	pr.ResponseModel = responseModel
+	if err != nil {
+		return failPhase(pr, "图片提取", "从 Gemini 响应提取图片失败: "+err.Error()), nil
+	}
+	pr.Checks = append(pr.Checks, CheckDetail{Name: "图片提取", Status: StatusPass, Detail: fmt.Sprintf("%d 字节", len(imgBytes))})
+
+	image, ok := r.finishImage(ctx, &pr, token, phase, imgBytes, "", j.model.Size, "", "auto")
+	if !ok {
+		return pr, imgBytes
+	}
+	pr.Image = image
+	pr.Status = checksStatus(pr.Checks)
+	pr.Reason = checksReason(pr.Checks)
+	return pr, imgBytes
+}
+
+// doGeminiEdit 把原图与编辑提示词提交到 Gemini generateContent，验证改图能力。
+func (r *runner) doGeminiEdit(ctx context.Context, j job, phase string, state *modelState) (pr PhaseReport) {
+	start := time.Now()
+	pr = PhaseReport{ID: phase, Name: phaseLabel(phase), Checks: make([]CheckDetail, 0, 8)}
+	defer func() { pr.DurationMs = time.Since(start).Milliseconds() }()
+
+	if len(state.sourceBytes) == 0 {
+		return failPhase(pr, "前置条件", "没有可用的原图，无法进行改图测试")
+	}
+	token := randomHex(6)
+	reqInfo, _ := json.MarshalIndent(map[string]any{
+		"model":    j.model.Name,
+		"endpoint": "generateContent",
+		"prompt":   r.cfg.EditPrompt,
+		"image":    fmt.Sprintf("<%d bytes %s>", len(state.sourceBytes), state.sourceFormat),
+	}, "", "  ")
+	pr.RequestJSON = clip(string(reqInfo), maxStoredRequest)
+	r.saveAux(token, phase, "request", reqInfo)
+
+	reqBody := geminiImageBody(j.model.Name, r.cfg.EditPrompt, j.model.Size, state.sourceBytes, state.sourceFormat)
+	endpoint := imageEndpointFor(j.target.BaseURL, j.model.Kind, j.protocol, j.model.Name)
+	res, err := r.postGeminiJSON(ctx, endpoint, reqBody, j)
+	pr.StatusCode = res.Status
+	pr.RequestID = res.RequestID
+	if err != nil {
+		return r.failTransport(pr, "请求失败: "+err.Error())
+	}
+	r.saveAux(token, phase, "response", res.Body)
+	pr.ResponseJSON = sanitizeResponse(res.Body)
+	if res.Status != http.StatusOK {
+		return r.failStatus(pr, res.Status, fmt.Sprintf("HTTP %d: %s", res.Status, truncateText(string(res.Body), 500)))
+	}
+	pr.Checks = append(pr.Checks, CheckDetail{Name: "HTTP 状态码", Status: StatusPass, Detail: "200"})
+
+	imgBytes, responseModel, err := r.extractImageFromGemini(ctx, res.Body)
+	pr.ResponseModel = responseModel
+	if err != nil {
+		return failPhase(pr, "图片提取", "从 Gemini 响应提取图片失败: "+err.Error())
+	}
+	pr.Checks = append(pr.Checks, CheckDetail{Name: "图片提取", Status: StatusPass, Detail: fmt.Sprintf("%d 字节", len(imgBytes))})
+
+	image, ok := r.finishImage(ctx, &pr, token, phase, imgBytes, "", j.model.Size, "", "auto")
+	if !ok {
+		return pr
+	}
+	pr.Image = image
+	pr.Status = checksStatus(pr.Checks)
+	pr.Reason = checksReason(pr.Checks)
+	if pr.Status == StatusPass {
+		pr.Reason = "全部参数检查通过，改图效果请人工审核"
+	}
+	return pr
+}
+
+func geminiImageBody(modelName, prompt, size string, source []byte, sourceFormat string) []byte {
+	parts := make([]any, 0, 2)
+	if len(source) > 0 {
+		parts = append(parts, map[string]any{
+			"inlineData": map[string]any{
+				"mimeType": geminiMimeType(sourceFormat),
+				"data":     base64.StdEncoding.EncodeToString(source),
+			},
+		})
+	}
+	parts = append(parts, map[string]any{"text": prompt})
+	contents := []any{map[string]any{"role": "user", "parts": parts}}
+	gen := map[string]any{"responseModalities": []string{"TEXT", "IMAGE"}}
+	// Gemini 3 系列支持通过 imageConfig 指定画幅与输出尺寸档位；
+	// 2.5 系列不支持该字段，传了反而会报参数错误。
+	if strings.Contains(strings.ToLower(modelName), "gemini-3") {
+		cfg := map[string]any{}
+		if ratio := geminiAspectRatio(size); ratio != "" {
+			cfg["aspectRatio"] = ratio
+		}
+		if tier := geminiSizeTier(size); tier != "" {
+			cfg["imageSize"] = tier
+		}
+		if len(cfg) > 0 {
+			gen["imageConfig"] = cfg
+		}
+	}
+	body := map[string]any{
+		"contents":         contents,
+		"generationConfig": gen,
+	}
+	raw, _ := json.MarshalIndent(body, "", "  ")
+	return raw
+}
+
+func geminiMimeType(format string) string {
+	switch normalizeFormat(format) {
+	case "jpeg":
+		return "image/jpeg"
+	case "webp":
+		return "image/webp"
+	case "gif":
+		return "image/gif"
+	default:
+		return "image/png"
+	}
+}
+
+func geminiSizeTier(size string) string {
+	w, h, err := parseSize(strings.TrimSpace(size))
+	if err != nil {
+		return ""
+	}
+	maxSide := w
+	if h > maxSide {
+		maxSide = h
+	}
+	switch {
+	case maxSide <= 1024:
+		return "1K"
+	case maxSide <= 2048:
+		return "2K"
+	default:
+		return "4K"
+	}
+}
+
+func geminiAspectRatio(size string) string {
+	w, h, err := parseSize(strings.TrimSpace(size))
+	if err != nil || w <= 0 || h <= 0 {
+		return ""
+	}
+	ratio := float64(w) / float64(h)
+	switch {
+	case nearlyEqual(ratio, 1):
+		return "1:1"
+	case nearlyEqual(ratio, 16.0/9):
+		return "16:9"
+	case nearlyEqual(ratio, 9.0/16):
+		return "9:16"
+	case nearlyEqual(ratio, 4.0/3):
+		return "4:3"
+	case nearlyEqual(ratio, 3.0/4):
+		return "3:4"
+	case nearlyEqual(ratio, 3.0/2):
+		return "3:2"
+	case nearlyEqual(ratio, 2.0/3):
+		return "2:3"
+	default:
+		return ""
+	}
+}
+
+func nearlyEqual(a, b float64) bool {
+	d := a - b
+	if d < 0 {
+		d = -d
+	}
+	return d < 0.02
+}
+
+type geminiInlineData struct {
+	MimeType      string `json:"mimeType"`
+	MimeTypeSnake string `json:"mime_type"`
+	Data          string `json:"data"`
+}
+
+type geminiImagePart struct {
+	Text            string            `json:"text"`
+	InlineData      *geminiInlineData `json:"inlineData"`
+	InlineDataSnake *geminiInlineData `json:"inline_data"`
+}
+
+type geminiImageResponse struct {
+	Candidates []struct {
+		Content struct {
+			Parts []geminiImagePart `json:"parts"`
+		} `json:"content"`
+		FinishReason string `json:"finishReason"`
+	} `json:"candidates"`
+	ModelVersion   string `json:"modelVersion"`
+	PromptFeedback *struct {
+		BlockReason string `json:"blockReason"`
+	} `json:"promptFeedback"`
+	Error *struct {
+		Message string `json:"message"`
+		Status  string `json:"status"`
+	} `json:"error"`
+}
+
+func (r *runner) extractImageFromGemini(ctx context.Context, raw []byte) ([]byte, string, error) {
+	var resp geminiImageResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, "", fmt.Errorf("解析响应 JSON 失败: %w", err)
+	}
+	if resp.Error != nil && resp.Error.Message != "" {
+		return nil, resp.ModelVersion, errors.New(resp.Error.Message)
+	}
+	if resp.PromptFeedback != nil && resp.PromptFeedback.BlockReason != "" {
+		return nil, resp.ModelVersion, fmt.Errorf("请求被安全策略拦截: %s", resp.PromptFeedback.BlockReason)
+	}
+	if len(resp.Candidates) == 0 {
+		return nil, resp.ModelVersion, errors.New("响应不含 candidates")
+	}
+	var texts []string
+	for _, c := range resp.Candidates {
+		for _, p := range c.Content.Parts {
+			data := ""
+			if p.InlineData != nil && p.InlineData.Data != "" {
+				data = p.InlineData.Data
+			} else if p.InlineDataSnake != nil && p.InlineDataSnake.Data != "" {
+				data = p.InlineDataSnake.Data
+			}
+			if data != "" {
+				img, err := decodeBase64String(data)
+				if err != nil {
+					return nil, resp.ModelVersion, fmt.Errorf("解码 inlineData 失败: %w", err)
+				}
+				return img, resp.ModelVersion, nil
+			}
+			if strings.TrimSpace(p.Text) != "" {
+				texts = append(texts, p.Text)
+			}
+		}
+	}
+	if len(texts) > 0 {
+		if img, _, err := r.extractImageFromString(ctx, strings.Join(texts, "\n")); err == nil {
+			return img, resp.ModelVersion, nil
+		}
+	}
+	return nil, resp.ModelVersion, errors.New("Gemini 响应中未找到图片")
+}
+
+func (r *runner) postGeminiJSON(ctx context.Context, endpoint string, body []byte, j job) (httpResult, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return httpResult{}, err
+	}
+	r.setGeminiHeaders(req, j)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	return r.do(req)
+}
+
+func (r *runner) setGeminiHeaders(req *http.Request, j job) {
+	key := strings.TrimSpace(j.target.APIKey)
+	if key != "" {
+		if strings.EqualFold(strings.TrimSpace(j.spec.AuthMode), "bearer") {
+			req.Header.Set("Authorization", "Bearer "+key)
+		} else {
+			req.Header.Set("x-goog-api-key", key)
+		}
+	}
+	req.Header.Set("User-Agent", "apiunit-image-detection/1.0")
+}
+
 // finishImage 保存原始字节、执行参数检查与签名检查。
-func (r *runner) finishImage(ctx context.Context, pr *PhaseReport, token, phase string, imgBytes []byte, upstreamURL, expectedSize, background string) (*ImageReport, bool) {
+func (r *runner) finishImage(ctx context.Context, pr *PhaseReport, token, phase string, imgBytes []byte, upstreamURL, expectedSize, expectedFormat, background string) (*ImageReport, bool) {
 	format, ext := sniffImage(imgBytes)
 	if format == "" || ext == "" {
 		pr.Checks = append(pr.Checks, CheckDetail{Name: "图片格式", Status: StatusFail, Detail: "无法识别的图片格式（响应可能不是图片）"})
@@ -491,7 +812,7 @@ func (r *runner) finishImage(ctx context.Context, pr *PhaseReport, token, phase 
 	}
 	pr.Checks = append(pr.Checks, CheckDetail{Name: "图片保存", Status: StatusPass, Detail: fileName})
 
-	actualFormat, width, height, imgChecks := checkImage(imgBytes, expectedSize, r.cfg.OutputFormat, background)
+	actualFormat, width, height, imgChecks := checkImage(imgBytes, expectedSize, expectedFormat, background)
 	pr.Checks = append(pr.Checks, imgChecks...)
 
 	sig := signatureReport(ctx, r.cfg, r.settings, imgBytes, fileName, upstreamURL)
@@ -968,10 +1289,30 @@ func (r *runner) recordItem(j job, pr PhaseReport) {
 }
 
 func modelEndpoint(j job) string {
+	if j.model.Kind == ModelKindGemini || j.protocol == model.ProtocolGemini {
+		return imageEndpointFor(j.target.BaseURL, j.model.Kind, j.protocol, j.model.Name)
+	}
 	if j.model.Kind == ModelKindChat {
 		return imageRequestURL(j, "/v1/chat/completions")
 	}
 	return imageRequestURL(j, "/v1/images/generations")
+}
+
+// imageEndpointFor 生成无需 Azure 路径改写的接口地址；Gemini 走原生
+// /v1beta/models/{model}:generateContent。
+func imageEndpointFor(baseURL, kind string, proto model.Protocol, modelName string) string {
+	if kind == ModelKindGemini || proto == model.ProtocolGemini {
+		root, err := protocol.NormalizeBaseURL(baseURL)
+		if err != nil {
+			root = strings.TrimRight(baseURL, "/")
+		}
+		return protocol.Endpoint(root, model.ProtocolGemini, modelName, false)
+	}
+	base := strings.TrimRight(baseURL, "/")
+	if kind == ModelKindChat {
+		return base + "/v1/chat/completions"
+	}
+	return base + "/v1/images/generations"
 }
 
 // imageRequestURL 按目标形态构造生图请求地址：经典 Azure 部署使用

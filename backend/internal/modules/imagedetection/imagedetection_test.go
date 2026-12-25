@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -84,6 +85,17 @@ func TestPhasePlan(t *testing.T) {
 	}
 	if got := phasePlan(ModelSpec{Kind: ModelKindImages}, map[string]bool{PhaseChatGeneration: true}); len(got) != 0 {
 		t.Fatalf("图片模型不应执行 chat 测试项，实际 %v", got)
+	}
+	gemini := phasePlan(ModelSpec{Kind: ModelKindGemini}, nil)
+	if strings.Join(gemini, ",") != strings.Join([]string{PhaseGeminiGen, PhaseGeminiEdit}, ",") {
+		t.Fatalf("gemini 全量计划 = %v", gemini)
+	}
+	geminiEdits := phasePlan(ModelSpec{Kind: ModelKindGemini}, map[string]bool{PhaseGeminiEdit: true})
+	if strings.Join(geminiEdits, ",") != strings.Join([]string{PhaseGeminiEditSource, PhaseGeminiEdit}, ",") {
+		t.Fatalf("gemini 仅改图计划 = %v", geminiEdits)
+	}
+	if got := phasePlan(ModelSpec{Kind: ModelKindGemini}, map[string]bool{PhaseChatGeneration: true}); len(got) != 0 {
+		t.Fatalf("gemini 模型不应执行 chat 测试项，实际 %v", got)
 	}
 }
 
@@ -307,6 +319,124 @@ func TestDoGenerationAndEdit(t *testing.T) {
 	}
 }
 
+func TestGeminiGenerationAndEdit(t *testing.T) {
+	pngBytes := encodePNG(t, true)
+	b64 := base64.StdEncoding.EncodeToString(pngBytes)
+	var mu sync.Mutex
+	var bodies []map[string]any
+	var keys []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1beta/models/gemini-test:generateContent" {
+			http.NotFound(w, r)
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		bodies = append(bodies, body)
+		keys = append(keys, r.Header.Get("x-goog-api-key"))
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []map[string]any{{
+				"content": map[string]any{"parts": []map[string]any{{
+					"inlineData": map[string]any{"mimeType": "image/png", "data": b64},
+				}}},
+				"finishReason": "STOP",
+			}},
+			"modelVersion": "gemini-test",
+		})
+	}))
+	defer srv.Close()
+
+	cfg := &Config{
+		TimeoutMs:        10000,
+		OutputFormat:     "png",
+		GenerationPrompt: "cat",
+		EditPrompt:       "edit",
+		Signature:        SignatureConfig{Local: true},
+	}
+	r := &runner{
+		cfg:       cfg,
+		settings:  defaultSettings(),
+		runID:     "r_test1234567890",
+		imageRoot: t.TempDir(),
+		http:      srv.Client(),
+	}
+	j := job{
+		target: model.TargetSecret{
+			Target: model.Target{ID: "t_mock", Name: "mock", BaseURL: srv.URL},
+			APIKey: "sk-gemini",
+		},
+		spec:     TargetSpec{AuthMode: "api-key"},
+		model:    ModelSpec{Name: "gemini-test", Kind: ModelKindGemini, Size: "8x6"},
+		protocol: model.ProtocolGemini,
+	}
+	if got, want := modelEndpoint(j), srv.URL+"/v1beta/models/gemini-test:generateContent"; got != want {
+		t.Fatalf("gemini endpoint = %q, want %q", got, want)
+	}
+	pr, img := r.doGeminiGeneration(context.Background(), j, PhaseGeminiGen)
+	if pr.Status != StatusPass {
+		t.Fatalf("Gemini 文生图状态 = %s, reason=%s, checks=%+v", pr.Status, pr.Reason, pr.Checks)
+	}
+	if !bytes.Equal(img, pngBytes) || pr.ResponseModel != "gemini-test" {
+		t.Fatalf("Gemini 文生图返回异常: model=%s bytes=%d", pr.ResponseModel, len(img))
+	}
+	if pr.Image == nil || pr.Image.Width != 8 || pr.Image.Height != 6 {
+		t.Fatalf("Gemini 图片元信息错误: %+v", pr.Image)
+	}
+	edit := r.doGeminiEdit(context.Background(), j, PhaseGeminiEdit, &modelState{
+		sourceBytes: pngBytes, sourceFormat: "png",
+	})
+	if edit.Status != StatusPass {
+		t.Fatalf("Gemini 改图状态 = %s, reason=%s, checks=%+v", edit.Status, edit.Reason, edit.Checks)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 2 || keys[0] != "sk-gemini" || keys[1] != "sk-gemini" {
+		t.Fatalf("Gemini 请求数量或认证头错误: bodies=%d keys=%v", len(bodies), keys)
+	}
+	genParts := bodies[0]["contents"].([]any)[0].(map[string]any)["parts"].([]any)
+	if len(genParts) != 1 || genParts[0].(map[string]any)["text"] != "cat" {
+		t.Fatalf("Gemini 文生图请求 parts 错误: %v", genParts)
+	}
+	genCfg := bodies[0]["generationConfig"].(map[string]any)
+	mods := genCfg["responseModalities"].([]any)
+	if len(mods) != 2 || mods[1] != "IMAGE" {
+		t.Fatalf("Gemini responseModalities 错误: %v", mods)
+	}
+	editParts := bodies[1]["contents"].([]any)[0].(map[string]any)["parts"].([]any)
+	hasImage, hasText := false, false
+	for _, raw := range editParts {
+		part := raw.(map[string]any)
+		if _, ok := part["inlineData"]; ok {
+			hasImage = true
+		}
+		if part["text"] == "edit" {
+			hasText = true
+		}
+	}
+	if !hasImage || !hasText {
+		t.Fatalf("Gemini 改图请求缺少图片或提示词: %v", editParts)
+	}
+
+	// Gemini 3 支持 imageConfig，用于指定画幅和尺寸档位。
+	v3 := geminiImageBody("gemini-3-pro-image-preview", "cat", "2048x2048", nil, "")
+	var parsed struct {
+		GenerationConfig struct {
+			ImageConfig struct {
+				AspectRatio string `json:"aspectRatio"`
+				ImageSize   string `json:"imageSize"`
+			} `json:"imageConfig"`
+		} `json:"generationConfig"`
+	}
+	if err := json.Unmarshal(v3, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.GenerationConfig.ImageConfig.AspectRatio != "1:1" || parsed.GenerationConfig.ImageConfig.ImageSize != "2K" {
+		t.Fatalf("Gemini 3 imageConfig 错误: %+v", parsed.GenerationConfig.ImageConfig)
+	}
+}
+
 func TestSignatureReportLinks(t *testing.T) {
 	links := buildVerifyLinks("https://example.com/a.png")
 	if len(links) != 3 {
@@ -432,16 +562,24 @@ func TestPhaseDurationRecorded(t *testing.T) {
 	}
 }
 
-// TestValidateProtocolCompatibility 验证历史 claude/gemini 配置可重测并归一为
-// openai，真正未知的协议仍被拒绝。
+// TestValidateProtocolCompatibility 验证 Gemini 原生协议被保留，历史 claude
+// 配置归一为 openai，真正未知的协议仍被拒绝。
 func TestValidateProtocolCompatibility(t *testing.T) {
-	raw := json.RawMessage(`{"targets":[{"targetId":"t1","protocol":"gemini","models":[{"name":"img"}]}],"phases":["generation_transparent"]}`)
+	raw := json.RawMessage(`{"targets":[{"targetId":"t1","protocol":"gemini","models":[{"name":"img"}]}],"phases":["gemini_generation"]}`)
 	v, err := New(nil, t.TempDir()).Validate(raw)
 	if err != nil {
-		t.Fatalf("历史协议应兼容: %v", err)
+		t.Fatalf("Gemini 协议应兼容: %v", err)
+	}
+	if got := v.(*Config).Targets[0].Protocol; got != "gemini" {
+		t.Fatalf("protocol = %q, want gemini", got)
+	}
+	claude := json.RawMessage(`{"targets":[{"targetId":"t1","protocol":"claude","models":[{"name":"img"}]}],"phases":["generation_transparent"]}`)
+	v, err = New(nil, t.TempDir()).Validate(claude)
+	if err != nil {
+		t.Fatalf("历史 claude 协议应兼容: %v", err)
 	}
 	if got := v.(*Config).Targets[0].Protocol; got != "openai" {
-		t.Fatalf("protocol = %q, want openai", got)
+		t.Fatalf("claude protocol = %q, want openai", got)
 	}
 	bad := json.RawMessage(`{"targets":[{"targetId":"t1","protocol":"foobar","models":[{"name":"img"}]}],"phases":["generation_transparent"]}`)
 	if _, err := New(nil, t.TempDir()).Validate(bad); err == nil {

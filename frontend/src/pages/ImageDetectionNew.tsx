@@ -6,7 +6,7 @@ import {
   Switch, Tag, Tooltip, message,
 } from 'antd'
 import {
-  DeleteOutlined, LinkOutlined, PictureOutlined, PlayCircleOutlined, PlusOutlined,
+  DeleteOutlined, PictureOutlined, PlayCircleOutlined, PlusOutlined,
   SaveOutlined,
 } from '@ant-design/icons'
 import { api } from '../api'
@@ -19,7 +19,7 @@ interface Row {
   models: string[]
   label: string
   protocol: string
-  kind: 'images' | 'chat'
+  kind: 'images' | 'chat' | 'gemini'
   size: string
 }
 
@@ -34,6 +34,8 @@ const FALLBACK_PHASES = [
   { name: 'edit_images_edits', label: '改图 · /v1/images/edits', kind: 'images' },
   { name: 'edit_alias_edits', label: '改图 · /v1/edits', kind: 'images' },
   { name: 'chat_generation', label: '聊天生图 · /v1/chat/completions', kind: 'chat' },
+  { name: 'gemini_generation', label: 'Gemini 文生图 · generateContent', kind: 'gemini' },
+  { name: 'gemini_edit', label: 'Gemini 改图 · generateContent', kind: 'gemini' },
 ]
 
 const DEFAULT_PHASES = FALLBACK_PHASES.map(p => p.name)
@@ -83,6 +85,10 @@ export default function ImageDetectionNew() {
       let perModel = 0
       if (r.kind === 'chat') {
         perModel = phases.includes('chat_generation') ? 1 : 0
+      } else if (r.kind === 'gemini') {
+        const gen = phases.includes('gemini_generation') ? 1 : 0
+        const edit = phases.includes('gemini_edit') ? 1 : 0
+        perModel = gen + edit + (edit > 0 && gen === 0 ? 1 : 0)
       } else {
         const gens = ['generation_transparent', 'generation_opaque', 'generation_auto'].filter(p => phases.includes(p)).length
         const edits = ['edit_images_edits', 'edit_alias_edits'].filter(p => phases.includes(p)).length
@@ -168,6 +174,7 @@ export default function ImageDetectionNew() {
 
   const imagePhases = phaseInfo.filter(p => p.kind === 'images')
   const chatPhases = phaseInfo.filter(p => p.kind === 'chat')
+  const geminiPhases = phaseInfo.filter(p => p.kind === 'gemini')
 
   return (
     <>
@@ -222,6 +229,7 @@ export default function ImageDetectionNew() {
                     options={[
                       { value: 'images', label: '图片接口' },
                       { value: 'chat', label: '聊天接口' },
+                      { value: 'gemini', label: 'Gemini 接口' },
                     ]}
                     style={{ width: '100%' }}
                   />
@@ -239,7 +247,7 @@ export default function ImageDetectionNew() {
                   <Select
                     value={row.protocol}
                     onChange={v => setRow(i, { protocol: v })}
-                    options={['auto', 'openai'].map(p => ({ value: p, label: p === 'auto' ? '自动' : p }))}
+                    options={['auto', 'openai', 'gemini'].map(p => ({ value: p, label: p === 'auto' ? '自动' : p }))}
                     style={{ width: '100%' }}
                   />
                 </Col>
@@ -278,8 +286,20 @@ export default function ImageDetectionNew() {
             ))}
           </Space>
           <div className="field-label" style={{ marginTop: 8 }}>聊天接口</div>
-          <Space wrap style={{ marginBottom: 12 }}>
+          <Space wrap style={{ marginBottom: 10 }}>
             {chatPhases.map(p => (
+              <Tag.CheckableTag
+                key={p.name}
+                checked={phases.includes(p.name)}
+                onChange={checked => togglePhase(p.name, checked)}
+              >
+                {p.label}
+              </Tag.CheckableTag>
+            ))}
+          </Space>
+          <div className="field-label" style={{ marginTop: 8 }}>Gemini 接口</div>
+          <Space wrap style={{ marginBottom: 12 }}>
+            {geminiPhases.map(p => (
               <Tag.CheckableTag
                 key={p.name}
                 checked={phases.includes(p.name)}
@@ -381,12 +401,6 @@ export default function ImageDetectionNew() {
               </Space>
             </Col>
           </Row>
-
-          <Space wrap style={{ marginTop: 12 }}>
-            <Button size="small" icon={<LinkOutlined />} href="https://contentauthenticity.adobe.com/inspect" target="_blank">Adobe Content Credentials</Button>
-            <Button size="small" icon={<LinkOutlined />} href="https://openai.com/zh-Hans-CN/research/verify/" target="_blank">OpenAI 内容验证</Button>
-            <Button size="small" icon={<LinkOutlined />} href="https://ai.azure.com/nextgen/validate" target="_blank">Azure AI 内容验证</Button>
-          </Space>
 
           {signatureOnline && !hasKey && (
             <Alert

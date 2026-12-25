@@ -39,8 +39,8 @@ func (m *Module) BuildScheduleConfig(st *store.Store, targetID string, models []
 			"maxRetries": 1, "backoffMs": 800, "maxBackoffMs": 5000,
 			"retryOn429": true, "retryOn5xx": true, "retryOnNetwork": true,
 		},
-		// 图片模型跑 generation_auto，聊天生图模型跑 chat_generation，互不影响。
-		"phases":       []string{"generation_auto", "chat_generation"},
+		// 各类型模型只执行自己匹配的测试项，互不影响。
+		"phases":       []string{"generation_auto", "chat_generation", PhaseGeminiGen, PhaseGeminiEdit},
 		"outputFormat": "png",
 		"signature":    map[string]any{"local": true, "online": onlineReady},
 	}
@@ -55,8 +55,8 @@ func InferImageModelKind(modelName string) string {
 			return ModelKindImages
 		}
 	}
-	if strings.Contains(s, "gemini") && strings.Contains(s, "image") {
-		return ModelKindChat
+	if strings.Contains(s, "gemini") && (strings.Contains(s, "image") || strings.Contains(s, "banana")) {
+		return ModelKindGemini
 	}
 	if strings.Contains(s, "gpt-4o-image") || strings.Contains(s, "gpt-4.1-image") ||
 		strings.HasSuffix(s, "-image") || strings.HasSuffix(s, "-image-preview") ||

@@ -103,11 +103,11 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 		if t.TargetID == "" {
 			return nil, fmt.Errorf("第 %d 个目标缺少上游", i+1)
 		}
-		// 生图检测的请求构造目前只实现 OpenAI 兼容接口。历史配置里的
-		// claude/gemini 从未真正生效，归一为 openai 以兼容旧任务重测。
+		// Gemini 支持原生 generateContent 生图；Claude 没有生图接口，历史
+		// 配置继续归一为 openai 以兼容旧任务重测。
 		switch t.Protocol {
-		case "", "auto", "openai":
-		case "claude", "gemini":
+		case "", "auto", "openai", "gemini":
+		case "claude":
 			t.Protocol = "openai"
 		default:
 			return nil, fmt.Errorf("第 %d 个目标的协议无效: %s", i+1, t.Protocol)
@@ -151,7 +151,9 @@ func normalizeModelKind(raw string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", "auto", "image", "images", "generations":
 		return ModelKindImages, nil
-	case "chat", "gemini", "completions":
+	case "gemini":
+		return ModelKindGemini, nil
+	case "chat", "completions":
 		return ModelKindChat, nil
 	default:
 		return "", fmt.Errorf("模型类型无效: %s", raw)
@@ -198,7 +200,7 @@ func normalizePhaseSet(in []string) (map[string]bool, error) {
 }
 
 func isKnownPhase(name string) bool {
-	if name == PhaseEditSource {
+	if name == PhaseEditSource || name == PhaseGeminiEditSource {
 		return false // 由程序在仅勾选改图时自动补齐。
 	}
 	for _, p := range PhaseInfos {
@@ -227,6 +229,21 @@ func wantPhase(set map[string]bool, name string) bool {
 }
 
 func phasePlan(spec ModelSpec, selected map[string]bool) []string {
+	if spec.Kind == ModelKindGemini {
+		gen := wantPhase(selected, PhaseGeminiGen)
+		edit := wantPhase(selected, PhaseGeminiEdit)
+		out := make([]string, 0, 2)
+		if gen {
+			out = append(out, PhaseGeminiGen)
+		}
+		if edit {
+			if !gen {
+				out = append(out, PhaseGeminiEditSource)
+			}
+			out = append(out, PhaseGeminiEdit)
+		}
+		return out
+	}
 	if spec.Kind == ModelKindChat {
 		if wantPhase(selected, PhaseChatGeneration) {
 			return []string{PhaseChatGeneration}
@@ -276,11 +293,15 @@ func (m *Module) Run(ctx context.Context, sess *engine.Session, cfgAny any) erro
 		}
 		for _, ms := range spec.Models {
 			plan := phasePlan(ms, selected)
+			proto := modcommon.ResolveProtocol(t.Protocol, spec.Protocol, ms.Name)
+			if ms.Kind == ModelKindGemini {
+				proto = model.ProtocolGemini
+			}
 			if len(plan) == 0 {
 				skipped = append(skipped, ModelReport{
 					TargetID: t.ID, TargetName: t.Name, Model: ms.Name,
-					Kind: ms.Kind, Size: ms.Size, Protocol: string(modcommon.ResolveProtocol(t.Protocol, spec.Protocol, ms.Name)),
-					Endpoint: modelEndpointFor(t.BaseURL, ms.Kind),
+					Kind: ms.Kind, Size: ms.Size, Protocol: string(proto),
+					Endpoint: imageEndpointFor(t.BaseURL, ms.Kind, proto, ms.Name),
 					Error:    "所选测试项与模型类型不匹配，未执行",
 				})
 				continue
@@ -289,7 +310,7 @@ func (m *Module) Run(ctx context.Context, sess *engine.Session, cfgAny any) erro
 				target:   *t,
 				spec:     spec,
 				model:    ms,
-				protocol: modcommon.ResolveProtocol(t.Protocol, spec.Protocol, ms.Name),
+				protocol: proto,
 				phases:   plan,
 			})
 		}
@@ -440,14 +461,6 @@ func notes(cfg *Config, settings Settings, settingsErr error) []string {
 		out = append(out, "读取在线验签配置失败，已使用默认值: "+settingsErr.Error())
 	}
 	return out
-}
-
-func modelEndpointFor(baseURL, kind string) string {
-	base := strings.TrimRight(baseURL, "/")
-	if kind == ModelKindChat {
-		return base + "/v1/chat/completions"
-	}
-	return base + "/v1/images/generations"
 }
 
 func dedupe(in []string) []string {

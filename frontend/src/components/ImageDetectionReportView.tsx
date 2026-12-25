@@ -5,7 +5,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import {
   Alert, Button, Col, Collapse, Descriptions, Image, Popconfirm, Row, Space, Tag, Tooltip, message,
 } from 'antd'
-import { DownloadOutlined, LinkOutlined, ReloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
+import { DownloadOutlined, ReloadOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import type {
   ImageDetectionImage, ImageDetectionLiveModel, ImageDetectionModelReport, ImageDetectionPhase,
@@ -42,13 +42,6 @@ function absoluteImageUrl(path: string): string {
   }
 }
 
-function isPrivateHost(): boolean {
-  const host = window.location.hostname
-  return host === 'localhost' || host === '127.0.0.1' || host === '::1' ||
-    host.startsWith('10.') || host.startsWith('192.168.') ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-}
-
 async function copyText(text: string) {
   try {
     await navigator.clipboard.writeText(text)
@@ -72,19 +65,7 @@ function SignatureBlock({ image }: { image: ImageDetectionImage }) {
   const online = sig.online
   const onlineChecked = online?.status === 'checked'
 
-  const links = sig.links || []
-  const adobe = links.find(l => l.key === 'adobe')
-  const openai = links.find(l => l.key === 'openai')
-  const azure = links.find(l => l.key === 'azure')
-
-  const publicImage = !isPrivateHost()
   const localUrl = absoluteImageUrl(image.path)
-  const sourceUrl = image.upstreamUrl && /^https?:\/\//i.test(image.upstreamUrl)
-    ? image.upstreamUrl
-    : (publicImage ? localUrl : '')
-  const adobeUrl = sourceUrl
-    ? `https://inspect.cr?source=${encodeURIComponent(sourceUrl)}`
-    : (adobe?.autoUrl || adobe?.url || 'https://contentauthenticity.adobe.com/inspect')
 
   const c2paDetected = sig.c2pa.status === 'detected' ||
     (onlineChecked && online?.c2pa.outcome === 'detected')
@@ -164,20 +145,8 @@ function SignatureBlock({ image }: { image: ImageDetectionImage }) {
       )}
 
       <Space wrap style={{ marginTop: 10 }}>
-        <Tooltip title={sourceUrl ? '通过图片 URL 自动传给 Adobe Inspect' : '当前图片地址不可公网访问，请在页面中手动上传'}>
-          <Button size="small" icon={<LinkOutlined />} href={adobeUrl} target="_blank" rel="noopener">
-            Adobe Inspect
-          </Button>
-        </Tooltip>
-        <Button size="small" icon={<LinkOutlined />} href={openai?.url || 'https://openai.com/zh-Hans-CN/research/verify/'} target="_blank" rel="noopener">
-          OpenAI 验证
-        </Button>
-        <Button size="small" icon={<LinkOutlined />} href={azure?.url || 'https://ai.azure.com/nextgen/validate'} target="_blank" rel="noopener">
-          Azure 验证
-        </Button>
         <Button size="small" icon={<DownloadOutlined />} onClick={() => downloadImage(image)}>下载图片</Button>
         <Button size="small" onClick={() => copyText(localUrl)}>复制图片链接</Button>
-        {!sourceUrl && <span className="muted" style={{ fontSize: 12 }}>当前站点为内网地址，Adobe 自动校验不可用，请下载后手动上传。</span>}
       </Space>
 
       {online?.raw && (

@@ -73,6 +73,8 @@ const PHASE_OPTIONS = [
   { value: 'edit_images_edits', label: '改图 /images/edits' },
   { value: 'edit_alias_edits', label: '改图 /edits' },
   { value: 'chat_generation', label: '聊天生图' },
+  { value: 'gemini_generation', label: 'Gemini 文生图' },
+  { value: 'gemini_edit', label: 'Gemini 改图' },
 ]
 
 const MODULE_FIELDS: Record<string, FieldDef[]> = {
@@ -228,11 +230,13 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
     { path: 'targetOptions.protocol', label: '接口协议', type: 'select', defaultValue: 'auto', span: 4, options: [
       { value: 'auto', label: '自动' },
       { value: 'openai', label: 'openai' },
+      { value: 'gemini', label: 'gemini' },
     ] },
     { path: 'targetOptions.modelKind', label: '模型接口类型', type: 'select', defaultValue: 'auto', span: 4, options: [
       { value: 'auto', label: '自动推断' },
       { value: 'images', label: '图片接口' },
       { value: 'chat', label: '聊天接口' },
+      { value: 'gemini', label: 'Gemini 接口' },
     ] },
     { path: 'targetOptions.size', label: '生成尺寸', type: 'select', defaultValue: 'auto', span: 4,
       options: ['auto', '1024x1024', '2048x2048', '4096x4096'].map(v => ({ value: v, label: v })) },

@@ -314,7 +314,7 @@ func TestBuildTaskEmailAndBrief(t *testing.T) {
 	if strings.Contains(cacheBrief, "10000") || !strings.Contains(cacheBrief, "命中率 100.0%") {
 		t.Fatalf("cache brief=%q", cacheBrief)
 	}
-	if imagedetection.InferImageModelKind("gemini-2.5-flash-image") != "chat" || imagedetection.InferImageModelKind("dall-e-3") != "images" {
+	if imagedetection.InferImageModelKind("gemini-2.5-flash-image") != "gemini" || imagedetection.InferImageModelKind("dall-e-3") != "images" {
 		t.Fatal("image model kind inference mismatch")
 	}
 	if got := scheduleOverallStatus([]model.ScheduleRunResult{{Status: string(model.StatusStopped)}}); got != "stopped" {

@@ -57,7 +57,7 @@ func TestBuildScheduleConfigOnlineSignatureFollowsSettings(t *testing.T) {
 		t.Fatalf("配置了 API Key 时应默认启用在线验签: %s", raw)
 	}
 	if len(cfg.Targets) != 1 || len(cfg.Targets[0].Models) != 2 ||
-		cfg.Targets[0].Models[0].Kind != ModelKindImages || cfg.Targets[0].Models[1].Kind != ModelKindChat {
+		cfg.Targets[0].Models[0].Kind != ModelKindImages || cfg.Targets[0].Models[1].Kind != ModelKindGemini {
 		t.Fatalf("模型类型推断不符: %s", raw)
 	}
 	if _, err := mod.Validate(raw); err != nil {

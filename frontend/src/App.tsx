@@ -31,6 +31,12 @@ import RunDetail from "./pages/RunDetail";
 
 const { Header, Content } = Layout;
 
+const VERIFY_LINKS = [
+  { label: "Adobe Content Credentials", href: "https://contentauthenticity.adobe.com/inspect" },
+  { label: "OpenAI 内容验证", href: "https://openai.com/zh-Hans-CN/research/verify/" },
+  { label: "Azure AI 内容验证", href: "https://ai.azure.com/nextgen/validate" },
+];
+
 function Protected({ children }: { children: ReactNode }) {
   const location = useLocation();
   const { data, isLoading } = useQuery({
@@ -103,7 +109,17 @@ function Shell({ children }: { children: ReactNode }) {
           </div>
         </Header>
         <Content className="app-content">
-          <div className={`page-container${wide ? " is-wide" : ""}`}>{children}</div>
+          <div className={`page-container${wide ? " is-wide" : ""}`}>
+            <div className="page-body">{children}</div>
+            <footer className="site-footer">
+              <span className="site-footer-label">在线核验</span>
+              {VERIFY_LINKS.map(link => (
+                <a key={link.href} href={link.href} target="_blank" rel="noopener noreferrer">
+                  {link.label}
+                </a>
+              ))}
+            </footer>
+          </div>
         </Content>
       </Layout>
       <CornerNav />
