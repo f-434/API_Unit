@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import {
-  Col, Collapse, Input, InputNumber, Row, Select, Space, Switch, Tag, Typography,
+  Button, Col, Collapse, Input, InputNumber, Row, Select, Space, Switch, Tag, Typography,
 } from 'antd'
+import { DownOutlined, UpOutlined } from '@ant-design/icons'
 import type { Attack, Kind, Prompt } from '../types'
 
 type FieldType =
@@ -567,6 +568,127 @@ function FieldGrid({ fields, get, value, ctx, onChange }: {
   )
 }
 
+interface AuthCheckDef {
+  key: string
+  path: string
+  label: string
+  fields?: string[]
+}
+
+const AUTH_CHECK_DEFS: AuthCheckDef[] = [
+  { key: 'fingerprint', path: 'checks.fingerprint', label: '接口指纹' },
+  { key: 'source', path: 'checks.source', label: '响应来源' },
+  { key: 'identity', path: 'checks.identity', label: '模型身份特征' },
+  { key: 'consistency', path: 'checks.consistency', label: '数据一致性' },
+  { key: 'signature', path: 'checks.signature', label: '思维签名真实性（Gemini / Claude / GPT）' },
+  {
+    key: 'advisor',
+    path: 'checks.advisor',
+    label: 'Claude Advisor Tool（仅 Claude）',
+    fields: [
+      'advisor.advisorModel', 'advisor.maxUses', 'advisor.maxTokens', 'advisor.toolType',
+      'advisor.toolName', 'advisor.betaHeader', 'advisor.anthropicVersion', 'advisor.prompt',
+    ],
+  },
+  {
+    key: 'hosted',
+    path: 'hosted.enabled',
+    label: '工具调用（MCP / 证明页）',
+    fields: ['hosted.timeoutMs'],
+  },
+  {
+    key: 'builtinTool',
+    path: 'checks.builtinTool',
+    label: '内置工具调用（代码执行）',
+    fields: [
+      'builtinTool.prompt', 'builtinTool.expected', 'builtinTool.maxTokens',
+      'builtinTool.thinkingLevel', 'builtinTool.timeoutMs',
+    ],
+  },
+  {
+    key: 'stream',
+    path: 'checks.stream',
+    label: '流式响应真实性（识别伪流式）',
+    fields: [
+      'stream.prompt', 'stream.maxTokens', 'stream.timeoutMs',
+      'stream.minTotalMs', 'stream.burstWindowMs', 'stream.count',
+    ],
+  },
+  {
+    key: 'intelligence',
+    path: 'checks.intelligence',
+    label: '智力测试（SVG / 数学）',
+    fields: [
+      'intelligence.modes', 'intelligence.prompts', 'intelligence.mathTasks',
+      'intelligence.maxTokens', 'intelligence.thinkingLevel',
+    ],
+  },
+]
+
+/** 模型真实性的检测项列表：一行一个测试项，子配置默认折叠。 */
+function AuthCheckRows({
+  fieldMap, visible, get, value, ctx, onChange,
+}: {
+  fieldMap: Map<string, FieldDef>
+  visible: (f: FieldDef) => boolean
+  get: (path: string) => any
+  value: Record<string, any>
+  ctx: ModuleConfigContext
+  onChange: (next: Record<string, any>) => void
+}) {
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+  const toggleExpand = (key: string) => setExpanded(prev => ({ ...prev, [key]: !prev[key] }))
+  const toggleCheck = (def: AuthCheckDef, checked: boolean) => {
+    onChange(setPath(value, def.path, checked))
+    if (!checked) {
+      setExpanded(prev => (prev[def.key] ? { ...prev, [def.key]: false } : prev))
+    }
+  }
+  return (
+    <div className="check-module-list">
+      {AUTH_CHECK_DEFS.map(def => {
+        const checked = !!get(def.path)
+        const childFields = (def.fields || [])
+          .map(path => fieldMap.get(path))
+          .filter((f): f is FieldDef => !!f && visible(f))
+        const configurable = checked && childFields.length > 0
+        const open = configurable && !!expanded[def.key]
+        const switchId = `card-auth-check-${def.key}`
+        return (
+          <div key={def.key} className={`check-module${checked ? ' is-on' : ''}`}>
+            <div className="check-module-head">
+              <label className="check-module-title" htmlFor={switchId}>{def.label}</label>
+              {configurable && (
+                <Button
+                  type="text"
+                  size="small"
+                  style={{ paddingInline: 4 }}
+                  icon={open ? <UpOutlined /> : <DownOutlined />}
+                  aria-label={open ? `收起${def.label}配置` : `展开${def.label}配置`}
+                  aria-expanded={open}
+                  title={open ? '收起配置' : '展开配置'}
+                  onClick={() => toggleExpand(def.key)}
+                />
+              )}
+              <Switch
+                id={switchId}
+                checked={checked}
+                onChange={v => toggleCheck(def, v)}
+                aria-label={def.label}
+              />
+            </div>
+            {open && (
+              <div className="check-module-config" role="region" aria-label={`${def.label}配置`}>
+                <FieldGrid fields={childFields} get={get} value={value} ctx={ctx} onChange={onChange} />
+              </div>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 /** 统计已经显式修改过的配置项数量，用于折叠状态下的摘要展示。 */
 export function countModuleCustomized(kind: string, value?: Record<string, any>): number {
   if (!value) return 0
@@ -654,6 +776,55 @@ export function ScheduleModuleConfig({
   }
   const visible = (f: FieldDef) => !f.when || f.when(get, ctx)
   const advancedSection = (name?: string) => !!name && /超时|重试/.test(name)
+
+  // 模型真实性沿用单独测试页的布局：检测项一行一个开关，子配置默认折叠、点击展开。
+  if (embedded && kind === 'authenticity') {
+    const pick = (paths: string[]) => paths
+      .map(path => fieldMap.get(path))
+      .filter((f): f is FieldDef => !!f && visible(f))
+    const targetFields = pick(['targetOptions.protocol', 'targetOptions.apiStyle', 'targetOptions.authMode'])
+    const execFields = pick(['concurrency', 'repetitions', 'timeoutMs'])
+    const retryFields = pick(RETRY_PATHS)
+    return (
+      <div className="module-config-embedded">
+        {targetFields.length > 0 && (
+          <div>
+            <div className="field-label" style={{ marginBottom: 6, fontWeight: 600 }}>目标参数</div>
+            <FieldGrid fields={targetFields} get={get} value={val} ctx={ctx} onChange={onChange} />
+          </div>
+        )}
+        <div style={{ marginTop: 12 }}>
+          <div className="field-label" style={{ marginBottom: 6, fontWeight: 600 }}>检测项</div>
+          <AuthCheckRows
+            fieldMap={fieldMap}
+            visible={visible}
+            get={get}
+            value={val}
+            ctx={ctx}
+            onChange={onChange}
+          />
+        </div>
+        {execFields.length > 0 && (
+          <div style={{ marginTop: 12 }}>
+            <div className="field-label" style={{ marginBottom: 6, fontWeight: 600 }}>执行参数</div>
+            <FieldGrid fields={execFields} get={get} value={val} ctx={ctx} onChange={onChange} />
+          </div>
+        )}
+        {retryFields.length > 0 && (
+          <Collapse
+            ghost
+            size="small"
+            className="module-advanced-collapse"
+            items={[{
+              key: 'advanced',
+              label: `高级设置（${retryFields.length} 项）`,
+              children: <FieldGrid fields={retryFields} get={get} value={val} ctx={ctx} onChange={onChange} />,
+            }]}
+          />
+        )}
+      </div>
+    )
+  }
 
   const primaryBlocks: { title?: string; fields: FieldDef[] }[] = []
   const advancedBlocks: { title?: string; fields: FieldDef[] }[] = []
