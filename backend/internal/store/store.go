@@ -468,6 +468,13 @@ func (s *Store) TouchTarget(id string, modelCount int) error {
 	return err
 }
 
+// UpdateTargetTokenFamily 只更新渠道的 Token 口径，不改动其它字段。
+func (s *Store) UpdateTargetTokenFamily(id, family string) error {
+	_, err := s.db.Exec(`UPDATE targets SET token_family=?, updated_at=? WHERE id=?`,
+		strings.TrimSpace(family), model.NowMs(), id)
+	return err
+}
+
 func (s *Store) DeleteTarget(id string) error {
 	_, err := s.db.Exec(`DELETE FROM targets WHERE id=?`, id)
 	return err

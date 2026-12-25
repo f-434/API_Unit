@@ -12,7 +12,7 @@ import { useModels } from '../components/TargetModel'
 import { pruneHiddenFields, validateModuleConfig, type ModuleConfigContext } from '../components/ScheduleModuleConfigs'
 import { isAuthenticityHostedReady } from '../authenticity'
 import { kindLabel } from '../format'
-import { visibleModuleKinds } from '../moduleCatalog'
+import { useModuleRegistry } from '../moduleCatalog'
 import type { Kind, TokenFamilyNode } from '../types'
 
 // 与 TargetFormModal 相同：Token 口径只选到平台/家族层，模型级由审计自动匹配。
@@ -48,12 +48,11 @@ export default function QuickStart() {
     select: d => d.items,
   })
   const savedModelsQuery = useModels(savedTargetId)
-  const { data: meta } = useQuery({ queryKey: ['meta'], queryFn: api.meta })
+  const { items: moduleKinds, meta } = useModuleRegistry()
   const { data: promptData } = useQuery({ queryKey: ['prompts'], queryFn: api.prompts })
   const { data: authConfig, isLoading: authConfigLoading } = useQuery({ queryKey: ['authenticityConfig'], queryFn: api.authenticityConfig })
   const { data: imageConfig, isLoading: imageConfigLoading } = useQuery({ queryKey: ['imageDetectionConfig'], queryFn: api.imageDetectionConfig })
 
-  const moduleKinds = useMemo(() => visibleModuleKinds(meta?.kinds), [meta])
   const enabledSet = useMemo(() => new Set<string>(enabledKinds), [enabledKinds])
   const modules = useMemo(
     () => moduleKinds.map(m => m.kind).filter(k => enabledSet.has(k)),
@@ -102,7 +101,11 @@ export default function QuickStart() {
     if (!t) return
     appliedTargetRef.current = savedTargetId
     pendingSelect.current = t.baseUrl
-    form.setFieldsValue({ baseUrl: t.baseUrl, models: [] })
+    form.setFieldsValue({
+      baseUrl: t.baseUrl,
+      tokenFamilyPath: t.tokenFamily ? t.tokenFamily.split('/') : [],
+      models: [],
+    })
   }, [savedTargetId, targets, form])
 
   // 切换上游/清空已保存选择时清空模型，避免把上一个上游的模型带到新目标。
@@ -124,7 +127,10 @@ export default function QuickStart() {
     // 下拉选中已保存上游时，onSelect 会设置 pendingSelect；只有手动改 URL 才切回临时测试。
     if (pendingSelect.current !== null && next === pendingSelect.current) return
     pendingSelect.current = null
-    setSavedTargetId(prev => (prev ? undefined : prev))
+    if (savedTargetId) {
+      setSavedTargetId(undefined)
+      form.setFieldsValue({ tokenFamilyPath: [] })
+    }
   }
 
   const handleSelectSaved = (value: string, option: any) => {
@@ -132,7 +138,12 @@ export default function QuickStart() {
     if (!target) return
     pendingSelect.current = target.baseUrl
     setSavedTargetId(target.id)
-    form.setFieldsValue({ baseUrl: target.baseUrl, apiKey: '', models: [] })
+    form.setFieldsValue({
+      baseUrl: target.baseUrl,
+      tokenFamilyPath: target.tokenFamily ? target.tokenFamily.split('/') : [],
+      apiKey: '',
+      models: [],
+    })
   }
 
   const configCtx: ModuleConfigContext = useMemo(() => {
@@ -244,6 +255,8 @@ export default function QuickStart() {
     }
     const models = Array.from(new Set((v.models || []).map((m: string) => String(m || '').trim()).filter(Boolean))) as string[]
     if (!models.length) return message.error('请至少选择一个测试模型')
+    const tokenFamily = (v.tokenFamilyPath || []).join('/')
+    if (!tokenFamily) return message.error('请选择 Token 统计口径')
     if (!modules.length) return message.error('请至少启用一个测试项目')
     if (modules.includes('authenticity') && authConfigLoading) return message.error('模型真实性配置加载中，请稍后重试')
     if (modules.includes('image_detection') && imageConfigLoading) return message.error('生图检测配置加载中，请稍后重试')
@@ -269,11 +282,8 @@ export default function QuickStart() {
       const res = await api.quickStart({
         name: String(v.name || '').trim() || undefined,
         targetId,
-        ...(!targetId ? {
-          baseUrl,
-          apiKey,
-          tokenFamily: (v.tokenFamilyPath || []).join('/'),
-        } : {}),
+        tokenFamily,
+        ...(!targetId ? { baseUrl, apiKey } : {}),
         models,
         modules,
         moduleConfigs: configsPayload,
@@ -281,6 +291,8 @@ export default function QuickStart() {
       // Key 只用于本次请求，提交后立即清空输入框。
       if (!targetId) form.setFieldsValue({ apiKey: '' })
       qc.invalidateQueries({ queryKey: ['runs'] })
+      // 已保存上游的 Token 口径可能随本次测试更新，同步刷新上游列表。
+      if (targetId) qc.invalidateQueries({ queryKey: ['targets'] })
       message.success(`已创建 ${res.runs.length} 个测试项目，正在后台执行`)
       navigate('/runs')
     } catch (e: any) {
@@ -348,64 +360,72 @@ export default function QuickStart() {
               </Col>
             )}
           </Row>
-          <Form.Item label="测试模型" required style={{ marginBottom: 8 }}>
-            <Space.Compact style={{ width: '100%' }}>
+          <Row gutter={[14, 0]}>
+            <Col xs={24} lg={16}>
+              <Form.Item label="测试模型" required style={{ marginBottom: 8 }}>
+                <Space.Compact style={{ width: '100%' }}>
+                  <Form.Item
+                    name="models"
+                    noStyle
+                    rules={[{ required: true, message: '请至少选择一个测试模型' }]}
+                  >
+                    <Select
+                      mode="tags"
+                      tokenSeparators={[',', ' ', '\n']}
+                      options={activeModelOptions}
+                      placeholder={savedTargetId
+                        ? '选择或手动输入模型，可多选'
+                        : '点击右侧获取模型，或手动输入模型名后回车，可多选'}
+                      style={{ width: '100%' }}
+                    />
+                  </Form.Item>
+                  <Button
+                    icon={<ReloadOutlined />}
+                    loading={modelLoading}
+                    onClick={fetchModels}
+                  >
+                    {savedTargetId ? '刷新模型' : '获取模型'}
+                  </Button>
+                </Space.Compact>
+                {savedTargetId && savedModelsQuery.isError && (
+                  <div className="module-error">
+                    模型列表获取失败：{(savedModelsQuery.error as any)?.message || '请检查上游配置'}
+                  </div>
+                )}
+              </Form.Item>
+            </Col>
+            <Col xs={24} lg={8}>
               <Form.Item
-                name="models"
-                noStyle
-                rules={[{ required: true, message: '请至少选择一个测试模型' }]}
+                name="tokenFamilyPath"
+                label="Token 统计口径"
+                rules={[{ required: true, message: '请选择 Token 统计口径' }]}
+                style={{ marginBottom: 8 }}
+                extra={selectedSavedTarget ? '修改后会同步保存到该已保存上游' : undefined}
               >
-                <Select
-                  mode="tags"
-                  tokenSeparators={[',', ' ', '\n']}
-                  options={activeModelOptions}
-                  placeholder={savedTargetId
-                    ? '选择或手动输入模型，可多选'
-                    : '点击右侧获取模型，或手动输入模型名后回车，可多选'}
-                  style={{ width: '100%' }}
+                <Cascader
+                  options={familyOptions(meta?.tokenFamilies)}
+                  allowClear
+                  changeOnSelect
+                  placeholder="请选择 Token 统计口径"
+                  expandTrigger="hover"
                 />
               </Form.Item>
-              <Button
-                icon={<ReloadOutlined />}
-                loading={modelLoading}
-                onClick={fetchModels}
-              >
-                {savedTargetId ? '刷新模型' : '获取模型'}
-              </Button>
-            </Space.Compact>
-            {savedTargetId && savedModelsQuery.isError && (
-              <div className="module-error">
-                模型列表获取失败：{(savedModelsQuery.error as any)?.message || '请检查上游配置'}
-              </div>
-            )}
-          </Form.Item>
+            </Col>
+          </Row>
           <Collapse
             ghost
             size="small"
             className="home-more-collapse"
             items={[{
               key: 'more',
-              label: savedTargetId ? '更多选项（测试名称）' : '更多选项（测试名称、Token 统计口径）',
+              label: '更多选项（测试名称）',
               children: (
                 <Row gutter={[14, 0]}>
-                  <Col xs={24} lg={savedTargetId ? 24 : 12}>
+                  <Col xs={24} lg={12}>
                     <Form.Item name="name" label="测试名称（可选）">
                       <Input placeholder="留空将自动生成，例如：测试 · 时间" />
                     </Form.Item>
                   </Col>
-                  {!savedTargetId && (
-                    <Col xs={24} lg={12}>
-                      <Form.Item name="tokenFamilyPath" label="Token 统计口径">
-                        <Cascader
-                          options={familyOptions(meta?.tokenFamilies)}
-                          allowClear
-                          changeOnSelect
-                          placeholder="未标注（按模型名匹配基准）"
-                          expandTrigger="hover"
-                        />
-                      </Form.Item>
-                    </Col>
-                  )}
                 </Row>
               ),
             }]}

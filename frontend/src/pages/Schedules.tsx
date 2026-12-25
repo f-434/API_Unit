@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  AutoComplete, Button, Checkbox, Col, Form, Input, Modal, Popconfirm, Row, Space, Spin, Switch, Tag, Tooltip, message,
+  AutoComplete, Button, Col, Form, Input, Modal, Popconfirm, Row, Space, Switch, Tag, Tooltip, message,
 } from 'antd'
 import {
   ClockCircleOutlined, DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, StopOutlined, ThunderboltOutlined,
@@ -11,10 +11,11 @@ import {
 import { api } from '../api'
 import { PageHeader } from '../components/common'
 import { ModelMultiSelect, TargetSelect, useTargets } from '../components/TargetModel'
+import TestProjectCard from '../components/TestProjectCard'
 import { fmtDuration, fmtTime, kindLabel } from '../format'
-import { ScheduleModuleConfig, pruneHiddenFields, validateModuleConfig, type ModuleConfigContext } from '../components/ScheduleModuleConfigs'
+import { pruneHiddenFields, validateModuleConfig, type ModuleConfigContext } from '../components/ScheduleModuleConfigs'
 import { isAuthenticityHostedReady } from '../authenticity'
-import { visibleModuleKinds } from '../moduleCatalog'
+import { useModuleRegistry } from '../moduleCatalog'
 import type { Kind, ScheduledTask } from '../types'
 
 interface TargetRow {
@@ -63,7 +64,7 @@ export default function Schedules() {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const { data: targets = [] } = useTargets()
-  const { data: meta } = useQuery({ queryKey: ['meta'], queryFn: api.meta })
+  const { items: moduleItems, meta } = useModuleRegistry()
   const { data: promptData } = useQuery({ queryKey: ['prompts'], queryFn: api.prompts })
   const { data: authConfig, isLoading: authConfigLoading } = useQuery({ queryKey: ['authenticityConfig'], queryFn: api.authenticityConfig })
   const { data: imageConfig, isLoading: imageConfigLoading } = useQuery({ queryKey: ['imageDetectionConfig'], queryFn: api.imageDetectionConfig })
@@ -74,7 +75,7 @@ export default function Schedules() {
   const [moduleConfigs, setModuleConfigs] = useState<Record<string, any>>({})
   const [moduleErrors, setModuleErrors] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
-  const selectedModules = (Form.useWatch('modules', form) || []) as Kind[]
+  const [selectedModules, setSelectedModules] = useState<Kind[]>([])
   const { data, isLoading, refetch, isFetching } = useQuery({
     queryKey: ['schedules'],
     queryFn: api.schedules,
@@ -82,13 +83,9 @@ export default function Schedules() {
   })
   const tasks = data?.items || []
 
-  // 测试内容列表直接来自后端已注册模块，后续新增模块会自动出现在这里。
-  const moduleOptions = useMemo(
-    () => visibleModuleKinds(meta?.kinds).map(k => ({ value: k.kind as Kind, label: k.title || kindLabel(k.kind) })),
-    [meta],
-  )
+  // 与首页共用同一份测试项目注册表（后端 meta.kinds 的订阅视图）。
   const moduleTitle = (kind: string) =>
-    moduleOptions.find(m => m.value === kind)?.label || kindLabel(kind)
+    moduleItems.find(m => m.kind === kind)?.title || kindLabel(kind)
   const configCtx: ModuleConfigContext = useMemo(() => {
     const hosted = authConfig?.settings
     const hostedReady = isAuthenticityHostedReady(hosted)
@@ -145,8 +142,9 @@ export default function Schedules() {
     setRows([emptyRow()])
     setModuleConfigs({})
     setModuleErrors({})
+    setSelectedModules([])
     form.resetFields()
-    form.setFieldsValue({ name: '', schedule: '0 9 * * *', modules: [], notifyEmail: true })
+    form.setFieldsValue({ name: '', schedule: '0 9 * * *', notifyEmail: true })
     setOpen(true)
   }
 
@@ -157,11 +155,11 @@ export default function Schedules() {
       : [emptyRow()])
     setModuleConfigs(task.moduleConfigs ? JSON.parse(JSON.stringify(task.moduleConfigs)) : {})
     setModuleErrors({})
+    setSelectedModules(task.modules || [])
     form.resetFields()
     form.setFieldsValue({
       name: task.name,
       schedule: task.schedule,
-      modules: task.modules || [],
       notifyEmail: task.notifyEmail,
     })
     setOpen(true)
@@ -169,6 +167,22 @@ export default function Schedules() {
 
   const setRow = (i: number, patch: Partial<TargetRow>) => {
     setRows(prev => prev.map((r, idx) => idx === i ? { ...r, ...patch } : r))
+  }
+
+  const toggleModule = (kind: Kind, enabled: boolean) => {
+    setSelectedModules(prev => (
+      enabled
+        ? (prev.includes(kind) ? prev : [...prev, kind])
+        : prev.filter(k => k !== kind)
+    ))
+    if (!enabled) {
+      setModuleErrors(prev => {
+        if (!(kind in prev)) return prev
+        const next = { ...prev }
+        delete next[kind]
+        return next
+      })
+    }
   }
 
   const submit = async (v: any) => {
@@ -181,20 +195,20 @@ export default function Schedules() {
       valid.push(r)
     }
     if (!valid.length) return message.error('请至少选择一个目标渠道和模型')
-    if (!(v.modules || []).length) return message.error('请至少勾选一个测试内容')
-    if ((v.modules || []).includes('authenticity') && authConfigLoading) return message.error('模型真实性配置加载中，请稍后重试')
-    if ((v.modules || []).includes('image_detection') && imageConfigLoading) return message.error('生图检测配置加载中，请稍后重试')
-    if ((v.modules || []).includes('authenticity') &&
+    if (!selectedModules.length) return message.error('请至少启用一个测试项目')
+    if (selectedModules.includes('authenticity') && authConfigLoading) return message.error('模型真实性配置加载中，请稍后重试')
+    if (selectedModules.includes('image_detection') && imageConfigLoading) return message.error('生图检测配置加载中，请稍后重试')
+    if (selectedModules.includes('authenticity') &&
       moduleConfigs.authenticity?.hosted?.enabled === true &&
       !isAuthenticityHostedReady(authConfig?.settings)) {
       return message.error('已启用工具调用，但设置中尚未配置 MCP / 证明页，请先到“设置 → 模型真实性 / 工具调用”完成配置')
     }
-    for (const kind of v.modules as string[]) {
+    for (const kind of selectedModules) {
       const err = moduleErrors[kind] || validateModuleConfig(kind, moduleConfigs[kind])
       if (err) return message.error(`${moduleTitle(kind)}：${err}`)
     }
     const configsPayload: Record<string, any> = {}
-    for (const kind of v.modules as string[]) {
+    for (const kind of selectedModules) {
       const cleaned = pruneHiddenFields(kind, moduleConfigs[kind], configCtx)
       if (cleaned && Object.keys(cleaned).length > 0) configsPayload[kind] = cleaned
     }
@@ -202,7 +216,7 @@ export default function Schedules() {
       name: v.name,
       schedule: v.schedule,
       targets: valid.map(r => ({ targetId: r.targetId, models: r.models })),
-      modules: v.modules,
+      modules: selectedModules,
       moduleConfigs: configsPayload,
       notifyEmail: !!v.notifyEmail,
     }
@@ -467,42 +481,34 @@ export default function Schedules() {
           <Button type="dashed" block icon={<PlusOutlined />} onClick={() => setRows(prev => [...prev, emptyRow()])}>
             添加目标渠道
           </Button>
-          <Form.Item name="modules" label="测试内容" rules={[{ required: true, message: '请至少勾选一个测试内容' }]} style={{ marginTop: 12, marginBottom: 0 }}>
-            <Checkbox.Group options={moduleOptions} />
-          </Form.Item>
-          {selectedModules.length > 0 && (
-            <div style={{ marginTop: 12 }}>
-              <div className="field-label" style={{ marginBottom: 6 }}>模块配置</div>
-              {selectedModules.map(kind => {
-                const configLoading = (kind === 'authenticity' && authConfigLoading) ||
-                  (kind === 'image_detection' && imageConfigLoading)
-                if (configLoading) {
-                  return (
-                    <div className="case-card" key={`${editing?.id || 'new'}:${kind}`} style={{ marginBottom: 8 }}>
-                      <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>{moduleTitle(kind)}</div>
-                      <Space size={6}><Spin size="small" /><span className="muted">读取设置默认值…</span></Space>
-                    </div>
-                  )
-                }
-                return (
-                  <ScheduleModuleConfig
-                    key={`${editing?.id || 'new'}:${kind}`}
-                    kind={kind}
-                    title={moduleTitle(kind)}
-                    value={moduleConfigs[kind]}
-                    ctx={configCtx}
-                    onChange={next => setModuleConfigs(prev => ({ ...prev, [kind]: next }))}
-                    onError={msg => setModuleErrors(prev => {
-                      const next = { ...prev }
-                      if (msg) next[kind] = msg
-                      else delete next[kind]
-                      return next
-                    })}
-                  />
-                )
-              })}
-            </div>
-          )}
+          <div className="field-label" style={{ marginBottom: 6, marginTop: 12 }}>测试内容</div>
+          <div className="module-grid">
+            {moduleItems.map(item => {
+              const kind = item.kind
+              const configLoading = (kind === 'authenticity' && authConfigLoading) ||
+                (kind === 'image_detection' && imageConfigLoading)
+              return (
+                <TestProjectCard
+                  key={`${editing?.id || 'new'}:${kind}`}
+                  kind={kind}
+                  title={item.title}
+                  enabled={selectedModules.includes(kind)}
+                  onToggle={on => toggleModule(kind, on)}
+                  value={moduleConfigs[kind]}
+                  ctx={configCtx}
+                  loading={configLoading}
+                  error={moduleErrors[kind]}
+                  onChange={next => setModuleConfigs(prev => ({ ...prev, [kind]: next }))}
+                  onError={msg => setModuleErrors(prev => {
+                    const next = { ...prev }
+                    if (msg) next[kind] = msg
+                    else delete next[kind]
+                    return next
+                  })}
+                />
+              )
+            })}
+          </div>
         </Form>
       </Modal>
     </>

@@ -9,6 +9,7 @@ import { api } from '../api'
 import type { Kind, RunRow, TargetRef } from '../types'
 import { KindTag, PageHeader, StatusTag, TargetTags } from '../components/common'
 import { fmtDuration, fmtInt, fmtPct, fmtTime, kindLabel } from '../format'
+import { useModuleRegistry } from '../moduleCatalog'
 
 interface QuickGroup {
   batchId: string
@@ -29,15 +30,6 @@ interface HistoryRow {
 
 type SourceFilter = 'all' | 'batch' | 'single'
 type TimeRange = 'all' | 'today' | '7d' | '30d'
-
-const KIND_OPTIONS = [
-  { value: 'stress', label: '并发压测' },
-  { value: 'cache_hit', label: '缓存命中' },
-  { value: 'token_audit', label: 'Token 审计' },
-  { value: 'authenticity', label: '模型真实性' },
-  { value: 'image_detection', label: '生图检测' },
-  { value: 'claude_signature', label: 'signature 签名核验' },
-]
 
 const STATUS_OPTIONS = [
   { value: 'queued', label: '排队中' },
@@ -104,6 +96,11 @@ function timeCutoff(range: TimeRange, now: number): number {
 export default function History() {
   const navigate = useNavigate()
   const qc = useQueryClient()
+  const { items: moduleItems } = useModuleRegistry()
+  const kindOptions = useMemo(
+    () => moduleItems.map(item => ({ value: item.kind, label: item.title })),
+    [moduleItems],
+  )
   const [kind, setKind] = useState<string>()
   const [status, setStatus] = useState<string>()
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all')
@@ -442,7 +439,7 @@ export default function History() {
             value={kind}
             onChange={v => setKind(v)}
             style={{ width: 150 }}
-            options={KIND_OPTIONS}
+            options={kindOptions}
           />
           <Select
             allowClear

@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import {
   ApiOutlined,
   DatabaseOutlined,
@@ -8,6 +9,8 @@ import {
   SafetyCertificateOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons'
+import { api } from './api'
+import { kindLabel } from './format'
 import type { Kind } from './types'
 
 /** 已下线的测试项目：不再出现在导航、首页卡片、定时任务选项与结果页中。 */
@@ -70,13 +73,50 @@ export function moduleCatalogEntry(kind: string): ModuleCatalogEntry {
   }
 }
 
-/** 过滤已下线的测试项目，并按首页约定顺序排列。 */
-export function visibleModuleKinds(kinds?: { kind: Kind; title: string }[]): { kind: Kind; title: string }[] {
-  const rank = (kind: string) => {
-    const i = MODULE_ORDER.indexOf(kind)
-    return i === -1 ? MODULE_ORDER.length : i
-  }
+export interface ModuleRegistryItem extends ModuleCatalogEntry {
+  kind: Kind
+  title: string
+}
+
+function moduleRank(kind: string): number {
+  const i = MODULE_ORDER.indexOf(kind)
+  return i === -1 ? MODULE_ORDER.length : i
+}
+
+/**
+ * 把后端已注册模块列表（meta.kinds）与展示元数据合并成前端唯一的测试项目清单。
+ * 后端注册表是唯一数据源：新增模块会自动出现（使用兜底图标/说明并排在末尾），
+ * 下线模块不再出现；标题以 meta 返回为准。
+ */
+export function buildModuleRegistry(kinds?: { kind: Kind; title: string }[]): ModuleRegistryItem[] {
   return (kinds || [])
     .filter(k => !RETIRED_KINDS.has(k.kind))
-    .sort((a, b) => rank(a.kind) - rank(b.kind))
+    .map(k => ({
+      kind: k.kind,
+      title: k.title || kindLabel(k.kind),
+      ...moduleCatalogEntry(k.kind),
+    }))
+    .sort((a, b) => moduleRank(a.kind) - moduleRank(b.kind))
+}
+
+/**
+ * 测试项目注册表的订阅入口。依赖 React Query 的 ['meta'] 缓存：
+ * 首页、定时任务、历史筛选都订阅同一份数据，任何一方触发 meta 失效/刷新，
+ * 所有页面会同步更新，等同于一个轻量发布订阅。
+ */
+export function useModuleRegistry() {
+  const query = useQuery({ queryKey: ['meta'], queryFn: api.meta })
+  const items = useMemo(() => buildModuleRegistry(query.data?.kinds), [query.data?.kinds])
+  return {
+    items,
+    meta: query.data,
+    isLoading: query.isLoading,
+    isFetching: query.isFetching,
+    refetch: query.refetch,
+  }
+}
+
+/** 兼容旧的纯函数调用：只返回 kind + title。 */
+export function visibleModuleKinds(kinds?: { kind: Kind; title: string }[]): { kind: Kind; title: string }[] {
+  return buildModuleRegistry(kinds).map(({ kind, title }) => ({ kind, title }))
 }

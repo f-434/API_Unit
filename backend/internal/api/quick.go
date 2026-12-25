@@ -256,6 +256,19 @@ func (s *Server) handleQuickStart(w http.ResponseWriter, r *http.Request) {
 	cleanupTarget := false
 	if savedTarget != nil {
 		targetID = savedTarget.ID
+		if nextFamily := strings.TrimSpace(req.TokenFamily); nextFamily != "" {
+			family, err := s.resolveTokenFamily(&nextFamily, savedTarget.TokenFamily)
+			if err != nil {
+				apiError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if family != savedTarget.TokenFamily {
+				if err := s.store.UpdateTargetTokenFamily(savedTarget.ID, family); err != nil {
+					apiError(w, http.StatusInternalServerError, "更新上游 Token 口径失败: "+err.Error())
+					return
+				}
+			}
+		}
 	} else {
 		key := strings.TrimSpace(req.APIKey)
 		t, _, err := validateTarget(targetReq{
