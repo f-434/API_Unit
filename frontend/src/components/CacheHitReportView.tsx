@@ -43,7 +43,7 @@ export default function CacheHitReportView({ report, live }: { report?: CacheHit
   if (!report) return live ? livePanel(live) : <EmptyPanel text="等待数据" />
 
   const s = report.summary
-  const requests: CacheHitRequest[] = showWarmup ? report.requests : report.requests.filter(r => !r.warmup)
+  const requests: CacheHitRequest[] = showWarmup ? (report.requests || []) : (report.requests || []).filter(r => !r.warmup)
 
   return (
     <div>
@@ -82,7 +82,7 @@ export default function CacheHitReportView({ report, live }: { report?: CacheHit
           size="small"
           rowKey={r => `${r.targetId}:${r.model}`}
           pagination={false}
-          dataSource={report.models}
+          dataSource={report.models || []}
           scroll={{ x: 1320 }}
           columns={[
             { title: '上游', dataIndex: 'targetName', width: 160 },

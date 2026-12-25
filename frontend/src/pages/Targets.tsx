@@ -1,9 +1,10 @@
 import ScrollTable from '../components/ScrollTable'
 import { useMemo, useState, type Key } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button, Input, Popconfirm, Space, Tag, message } from 'antd'
 import {
-  CloudDownloadOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, SearchOutlined,
+  CloudDownloadOutlined, DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, SearchOutlined,
 } from '@ant-design/icons'
 import { api } from '../api'
 import type { Target, TokenFamilyNode } from '../types'
@@ -12,6 +13,7 @@ import TargetFormModal from '../components/TargetFormModal'
 import { fmtTime } from '../format'
 
 export default function Targets() {
+  const navigate = useNavigate()
   const qc = useQueryClient()
   const { data: targets = [], isLoading } = useQuery({ queryKey: ['targets'], queryFn: api.targets, select: d => d.items })
   const { data: meta } = useQuery({ queryKey: ['meta'], queryFn: api.meta })
@@ -170,6 +172,14 @@ export default function Targets() {
           >
             取模型
           </Button>
+          <Button
+            size="small"
+            type="primary"
+            ghost
+            icon={<PlayCircleOutlined />}
+            title="用此上游发起测试"
+            onClick={() => navigate(`/?target=${encodeURIComponent(r.id)}`)}
+          />
           <Button size="small" icon={<EditOutlined />} title="编辑上游" onClick={() => openEdit(r)} />
           <Popconfirm title="删除该上游？" description="不会删除历史测试记录。" onConfirm={() => del.mutate(r.id)}>
             <Button size="small" danger icon={<DeleteOutlined />} title="删除上游" />

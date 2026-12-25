@@ -271,6 +271,10 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 
 /* 首页：上游连接 + 可启停的测试项目卡片 + 底部开始条 */
 .home-connection { margin-bottom: 20px; }
+.connection-mode-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; flex-wrap: wrap; margin-bottom: 14px;
+}
 .home-more-collapse .ant-collapse-header { padding: 4px 0 !important; color: #4e5969 !important; font-size: 12.5px; }
 .home-more-collapse .ant-collapse-content-box { padding: 4px 0 0 !important; }
 .home-section-head {

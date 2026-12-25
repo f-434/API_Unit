@@ -162,6 +162,7 @@ func (s *Server) handleQuickSchemeDelete(w http.ResponseWriter, r *http.Request)
 
 type quickStartReq struct {
 	Name          string         `json:"name"`
+	TargetID      string         `json:"targetId"`
 	BaseURL       string         `json:"baseUrl"`
 	APIKey        string         `json:"apiKey"`
 	TokenFamily   string         `json:"tokenFamily"`
@@ -211,6 +212,19 @@ func (s *Server) handleQuickStart(w http.ResponseWriter, r *http.Request) {
 		modules = normalized.Modules
 		moduleConfigs = normalized.ModuleConfigs
 	}
+	// 可直接使用已保存的上游；未提供 targetId 时沿用临时 URL / Key。
+	var savedTarget *model.TargetSecret
+	if targetID := strings.TrimSpace(req.TargetID); targetID != "" {
+		saved, err := s.store.GetTarget(targetID, false)
+		if err != nil {
+			apiError(w, http.StatusBadRequest, "上游不存在或已被删除")
+			return
+		}
+		savedTarget = saved
+		if name := strings.TrimSpace(saved.Name); name != "" {
+			sourceName = name
+		}
+	}
 	name := strings.TrimSpace(req.Name)
 	if len([]rune(name)) > 120 {
 		apiError(w, http.StatusBadRequest, "测试名称不能超过 120 个字符")
@@ -238,38 +252,45 @@ func (s *Server) handleQuickStart(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "模型数量不能超过 64 个")
 		return
 	}
-	key := strings.TrimSpace(req.APIKey)
-	t, _, err := validateTarget(targetReq{
-		Name: batchName, BaseURL: req.BaseURL, Protocol: "auto", APIKey: &key,
-	})
-	if err != nil {
-		apiError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	family, err := s.resolveTokenFamily(&req.TokenFamily, "")
-	if err != nil {
-		apiError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	t.ID = model.NewID("qt_")
-	t.TokenFamily = family
-	t.ModelCount = len(models)
-	t.CreatedAt = model.NowMs()
-	t.UpdatedAt = t.CreatedAt
-	tempTarget := model.TargetSecret{Target: *t, APIKey: key}
-	tempTarget.HasKey = key != ""
-	if key != "" {
-		tempTarget.KeyMasked = model.MaskKey(key)
-	}
-	s.store.RegisterTransientTarget(tempTarget)
-	cleanupTarget := true
-	defer func() {
-		if cleanupTarget {
-			s.store.RemoveTransientTarget(t.ID)
+	targetID := ""
+	cleanupTarget := false
+	if savedTarget != nil {
+		targetID = savedTarget.ID
+	} else {
+		key := strings.TrimSpace(req.APIKey)
+		t, _, err := validateTarget(targetReq{
+			Name: batchName, BaseURL: req.BaseURL, Protocol: "auto", APIKey: &key,
+		})
+		if err != nil {
+			apiError(w, http.StatusBadRequest, err.Error())
+			return
 		}
-	}()
+		family, err := s.resolveTokenFamily(&req.TokenFamily, "")
+		if err != nil {
+			apiError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		t.ID = model.NewID("qt_")
+		t.TokenFamily = family
+		t.ModelCount = len(models)
+		t.CreatedAt = model.NowMs()
+		t.UpdatedAt = t.CreatedAt
+		tempTarget := model.TargetSecret{Target: *t, APIKey: key}
+		tempTarget.HasKey = key != ""
+		if key != "" {
+			tempTarget.KeyMasked = model.MaskKey(key)
+		}
+		s.store.RegisterTransientTarget(tempTarget)
+		cleanupTarget = true
+		defer func() {
+			if cleanupTarget {
+				s.store.RemoveTransientTarget(t.ID)
+			}
+		}()
+		targetID = t.ID
+	}
 
-	spec := model.ScheduleTaskTarget{TargetID: t.ID, TargetName: batchName, Models: models}
+	spec := model.ScheduleTaskTarget{TargetID: targetID, TargetName: batchName, Models: models}
 	batchID := model.NewID("qb_")
 	plans := make([]quickRunPlan, 0, len(modules))
 	for _, kind := range modules {
@@ -301,7 +322,7 @@ func (s *Server) handleQuickStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cleanupTarget = false
-	s.executeQuickBatch(t.ID, plans)
+	s.executeQuickBatch(targetID, plans)
 	runs := make([]map[string]any, 0, len(plans))
 	for _, p := range plans {
 		runs = append(runs, map[string]any{

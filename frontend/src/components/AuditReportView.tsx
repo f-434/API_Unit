@@ -59,7 +59,7 @@ export default function AuditReportView({ report, showCharts = true, hideSummary
   if (!report) return <EmptyPanel text="审计报告尚未生成（测试运行中或已中断）。" />
   const audit = auditCellStats(report)
   const reqRate = requestSuccessRate(report)
-  const targetCols = report.targets.map(t => {
+  const targetCols = (report.targets || []).map(t => {
     const actual = (t.responseModels || []).filter(m => m && m !== t.model)
     return {
       title: (
@@ -74,7 +74,7 @@ export default function AuditReportView({ report, showCharts = true, hideSummary
       key: `t_${t.targetIndex}`,
       width: 220,
       render: (_: any, row: any) => {
-        const cell = row.cells.find((c: AuditCell) => c.targetIndex === t.targetIndex) as AuditCell | undefined
+        const cell = (row.cells || []).find((c: AuditCell) => c.targetIndex === t.targetIndex) as AuditCell | undefined
         return (
           <CellView
             c={cell}
@@ -111,7 +111,7 @@ export default function AuditReportView({ report, showCharts = true, hideSummary
         {!hideSummary && <Kpi label="成功" value={fmtInt(report.success)} color="#16a34a" />}
         {!hideSummary && <Kpi label="错误" value={fmtInt(report.errors)} color={report.errors ? '#dc2626' : undefined} />}
         <Kpi label="缺少 usage" value={fmtInt(report.missingUsage)} color={report.missingUsage ? '#d97706' : undefined} />
-        <Kpi label="异常单元格" value={report.anomalies.length} color={report.anomalies.length ? '#dc2626' : '#16a34a'} />
+        <Kpi label="异常单元格" value={(report.anomalies || []).length} color={(report.anomalies || []).length ? '#dc2626' : '#16a34a'} />
         <Kpi label="本地可比样本" value={report.localCheck === false ? '-' : fmtInt(report.localComparable)} />
         <Kpi label="判定阈值" value={fmtPct(report.threshold, 0)} />
         <Kpi label="基线" value={report.baselineMethod === 'median' ? '中位数' : '最小中位数'} />
@@ -123,7 +123,7 @@ export default function AuditReportView({ report, showCharts = true, hideSummary
           rowKey="targetIndex"
           size="small"
           pagination={false}
-          dataSource={report.targets}
+          dataSource={report.targets || []}
           columns={[
             { title: '目标', dataIndex: 'targetLabel', width: 160 },
             { title: '模型', dataIndex: 'model', render: (v: string) => <span className="mono">{v}</span> },
@@ -155,12 +155,12 @@ export default function AuditReportView({ report, showCharts = true, hideSummary
         />
       </div>
 
-      {showCharts && report.targets.length > 1 && (
+      {showCharts && (report.targets || []).length > 1 && (
         <div className="panel" style={{ marginBottom: 14 }}>
           <BarChart
             title="各目标中位输入 Token"
-            categories={report.targets.map(t => t.targetLabel)}
-            series={[{ name: '中位输入', data: report.targets.map(t => Math.round(t.medianInput)), color: '#2563eb' }]}
+            categories={(report.targets || []).map(t => t.targetLabel)}
+            series={[{ name: '中位输入', data: (report.targets || []).map(t => Math.round(t.medianInput)), color: '#2563eb' }]}
             height={220}
           />
         </div>
@@ -172,7 +172,7 @@ export default function AuditReportView({ report, showCharts = true, hideSummary
           rowKey="promptId"
           size="small"
           pagination={false}
-          dataSource={report.prompts}
+          dataSource={report.prompts || []}
           columns={[
             { title: '提示词', dataIndex: 'promptName', width: 190, fixed: 'left' },
             { title: '基线 Token', dataIndex: 'baselineInput', width: 110, fixed: 'left', render: (v: number) => fmtNum(v, 0) },
@@ -184,13 +184,13 @@ export default function AuditReportView({ report, showCharts = true, hideSummary
 
       <div className="panel" style={{ marginBottom: 14 }}>
         <div className="panel-title">异常明细</div>
-        {report.anomalies.length === 0 ? (
+        {(report.anomalies || []).length === 0 ? (
           <span className="muted">未发现超过阈值的异常</span>
         ) : (
           <ScrollTable
             rowKey={(r, i) => `${r.promptId}-${r.targetLabel}-${i}`}
             size="small"
-            dataSource={report.anomalies}
+            dataSource={report.anomalies || []}
             pagination={{ pageSize: DEFAULT_PAGE_SIZE, pageSizeOptions: PAGE_SIZE_OPTIONS, showSizeChanger: true }}
             columns={[
               { title: '提示词', dataIndex: 'promptName', width: 190 },
@@ -219,7 +219,7 @@ export default function AuditReportView({ report, showCharts = true, hideSummary
         targetBaseline={baseline?.targetBaseline}
         targetModel={baseline?.targetModel}
         protocol={baseline?.protocol}
-        reportTargets={report.targets}
+        reportTargets={report.targets || []}
         onClose={() => setBaseline(undefined)}
       />
     </div>

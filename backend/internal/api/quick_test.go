@@ -228,3 +228,83 @@ func TestQuickSchemeAndQuickStartFlow(t *testing.T) {
 		t.Fatalf("queued run not stopped: %+v err=%v", stopped, err)
 	}
 }
+
+func TestQuickStartWithSavedTarget(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-saved","model":"mock-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}}`))
+	}))
+	defer upstream.Close()
+
+	dir := t.TempDir()
+	box, err := secret.LoadOrCreate(filepath.Join(dir, "secret.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "apiunit.db"), box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cfg := &config.Config{DataDir: dir, WebDir: dir, MaxConcurrentRuns: 2, MaxBodyBytes: 8 << 20}
+	manager := engine.NewManager(st, protocol.NewClient(), tokens.New(dir, true), 2)
+	manager.Register(stress.New(st))
+	apiSrv := httptest.NewServer(New(cfg, st, manager, tokens.New(dir, true), protocol.NewClient(), box).Router())
+	defer apiSrv.Close()
+
+	saved := &model.Target{Name: "保存的上游", BaseURL: upstream.URL, Protocol: model.ProtocolOpenAI}
+	if err := st.SaveTarget(saved, "sk-saved-key"); err != nil {
+		t.Fatal(err)
+	}
+	var bad map[string]any
+	if code := doJSON(t, http.MethodPost, apiSrv.URL+"/api/quick-start", map[string]any{
+		"targetId": "t_missing", "models": []string{"mock-model"}, "modules": []string{"stress"},
+	}, &bad); code != http.StatusBadRequest {
+		t.Fatalf("missing saved target HTTP %d body=%v", code, bad)
+	}
+	var startResp struct {
+		BatchName string `json:"batchName"`
+		Runs      []struct {
+			ID   string        `json:"id"`
+			Kind model.RunKind `json:"kind"`
+		} `json:"runs"`
+	}
+	if code := doJSON(t, http.MethodPost, apiSrv.URL+"/api/quick-start", map[string]any{
+		"targetId": saved.ID,
+		"models":   []string{"mock-model"},
+		"modules":  []string{"stress"},
+		"moduleConfigs": map[string]any{
+			"stress": map[string]any{
+				"request": map[string]any{"stream": false, "prompt": "hi", "maxTokens": 16},
+				"load":    map[string]any{"mode": "fixed", "totalRequests": 1, "concurrency": 1},
+			},
+		},
+	}, &startResp); code != http.StatusCreated {
+		t.Fatalf("quick start with saved target HTTP %d body=%v", code, startResp)
+	}
+	if len(startResp.Runs) != 1 || !strings.Contains(startResp.BatchName, saved.Name) {
+		t.Fatalf("quick start saved target resp=%+v", startResp)
+	}
+	if _, err := st.GetTarget(saved.ID, false); err != nil {
+		t.Fatalf("saved target should remain after quick batch: %v", err)
+	}
+	var finished *model.Run
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		run, err := st.GetRun(startResp.Runs[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.Status == model.StatusCompleted || run.Status == model.StatusFailed {
+			finished = run
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if finished == nil || finished.Status != model.StatusCompleted {
+		t.Fatalf("saved target quick run did not complete: %+v", finished)
+	}
+	if strings.Contains(finished.Config, "sk-saved-key") || !strings.Contains(finished.Config, saved.ID) {
+		t.Fatalf("saved target quick run config unexpected: %s", finished.Config)
+	}
+}

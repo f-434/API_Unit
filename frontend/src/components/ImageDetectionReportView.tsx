@@ -386,7 +386,7 @@ export default function ImageDetectionReportView({
           expandedRowRender: m => (
             <div style={{ padding: '4px 0 10px' }}>
               {m.error && <Alert type="error" showIcon style={{ marginBottom: 10 }} message="执行错误" description={m.error} />}
-              {m.phases.length === 0 ? <EmptyPanel text="没有测试项" /> : m.phases.map(p => <PhaseBlock key={p.id + p.name} phase={p} />)}
+              {(m.phases || []).length === 0 ? <EmptyPanel text="没有测试项" /> : (m.phases || []).map(p => <PhaseBlock key={p.id + p.name} phase={p} />)}
             </div>
           ),
         }}
@@ -415,7 +415,7 @@ export default function ImageDetectionReportView({
           {
             title: '错误 / 失败原因', ellipsis: true,
             render: (_: any, m: ImageDetectionModelReport) => {
-              const failed = m.phases.find(p => p.status === 'fail')
+              const failed = (m.phases || []).find(p => p.status === 'fail')
               const text = m.error || failed?.reason || '-'
               return <Tooltip title={text}><span className="small-mono" style={{ color: text !== '-' ? '#dc2626' : undefined }}>{text}</span></Tooltip>
             },
