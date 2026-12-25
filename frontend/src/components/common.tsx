@@ -10,10 +10,7 @@ import {
 export function PageHeader({ title, extra }: { title: React.ReactNode; extra?: React.ReactNode }) {
   return (
     <div className="page-header">
-      <div className="page-title-group">
-        <span className="page-title-accent" aria-hidden="true" />
-        <h1>{title}</h1>
-      </div>
+      <h1>{title}</h1>
       {extra && <Space wrap>{extra}</Space>}
     </div>
   )
