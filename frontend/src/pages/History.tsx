@@ -6,7 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button, Input, Popconfirm, Segmented, Select, Space, Tag, Tooltip, message } from 'antd'
 import { DeleteOutlined, EyeOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
 import { api } from '../api'
-import type { Kind, RunRow, TargetRef } from '../types'
+import type { RunRow } from '../types'
 import { KindTag, PageHeader, StatusTag, TargetTags } from '../components/common'
 import { fmtDuration, fmtInt, fmtPct, fmtTime, kindLabel } from '../format'
 import { useModuleRegistry } from '../moduleCatalog'
@@ -56,30 +56,6 @@ function quickGroupStatus(runs: RunRow[]): string {
   if (runs.some(r => r.status === 'interrupted')) return 'interrupted'
   if (runs.some(r => r.status === 'stopped')) return 'stopped'
   return 'completed'
-}
-
-function uniqueTargets(runs: RunRow[]): TargetRef[] {
-  const map = new Map<string, TargetRef>()
-  for (const r of runs) {
-    for (const t of r.summary?.targets || []) {
-      if (t.id && !map.has(t.id)) map.set(t.id, t)
-    }
-  }
-  return [...map.values()]
-}
-
-function uniqueModels(runs: RunRow[]): string[] {
-  const set = new Set<string>()
-  for (const r of runs) {
-    for (const m of r.summary?.models || []) set.add(m)
-  }
-  return [...set]
-}
-
-function uniqueKinds(runs: RunRow[]): Kind[] {
-  const set = new Set<Kind>()
-  for (const r of runs) set.add(r.kind)
-  return [...set]
 }
 
 function timeCutoff(range: TimeRange, now: number): number {
@@ -257,16 +233,17 @@ export default function History() {
   const columns = useMemo(() => [
     {
       title: '名称 / 来源', key: 'identity', width: 260, autoFit: false,
+      onCell: (row: HistoryRow) => (row.type === 'group' ? { colSpan: 3 } : {}),
       render: (_: any, row: HistoryRow) => {
         if (row.type === 'group' && row.group) {
           const g = row.group
+          // 自动生成的批次名较长，折叠成一行的简单标题；自定义名称保留。
+          const title = /^批量测试 · /.test(g.batchName) ? '批量测试' : g.batchName
           return (
-            <div style={{ minWidth: 0 }}>
-              <div className="history-cell-title">
-                <span className="history-name" title={g.batchName}>{g.batchName}</span>
-                <Tag color="blue" style={{ marginInlineEnd: 0 }}>批量</Tag>
-              </div>
-              <div className="small-mono muted">{g.batchId} · {g.runs.length} 个项目</div>
+            <div className="history-cell-title" style={{ minWidth: 0 }}>
+              <span className="history-name" title={`${g.batchName} · ${g.batchId}`}>{title}</span>
+              <span className="muted">· {g.runs.length} 个项目</span>
+              <StatusTag status={quickGroupStatus(g.runs)} />
             </div>
           )
         }
@@ -281,26 +258,26 @@ export default function History() {
     },
     {
       title: '测试项目 / 状态', key: 'kind', width: 190, autoFit: false,
+      onCell: (row: HistoryRow) => (row.type === 'group' ? { colSpan: 0 } : {}),
       render: (_: any, row: HistoryRow) => {
-        const isGroup = row.type === 'group' && !!row.group
-        const runs = isGroup ? row.group!.runs : [row.run!]
-        const kinds = isGroup ? uniqueKinds(runs) : [row.run!.kind]
-        const state = isGroup ? quickGroupStatus(runs) : row.run!.status
+        const r = row.run
+        if (!r) return null
         return (
           <Space direction="vertical" size={4}>
-            <Space size={[4, 4]} wrap>{kinds.map(k => <KindTag key={k} kind={k} />)}</Space>
-            <StatusTag status={state} />
+            <KindTag kind={r.kind} />
+            <StatusTag status={r.status} />
           </Space>
         )
       },
     },
     {
       title: '上游 / 模型', key: 'targets', width: 220, autoFit: false,
+      onCell: (row: HistoryRow) => (row.type === 'group' ? { colSpan: 0 } : {}),
       render: (_: any, row: HistoryRow) => {
-        const isGroup = row.type === 'group' && !!row.group
-        const runs = isGroup ? row.group!.runs : [row.run!]
-        const targets = isGroup ? uniqueTargets(runs) : (row.run!.summary?.targets || [])
-        const models = isGroup ? uniqueModels(runs) : (row.run!.summary?.models || [])
+        const r = row.run
+        if (!r) return null
+        const targets = r.summary?.targets || []
+        const models = r.summary?.models || []
         const modelText = models.length
           ? `${models.slice(0, 2).join('、')}${models.length > 2 ? ` 等 ${models.length} 个` : ''}`
           : '-'
@@ -362,7 +339,7 @@ export default function History() {
     {
       title: '操作', key: 'actions', width: 110, autoFit: false,
       render: (_: any, row: HistoryRow) => {
-        if (row.type === 'group') return <span className="muted">-</span>
+        if (row.type === 'group') return null
         const r = row.run!
         const active = r.status === 'running' || r.status === 'queued'
         const canRetest = RETEST_KINDS.has(r.kind) && r.source !== 'quick_start' && !active
