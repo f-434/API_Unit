@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  AutoComplete, Button, Cascader, Col, Collapse, Form, Input, Row, Select, Space, Tag, message,
+  AutoComplete, Button, Cascader, Col, Collapse, Form, Input, Row, Select, Space, message,
 } from 'antd'
 import { PlayCircleOutlined, ReloadOutlined } from '@ant-design/icons'
 import { api } from '../api'
@@ -329,14 +329,7 @@ export default function QuickStart() {
                 name="baseUrl"
                 label="URL / 已保存上游"
                 rules={[{ required: true, message: '请输入 URL 或选择已保存上游' }]}
-                extra={selectedSavedTarget
-                  ? (
-                    <Space size={6}>
-                      <Tag color="blue" style={{ marginInlineEnd: 0 }}>已保存上游</Tag>
-                      <span>{selectedSavedTarget.name} · 免填 Key</span>
-                    </Space>
-                  )
-                  : '直接输入 URL 作为临时测试；从下拉选中已保存上游可免填 Key'}
+                style={{ marginBottom: 12 }}
               >
                 <AutoComplete
                   allowClear
@@ -347,22 +340,27 @@ export default function QuickStart() {
                     return text.includes(input.toLowerCase())
                   }}
                   placeholder="https://api.example.com 或选择已保存上游"
-                  notFoundContent={targetsLoading ? '正在读取已保存上游…' : '未找到已保存上游，可直接输入 URL 作为临时测试'}
+                  notFoundContent={targetsLoading ? '正在读取已保存上游…' : '无匹配的已保存上游'}
                   style={{ width: '100%' }}
                 />
               </Form.Item>
             </Col>
             {!selectedSavedTarget && (
               <Col xs={24} lg={12}>
-                <Form.Item name="apiKey" label="Key" rules={[{ required: true, message: '请输入 Key' }]}>
-                  <Input.Password placeholder="sk-...（仅本次使用，不保存）" autoComplete="new-password" />
+                <Form.Item
+                  name="apiKey"
+                  label="Key"
+                  rules={[{ required: true, message: '请输入 Key' }]}
+                  style={{ marginBottom: 12 }}
+                >
+                  <Input.Password placeholder="sk-..." autoComplete="new-password" />
                 </Form.Item>
               </Col>
             )}
           </Row>
           <Row gutter={[14, 0]}>
-            <Col xs={24} lg={16}>
-              <Form.Item label="测试模型" required style={{ marginBottom: 8 }}>
+            <Col xs={24} lg={12}>
+              <Form.Item label="测试模型" required style={{ marginBottom: 12 }}>
                 <Space.Compact style={{ width: '100%' }}>
                   <Form.Item
                     name="models"
@@ -373,9 +371,7 @@ export default function QuickStart() {
                       mode="tags"
                       tokenSeparators={[',', ' ', '\n']}
                       options={activeModelOptions}
-                      placeholder={savedTargetId
-                        ? '选择或手动输入模型，可多选'
-                        : '点击右侧获取模型，或手动输入模型名后回车，可多选'}
+                      placeholder="选择或手动输入模型，可多选"
                       style={{ width: '100%' }}
                     />
                   </Form.Item>
@@ -394,13 +390,12 @@ export default function QuickStart() {
                 )}
               </Form.Item>
             </Col>
-            <Col xs={24} lg={8}>
+            <Col xs={24} lg={12}>
               <Form.Item
                 name="tokenFamilyPath"
                 label="Token 统计口径"
                 rules={[{ required: true, message: '请选择 Token 统计口径' }]}
-                style={{ marginBottom: 8 }}
-                extra={selectedSavedTarget ? '修改后会同步保存到该已保存上游' : undefined}
+                style={{ marginBottom: 12 }}
               >
                 <Cascader
                   options={familyOptions(meta?.tokenFamilies)}
@@ -408,6 +403,7 @@ export default function QuickStart() {
                   changeOnSelect
                   placeholder="请选择 Token 统计口径"
                   expandTrigger="hover"
+                  style={{ width: '100%' }}
                 />
               </Form.Item>
             </Col>
@@ -418,7 +414,7 @@ export default function QuickStart() {
             className="home-more-collapse"
             items={[{
               key: 'more',
-              label: '更多选项（测试名称）',
+              label: '更多选项',
               children: (
                 <Row gutter={[14, 0]}>
                   <Col xs={24} lg={12}>
@@ -434,10 +430,7 @@ export default function QuickStart() {
       </div>
 
       <div className="home-section-head">
-        <div>
-          <h2>测试项目</h2>
-          <div className="muted">启用需要运行的项目后展开配置，未修改的参数沿用默认值。</div>
-        </div>
+        <h2>测试项目</h2>
       </div>
       <div className="module-grid">
         {moduleKinds.map(m => {

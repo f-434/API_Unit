@@ -57,7 +57,6 @@ export default function TestProjectCard({
         </span>
         <div className="module-card-info">
           <div className="module-card-title">{title}</div>
-          <div className="module-card-desc">{info.description}</div>
         </div>
         <div className="module-card-side">
           {enabled && (
