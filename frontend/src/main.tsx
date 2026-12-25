@@ -34,7 +34,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
           colorTextSecondary: '#4e5969',
           colorBorder: '#e5e6eb',
           colorBorderSecondary: '#f0f1f3',
-          colorBgLayout: '#f2f3f5',
+          colorBgLayout: '#f5f7fa',
           borderRadius: 6,
           fontSize: 13,
         },
@@ -42,7 +42,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
           Layout: {
             siderBg: '#ffffff',
             headerBg: '#ffffff',
-            bodyBg: '#f2f3f5',
+            bodyBg: '#f5f7fa',
             headerHeight: 56,
             headerPadding: '0 24px',
           },

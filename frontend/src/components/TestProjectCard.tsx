@@ -35,9 +35,6 @@ export default function TestProjectCard({
 }) {
   const info = moduleCatalogEntry(kind)
   const customized = countModuleCustomized(kind, value)
-  const iconStyle = enabled
-    ? { background: '#eaf2ff', color: '#165dff' }
-    : { background: '#f2f3f5', color: '#4e5969' }
   const stateText = error
     ? '配置有误'
     : loading
@@ -52,7 +49,10 @@ export default function TestProjectCard({
       className={`module-card${enabled ? ' is-enabled' : ''}`}
     >
       <div className="module-card-head">
-        <span className="module-card-icon" style={iconStyle}>
+        <span
+          className="module-card-icon"
+          style={{ background: `${info.tint}14`, color: info.tint }}
+        >
           {info.icon}
         </span>
         <div className="module-card-info">

@@ -11,23 +11,6 @@ import { KindTag, PageHeader, StatusTag, TargetTags } from '../components/common
 import { fmtDuration, fmtInt, fmtPct, fmtTime, kindLabel } from '../format'
 import { useModuleRegistry } from '../moduleCatalog'
 
-interface QuickGroup {
-  batchId: string
-  batchName: string
-  runs: RunRow[]
-  createdAt: number
-}
-
-interface HistoryRow {
-  key: string
-  type: 'run' | 'group'
-  run?: RunRow
-  group?: QuickGroup
-  createdAt: number
-  /** 展开批次后嵌套展示的子测试行。 */
-  inGroup?: boolean
-}
-
 type SourceFilter = 'all' | 'batch' | 'single'
 type TimeRange = 'all' | 'today' | '7d' | '30d'
 
@@ -49,14 +32,6 @@ const TIME_OPTIONS = [
 
 // 后端 /api/runs/:id/retest 目前只支持这两类测试。
 const RETEST_KINDS = new Set<string>(['authenticity', 'image_detection'])
-
-function quickGroupStatus(runs: RunRow[]): string {
-  if (runs.some(r => r.status === 'running' || r.status === 'queued')) return 'running'
-  if (runs.some(r => r.status === 'failed')) return 'failed'
-  if (runs.some(r => r.status === 'interrupted')) return 'interrupted'
-  if (runs.some(r => r.status === 'stopped')) return 'stopped'
-  return 'completed'
-}
 
 function timeCutoff(range: TimeRange, now: number): number {
   if (range === 'today') {
@@ -84,11 +59,10 @@ export default function History() {
   const [timeRange, setTimeRange] = useState<TimeRange>('all')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE)
-  const [expandedKeys, setExpandedKeys] = useState<string[]>([])
   const { data, isLoading, refetch, isFetching } = useQuery({
     queryKey: ['runs', kind, status],
     queryFn: async () => {
-      // 后端单页上限 500；逐页拉取完整历史，避免截断更早记录或跨页批次。
+      // 后端单页上限 500；逐页拉取完整历史，避免截断更早记录。
       const items: RunRow[] = []
       let offset = 0
       for (let page = 0; page < 100; page++) {
@@ -144,82 +118,51 @@ export default function History() {
   })
 
   useEffect(() => {
-    setExpandedKeys([])
     setPage(1)
   }, [kind, status, sourceFilter, q, timeRange])
 
-  const entries = useMemo<HistoryRow[]>(() => {
+  const baseRuns = useMemo(() => {
     const raw = (data?.items || []) as RunRow[]
     const cutoff = timeCutoff(timeRange, Date.now())
     const kw = q.trim().toLowerCase()
-    const runs = raw.filter(run => {
-      if (cutoff && run.createdAt < cutoff) return false
-      if (!kw) return true
-      const parts: (string | undefined)[] = [
-        run.id, run.batchId, run.batchName, run.kind, kindLabel(run.kind),
-      ]
-      for (const t of run.summary?.targets || []) parts.push(t.id, t.name)
-      for (const m of run.summary?.models || []) parts.push(m)
-      return parts.some(v => !!v && String(v).toLowerCase().includes(kw))
-    })
-    const out: HistoryRow[] = []
-    const groups = new Map<string, QuickGroup>()
-    for (const run of runs) {
-      if (run.source === 'quick_start' && run.batchId) {
-        let g = groups.get(run.batchId)
-        if (!g) {
-          g = {
-            batchId: run.batchId,
-            batchName: run.batchName || `批量测试 · ${run.batchId}`,
-            runs: [],
-            createdAt: run.createdAt,
-          }
-          groups.set(run.batchId, g)
-        }
-        g.runs.push(run)
-        g.createdAt = Math.max(g.createdAt, run.createdAt)
-        if (!run.batchName) g.batchName = g.batchName
-      } else {
-        out.push({ key: run.id, type: 'run', run, createdAt: run.createdAt })
-      }
-    }
-    for (const g of groups.values()) {
-      g.runs.sort((a, b) => a.createdAt - b.createdAt)
-      out.push({ key: `batch:${g.batchId}`, type: 'group', group: g, createdAt: g.createdAt })
-    }
-    out.sort((a, b) => b.createdAt - a.createdAt)
-    return out
+    return raw
+      .filter(run => {
+        if (cutoff && run.createdAt < cutoff) return false
+        if (!kw) return true
+        const parts: (string | undefined)[] = [
+          run.id, run.batchId, run.batchName, run.kind, kindLabel(run.kind),
+        ]
+        for (const t of run.summary?.targets || []) parts.push(t.id, t.name)
+        for (const m of run.summary?.models || []) parts.push(m)
+        return parts.some(v => !!v && String(v).toLowerCase().includes(kw))
+      })
+      .sort((a, b) => b.createdAt - a.createdAt)
   }, [data, q, timeRange])
 
-  const batchCount = useMemo(() => entries.filter(e => e.type === 'group').length, [entries])
-  const singleCount = entries.length - batchCount
-  const shownEntries = useMemo(() => {
-    if (sourceFilter === 'batch') return entries.filter(e => e.type === 'group')
-    if (sourceFilter === 'single') return entries.filter(e => e.type === 'run')
-    return entries
-  }, [entries, sourceFilter])
+  const batchCount = useMemo(() => baseRuns.filter(r => r.source === 'quick_start').length, [baseRuns])
+  const singleCount = baseRuns.length - batchCount
+  const filteredRuns = useMemo(() => {
+    if (sourceFilter === 'batch') return baseRuns.filter(r => r.source === 'quick_start')
+    if (sourceFilter === 'single') return baseRuns.filter(r => r.source !== 'quick_start')
+    return baseRuns
+  }, [baseRuns, sourceFilter])
 
   const summaryCounts = useMemo(() => {
     let running = 0
     let completed = 0
     let failed = 0
-    for (const row of shownEntries) {
-      const s = row.type === 'group' && row.group ? quickGroupStatus(row.group.runs) : row.run?.status
-      if (s === 'running' || s === 'queued') running++
-      else if (s === 'completed') completed++
-      else if (s === 'failed' || s === 'interrupted') failed++
+    for (const r of filteredRuns) {
+      if (r.status === 'running' || r.status === 'queued') running++
+      else if (r.status === 'completed') completed++
+      else if (r.status === 'failed' || r.status === 'interrupted') failed++
     }
     return { running, completed, failed }
-  }, [shownEntries])
+  }, [filteredRuns])
 
   useEffect(() => {
-    const maxPage = Math.max(1, Math.ceil(shownEntries.length / pageSize))
+    const maxPage = Math.max(1, Math.ceil(filteredRuns.length / pageSize))
     if (page > maxPage) setPage(maxPage)
-  }, [shownEntries.length, page, pageSize])
-
-  const toggleGroup = (key: string) => {
-    setExpandedKeys(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key])
-  }
+  }, [filteredRuns.length, page, pageSize])
 
   const hasFilter = !!kind || !!status || sourceFilter !== 'all' || !!q.trim() || timeRange !== 'all'
   const clearFilters = () => {
@@ -233,49 +176,31 @@ export default function History() {
   const columns = useMemo(() => [
     {
       title: '名称 / 来源', key: 'identity', width: 260, autoFit: false,
-      onCell: (row: HistoryRow) => (row.type === 'group' ? { colSpan: 3 } : {}),
-      render: (_: any, row: HistoryRow) => {
-        if (row.type === 'group' && row.group) {
-          const g = row.group
-          // 自动生成的批次名较长，折叠成一行的简单标题；自定义名称保留。
-          const title = /^批量测试 · /.test(g.batchName) ? '批量测试' : g.batchName
-          return (
-            <div className="history-cell-title" style={{ minWidth: 0 }}>
-              <span className="history-name" title={`${g.batchName} · ${g.batchId}`}>{title}</span>
-              <span className="muted">· {g.runs.length} 个项目</span>
-              <StatusTag status={quickGroupStatus(g.runs)} />
-            </div>
-          )
-        }
-        const r = row.run!
+      render: (_: any, r: RunRow) => {
+        const isBatch = r.source === 'quick_start'
+        const title = r.batchId ? `${r.batchName || '批量测试'} · ${r.batchId}` : r.id
         return (
           <div className="history-cell-title" style={{ minWidth: 0 }}>
-            <span className="small-mono history-name" title={r.id} style={{ fontWeight: 500 }}>{r.id}</span>
-            {!row.inGroup && <Tag style={{ marginInlineEnd: 0 }}>单次</Tag>}
+            <span className="small-mono history-name" title={title} style={{ fontWeight: 500 }}>{r.id}</span>
+            {isBatch
+              ? <Tag color="blue" style={{ marginInlineEnd: 0 }}>批量</Tag>
+              : <Tag style={{ marginInlineEnd: 0 }}>单次</Tag>}
           </div>
         )
       },
     },
     {
       title: '测试项目 / 状态', key: 'kind', width: 190, autoFit: false,
-      onCell: (row: HistoryRow) => (row.type === 'group' ? { colSpan: 0 } : {}),
-      render: (_: any, row: HistoryRow) => {
-        const r = row.run
-        if (!r) return null
-        return (
-          <Space direction="vertical" size={4}>
-            <KindTag kind={r.kind} />
-            <StatusTag status={r.status} />
-          </Space>
-        )
-      },
+      render: (_: any, r: RunRow) => (
+        <Space size={[4, 4]} wrap>
+          <KindTag kind={r.kind} />
+          <StatusTag status={r.status} />
+        </Space>
+      ),
     },
     {
       title: '上游 / 模型', key: 'targets', width: 220, autoFit: false,
-      onCell: (row: HistoryRow) => (row.type === 'group' ? { colSpan: 0 } : {}),
-      render: (_: any, row: HistoryRow) => {
-        const r = row.run
-        if (!r) return null
+      render: (_: any, r: RunRow) => {
         const targets = r.summary?.targets || []
         const models = r.summary?.models || []
         const modelText = models.length
@@ -293,36 +218,18 @@ export default function History() {
     },
     {
       title: '结果摘要', key: 'result', width: 200, autoFit: false,
-      render: (_: any, row: HistoryRow) => {
-        const isGroup = row.type === 'group' && !!row.group
-        let requests = 0
-        let success = 0
-        let duration = 0
-        let rate: number | undefined
-        let stress: RunRow | undefined
-        if (isGroup) {
-          for (const r of row.group!.runs) {
-            requests += Number(r.summary?.total || 0)
-            success += Number(r.summary?.success || 0)
-            duration += Number(r.summary?.elapsedMs || r.durationMs || 0)
-          }
-          rate = requests > 0 ? (success / requests) * 100 : undefined
-        } else {
-          const r = row.run!
-          requests = Number(r.summary?.total || 0)
-          success = Number(r.summary?.success || 0)
-          duration = Number(r.summary?.elapsedMs || r.durationMs || 0)
-          rate = r.summary?.successRate
-          if (r.kind === 'stress') stress = r
-        }
+      render: (_: any, r: RunRow) => {
+        const requests = Number(r.summary?.total || 0)
+        const duration = Number(r.summary?.elapsedMs || r.durationMs || 0)
+        const rate = r.summary?.successRate
         const rateClass = rate === undefined ? '' : rate >= 100 ? ' is-good' : rate < 60 ? ' is-bad' : ' is-warn'
         return (
           <div className="history-result">
             <span className={`history-rate${rateClass}`}>{fmtPct(rate)}</span>
             <span className="history-subinfo">{fmtInt(requests)} 请求 · {fmtDuration(duration)}</span>
-            {stress && (
+            {r.kind === 'stress' && (
               <span className="history-subinfo">
-                QPS {(stress.summary?.qps ?? 0).toFixed(2)} · RPM {(stress.summary?.rpm ?? 0).toFixed(2)}
+                QPS {(r.summary?.qps ?? 0).toFixed(2)} · RPM {(r.summary?.rpm ?? 0).toFixed(2)}
               </span>
             )}
           </div>
@@ -338,9 +245,7 @@ export default function History() {
     },
     {
       title: '操作', key: 'actions', width: 110, autoFit: false,
-      render: (_: any, row: HistoryRow) => {
-        if (row.type === 'group') return null
-        const r = row.run!
+      render: (_: any, r: RunRow) => {
         const active = r.status === 'running' || r.status === 'queued'
         const canRetest = RETEST_KINDS.has(r.kind) && r.source !== 'quick_start' && !active
         return (
@@ -380,7 +285,7 @@ export default function History() {
     },
   ], [navigate, del, retest])
 
-  const pageEntries = shownEntries.slice((page - 1) * pageSize, page * pageSize)
+  const pageEntries = filteredRuns.slice((page - 1) * pageSize, page * pageSize)
 
   return (
     <>
@@ -435,14 +340,14 @@ export default function History() {
           {hasFilter && <Button type="link" onClick={clearFilters}>清空筛选</Button>}
         </div>
         <div className="history-summary">
-          <span>共 <b>{shownEntries.length}</b> 条记录</span>
+          <span>共 <b>{filteredRuns.length}</b> 条记录</span>
           {sourceFilter === 'all' ? (
             <>
               <span>批量 <b>{batchCount}</b></span>
               <span>单次 <b>{singleCount}</b></span>
             </>
           ) : (
-            <span className="muted">全部 {entries.length} 条中筛选</span>
+            <span className="muted">全部 {baseRuns.length} 条中筛选</span>
           )}
           <span>运行中 <b>{summaryCounts.running}</b></span>
           <span>已完成 <b>{summaryCounts.completed}</b></span>
@@ -452,47 +357,18 @@ export default function History() {
 
       <div className="panel">
         <ScrollTable
-          rowKey="key"
+          rowKey="id"
           size="small"
           loading={isLoading}
           dataSource={pageEntries}
           columns={columns as any}
           locale={{ emptyText: hasFilter ? '没有符合筛选条件的记录' : '暂无测试记录' }}
-          expandable={{
-            expandedRowKeys: expandedKeys,
-            onExpandedRowsChange: keys => setExpandedKeys((keys as any[]).map(String)),
-            rowExpandable: (row: HistoryRow) => row.type === 'group',
-            expandedRowRender: (row: HistoryRow) => {
-              if (!row.group) return null
-              const nestedRows: HistoryRow[] = row.group.runs.map(r => ({
-                key: r.id, type: 'run', run: r, createdAt: r.createdAt, inGroup: true,
-              }))
-              return (
-                <div className="history-nested">
-                  <ScrollTable
-                    rowKey="key"
-                    size="small"
-                    pagination={false}
-                    dataSource={nestedRows}
-                    columns={columns as any}
-                    onRow={(item: HistoryRow) => ({
-                      onClick: () => item.run && navigate(`/runs/${item.run.id}`),
-                      style: { cursor: 'pointer' },
-                    })}
-                  />
-                </div>
-              )
-            },
-          }}
-          onRow={(row: HistoryRow) => ({
-            onClick: () => {
-              if (row.type === 'group') toggleGroup(row.key)
-              else if (row.run) navigate(`/runs/${row.run.id}`)
-            },
+          onRow={(r: RunRow) => ({
+            onClick: () => navigate(`/runs/${r.id}`),
             style: { cursor: 'pointer' },
           })}
           pagination={{
-            current: page, pageSize, total: shownEntries.length,
+            current: page, pageSize, total: filteredRuns.length,
             showSizeChanger: true, pageSizeOptions: PAGE_SIZE_OPTIONS,
             onChange: (p, ps) => { setPage(p); setPageSize(ps) },
           }}
