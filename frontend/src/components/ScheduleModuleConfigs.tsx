@@ -33,6 +33,8 @@ export interface ModuleConfigContext {
   attacks: Attack[]
   tokenizerStrategies: { id: string; label: string }[]
   targets?: { id: string; name: string }[]
+  /** 模型真实性智力测试的数学题目选项（来自后端配置）。 */
+  mathTasks?: { id: string; name: string }[]
   /** 按模块 kind 提供依赖设置页的动态默认值，例如“默认启用工具调用”。 */
   moduleDefaults?: Record<string, Record<string, any>>
 }
@@ -86,9 +88,9 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
       { value: 'duration', label: '持续时长' },
       { value: 'ramp', label: '并发爬坡' },
     ] },
-    { path: 'load.totalRequests', label: '每模型请求数', type: 'number', min: 1, max: 200000, defaultValue: 5, span: 4,
+    { path: 'load.totalRequests', label: '每模型请求数', type: 'number', min: 1, max: 200000, defaultValue: 20, span: 4,
       when: get => (get('load.mode') || 'fixed') === 'fixed' },
-    { path: 'load.concurrency', label: '并发', type: 'number', min: 1, max: 500, defaultValue: 2, span: 4,
+    { path: 'load.concurrency', label: '并发', type: 'number', min: 1, max: 500, defaultValue: 5, span: 4,
       when: get => (get('load.mode') || 'fixed') !== 'ramp' },
     { path: 'load.durationSec', label: '持续秒数', type: 'number', min: 5, max: 3600, step: 5, defaultValue: 60, span: 4,
       when: get => get('load.mode') === 'duration' },
@@ -112,13 +114,16 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
       { value: 'chat', label: 'Chat Completions' },
       { value: 'responses', label: 'Responses' },
     ] },
-    { path: 'count', label: '每模型请求数', type: 'number', min: 1, max: 200, defaultValue: 3, span: 4 },
-    { path: 'concurrency', label: '并发', type: 'number', min: 1, max: 64, defaultValue: 2, span: 4 },
+    { path: 'count', label: '每模型请求数', type: 'number', min: 1, max: 200, defaultValue: 5, span: 4 },
+    { path: 'concurrency', label: '并发', type: 'number', min: 1, max: 64, defaultValue: 5, span: 4 },
     { path: 'warmup', label: '预热', type: 'switch', defaultValue: true, span: 4 },
     { path: 'warmupWaitMs', label: '预热后等待 ms', type: 'number', min: 0, max: 60000, defaultValue: 1000, span: 4 },
     { path: 'cacheKey', label: 'prompt_cache_key', type: 'text', placeholder: '留空不发送', span: 8 },
-    { path: 'prefixRepeat', label: '前缀重复次数', type: 'number', min: 1, max: 500, defaultValue: 80, span: 4 },
-    { path: 'systemPrompt', label: 'System Prompt', type: 'textarea', placeholder: '留空自动生成长前缀', span: 12 },
+    { path: 'autoPrompt', label: '自动长前缀', type: 'switch', defaultValue: true, span: 4 },
+    { path: 'prefixRepeat', label: '前缀重复次数', type: 'number', min: 1, max: 500, defaultValue: 80, span: 4,
+      when: get => get('autoPrompt') !== false },
+    { path: 'systemPrompt', label: 'System Prompt', type: 'textarea', placeholder: '所有实测请求共用这段前缀', span: 12,
+      when: get => get('autoPrompt') === false },
     { path: 'userPrompt', label: 'User Prompt', type: 'textarea', defaultValue: 'Reply with only: OK', span: 12 },
     { path: 'maxOutputTokens', label: '输出上限', type: 'number', min: 1, max: 4096, defaultValue: 256, advanced: true, span: 4 },
     { path: 'timeoutMs', label: '单请求超时（ms）', type: 'number', min: 5000, max: 900000, step: 1000, defaultValue: 120000, advanced: true, span: 4 },
@@ -129,11 +134,11 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
   ],
   token_audit: [
     { path: 'promptIds', label: '审计提示词', type: 'prompts', span: 24 },
-    { path: 'repetitions', label: '重复次数', type: 'number', min: 1, max: 20, defaultValue: 1, span: 4 },
-    { path: 'maxOutputTokens', label: '输出上限', type: 'number', min: 1, max: 4096, defaultValue: 256, span: 4 },
+    { path: 'repetitions', label: '重复次数', type: 'number', min: 1, max: 20, defaultValue: 3, span: 4 },
+    { path: 'maxOutputTokens', label: '输出上限', type: 'number', min: 1, max: 4096, defaultValue: 512, span: 4 },
     { path: 'temperature', label: 'temperature', type: 'number', min: 0, max: 2, step: 0.1, defaultValue: 0, span: 4 },
     { path: 'stream', label: '流式', type: 'switch', defaultValue: false, span: 4 },
-    { path: 'concurrency', label: '并发', type: 'number', min: 1, max: 32, defaultValue: 2, span: 4 },
+    { path: 'concurrency', label: '并发', type: 'number', min: 1, max: 32, defaultValue: 4, span: 4 },
     { path: 'anomalyThresholdPct', label: '异常阈值 %', type: 'number', min: 1, max: 100, defaultValue: 10, span: 4 },
     { path: 'baseline', label: '基线', type: 'select', defaultValue: 'min', span: 4, options: [
       { value: 'min', label: '最小中位数' },
@@ -144,6 +149,21 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
     ...RETRY_FIELDS,
   ],
   authenticity: [
+    { path: 'targetOptions.protocol', label: '认证协议', type: 'select', defaultValue: 'auto', span: 4, options: [
+      { value: 'auto', label: '自动' },
+      { value: 'openai', label: 'openai' },
+      { value: 'claude', label: 'claude' },
+      { value: 'gemini', label: 'gemini' },
+    ] },
+    { path: 'targetOptions.apiStyle', label: 'OpenAI 来源探针接口', type: 'select', defaultValue: 'chat', span: 6, options: [
+      { value: 'chat', label: 'OpenAI Chat' },
+      { value: 'responses', label: 'OpenAI Responses' },
+      { value: 'auto', label: '自动（仅 OpenAI）' },
+    ] },
+    { path: 'targetOptions.authMode', label: '认证方式', type: 'select', defaultValue: 'api-key', span: 4, options: [
+      { value: 'api-key', label: 'API Key' },
+      { value: 'bearer', label: 'Bearer' },
+    ] },
     { path: 'checks.fingerprint', label: '接口指纹', type: 'switch', defaultValue: true, span: 4 },
     { path: 'checks.source', label: '响应来源', type: 'switch', defaultValue: true, span: 4 },
     { path: 'checks.identity', label: '模型身份特征', type: 'switch', defaultValue: true, span: 4 },
@@ -154,7 +174,7 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
     { path: 'checks.builtinTool', label: '内置工具调用（代码执行）', type: 'switch', defaultValue: false, span: 4 },
     { path: 'checks.stream', label: '流式响应真实性', type: 'switch', defaultValue: false, span: 4 },
     { path: 'checks.intelligence', label: '智力测试', type: 'switch', defaultValue: false, span: 4 },
-    { path: 'concurrency', label: '模型并发', type: 'number', min: 1, max: 16, defaultValue: 2, span: 4 },
+    { path: 'concurrency', label: '模型并发', type: 'number', min: 1, max: 16, defaultValue: 3, span: 4 },
     { path: 'repetitions', label: '测试次数', type: 'number', min: 1, max: 5, defaultValue: 1, span: 4 },
     { path: 'timeoutMs', label: '单模型超时（ms）', type: 'number', min: 1000, max: 900000, step: 1000, defaultValue: 180000, span: 6 },
     { path: 'hosted.timeoutMs', label: '工具调用超时（ms）', type: 'number', min: 30000, max: 900000, step: 1000, defaultValue: 300000, span: 6 },
@@ -175,15 +195,15 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
     { path: 'stream.minTotalMs', label: '最短判定时长（ms）', type: 'number', min: 100, max: 600000, step: 100, defaultValue: 1500, span: 6 },
     { path: 'stream.burstWindowMs', label: '到达批次窗口（ms）', type: 'number', min: 10, max: 60000, step: 10, defaultValue: 150, span: 6 },
     { path: 'stream.count', label: '流式检测次数', type: 'number', min: 1, max: 10, defaultValue: 3, span: 6 },
-    { path: 'intelligence.modes', label: '测试方式', type: 'tags', defaultValue: ['svg'], span: 12, options: [
+    { path: 'intelligence.modes', label: '测试方式', type: 'phases', defaultValue: ['svg', 'math'], span: 12, options: [
       { value: 'svg', label: 'SVG 动画' },
       { value: 'math', label: '数学逻辑' },
     ] },
     { path: 'intelligence.prompts', label: 'SVG 生成场景', type: 'tags', defaultValue: ['一名宇航员'], span: 12,
       tokenSeparators: [',', '，'],
       when: get => Array.isArray(get('intelligence.modes')) && (get('intelligence.modes') as string[]).includes('svg') },
-    { path: 'intelligence.mathTasks', label: '数学题目 ID', type: 'tags', defaultValue: ['count_3_5_9'], span: 12,
-      tokenSeparators: [',', '，'],
+    { path: 'intelligence.mathTasks', label: '数学题目', type: 'phases', defaultValue: ['count_3_5_9'], span: 12,
+      optionsKey: 'authMathTasks',
       when: get => Array.isArray(get('intelligence.modes')) && (get('intelligence.modes') as string[]).includes('math') },
     { path: 'intelligence.maxTokens', label: '智力输出上限（tokens）', type: 'number', min: 1024, max: 32768, step: 1024, defaultValue: 16384, span: 6 },
     { path: 'intelligence.thinkingLevel', label: '思考等级', type: 'select', defaultValue: '', span: 6, options: [
@@ -204,20 +224,36 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
     ...RETRY_FIELDS,
   ],
   image_detection: [
-    { path: 'phases', label: '测试项', type: 'phases', defaultValue: ['generation_auto', 'chat_generation'], span: 24, options: PHASE_OPTIONS },
+    { path: 'targetOptions.protocol', label: '接口协议', type: 'select', defaultValue: 'auto', span: 4, options: [
+      { value: 'auto', label: '自动' },
+      { value: 'openai', label: 'openai' },
+    ] },
+    { path: 'targetOptions.modelKind', label: '模型接口类型', type: 'select', defaultValue: 'auto', span: 4, options: [
+      { value: 'auto', label: '自动推断' },
+      { value: 'images', label: '图片接口' },
+      { value: 'chat', label: '聊天接口' },
+    ] },
+    { path: 'targetOptions.size', label: '生成尺寸', type: 'select', defaultValue: 'auto', span: 4,
+      options: ['auto', '1024x1024', '2048x2048', '4096x4096'].map(v => ({ value: v, label: v })) },
+    { path: 'phases', label: '测试项', type: 'phases', defaultValue: PHASE_OPTIONS.map(p => p.value), span: 24, options: PHASE_OPTIONS },
     { path: 'concurrency', label: '并发', type: 'number', min: 1, max: 16, defaultValue: 2, span: 4 },
     { path: 'outputFormat', label: '输出格式', type: 'select', defaultValue: 'png', span: 4, options: ['png', 'jpeg', 'webp'].map(v => ({ value: v, label: v })) },
     { path: 'signature.local', label: '本地 C2PA', type: 'switch', defaultValue: true, span: 4 },
     { path: 'signature.online', label: '在线双签名', type: 'switch', defaultValue: false, span: 4 },
-    { path: 'generationPrompt', label: '文生图提示词', type: 'textarea', span: 12 },
-    { path: 'editPrompt', label: '改图提示词', type: 'textarea', span: 12 },
+    { path: 'generationPrompt', label: '文生图提示词', type: 'textarea', defaultValue: 'A cute cat sitting on a sofa', span: 12 },
+    { path: 'editPrompt', label: '改图提示词', type: 'textarea', defaultValue: 'Change the sofa color to blue, keep the cat and composition unchanged', span: 12 },
     { path: 'timeoutMs', label: '超时（ms）', type: 'number', min: 5000, max: 900000, step: 1000, defaultValue: 600000, advanced: true, span: 6 },
     ...RETRY_FIELDS,
   ],
   claude_signature: [
-    { path: 'count', label: '每模型请求次数', type: 'number', min: 1, max: 100, defaultValue: 2, span: 4 },
+    { path: 'targetOptions.authMode', label: '认证方式', type: 'select', defaultValue: 'auto', span: 4, options: [
+      { value: 'auto', label: '自动' },
+      { value: 'api-key', label: 'x-api-key' },
+      { value: 'bearer', label: 'Bearer' },
+    ] },
+    { path: 'count', label: '每模型请求次数', type: 'number', min: 1, max: 100, defaultValue: 5, span: 4 },
     { path: 'concurrency', label: '模型并发', type: 'number', min: 1, max: 16, defaultValue: 2, span: 4 },
-    { path: 'delayMs', label: '请求间隔 ms', type: 'number', min: 0, max: 60000, defaultValue: 500, span: 4 },
+    { path: 'delayMs', label: '请求间隔 ms', type: 'number', min: 0, max: 60000, defaultValue: 1000, span: 4 },
     { path: 'maxTokens', label: 'max_tokens', type: 'number', min: 256, max: 128000, step: 1024, defaultValue: 16000, span: 4 },
     { path: 'thinking', label: 'thinking 模式', type: 'select', defaultValue: 'auto', span: 4, options: THINKING_OPTIONS },
     { path: 'effort', label: 'output_config.effort', type: 'select', defaultValue: '', span: 4, options: EFFORT_OPTIONS },
@@ -244,7 +280,7 @@ const MODULE_SECTIONS: Record<string, FieldSection[]> = {
   ],
   cache_hit: [
     { title: '缓存场景', paths: ['apiStyle', 'count', 'concurrency', 'warmup', 'warmupWaitMs', 'cacheKey'] },
-    { title: '共享前缀与提示词', paths: ['prefixRepeat', 'systemPrompt', 'userPrompt'] },
+    { title: '共享前缀与提示词', paths: ['autoPrompt', 'prefixRepeat', 'systemPrompt', 'userPrompt'] },
     { title: '超时与重试', paths: [
       'maxOutputTokens', 'timeoutMs', 'capture', 'regionHeaderRegex', 'regionValueRegex', ...RETRY_PATHS,
     ] },
@@ -257,6 +293,7 @@ const MODULE_SECTIONS: Record<string, FieldSection[]> = {
     { title: '超时与重试', paths: ['timeoutMs', ...RETRY_PATHS] },
   ],
   authenticity: [
+    { title: '目标参数', paths: ['targetOptions.protocol', 'targetOptions.apiStyle', 'targetOptions.authMode'] },
     { title: '检测项', paths: [
       'checks.fingerprint', 'checks.source', 'checks.identity', 'checks.consistency',
       'checks.signature', 'checks.advisor', 'hosted.enabled',
@@ -284,11 +321,13 @@ const MODULE_SECTIONS: Record<string, FieldSection[]> = {
     { title: '重试设置', paths: [...RETRY_PATHS] },
   ],
   image_detection: [
+    { title: '目标参数', paths: ['targetOptions.protocol', 'targetOptions.modelKind', 'targetOptions.size'] },
     { title: '测试项与参数', paths: ['phases', 'concurrency', 'outputFormat', 'generationPrompt', 'editPrompt'] },
     { title: '来源签名', paths: ['signature.local', 'signature.online'] },
     { title: '超时与重试', paths: ['timeoutMs', ...RETRY_PATHS] },
   ],
   claude_signature: [
+    { title: '目标参数', paths: ['targetOptions.authMode'] },
     { title: '采样参数', paths: [
       'count', 'concurrency', 'delayMs', 'maxTokens', 'thinking', 'effort', 'budgetTokens', 'prompts',
     ] },
@@ -303,6 +342,7 @@ function resolveOptions(field: FieldDef, ctx: ModuleConfigContext): { value: any
   if (field.type === 'attacks') return ctx.attacks.map(a => ({ value: a.id, label: a.name }))
   if (field.optionsKey === 'tokenizers') return ctx.tokenizerStrategies.map(s => ({ value: s.id, label: s.label }))
   if (field.optionsKey === 'targets') return (ctx.targets || []).map(t => ({ value: t.id, label: t.name }))
+  if (field.optionsKey === 'authMathTasks') return (ctx.mathTasks || []).map(t => ({ value: t.id, label: t.name }))
   return undefined
 }
 
@@ -348,11 +388,16 @@ function prunePath(obj: any, keys: string[], idx: number): any {
   return copy
 }
 
-/** 提交前移除被条件隐藏的字段，避免用户看不到却触发后端校验失败。 */
+/**
+ * 提交前处理模块配置：
+ * - 移除被条件隐藏的字段，避免用户看不到却触发后端校验失败；
+ * - 用界面当前显示的默认值补全未改动的字段，保证卡片里看到的参数就是实际提交的参数。
+ */
 export function pruneHiddenFields(kind: string, value: Record<string, any> | undefined, ctx: ModuleConfigContext): Record<string, any> | undefined {
   const fields = MODULE_FIELDS[kind]
-  if (!fields || !value) return value
-  const get = makeGetter(value, fields, ctx.moduleDefaults?.[kind])
+  if (!fields) return value
+  const input = value || {}
+  const get = makeGetter(input, fields, ctx.moduleDefaults?.[kind])
   const removed = new Set<string>()
   for (const f of fields) {
     if (f.when && !f.when(get, ctx)) removed.add(f.path)
@@ -362,11 +407,33 @@ export function pruneHiddenFields(kind: string, value: Record<string, any> | und
       for (const path of sec.paths) removed.add(path)
     }
   }
-  let out: any = value
+  let out: any = input
   for (const path of removed) {
     out = prunePath(out, path.split('.'), 0)
   }
+  for (const f of fields) {
+    if (removed.has(f.path)) continue
+    const current = getPath(out, f.path)
+    const effective = current !== undefined ? current : get(f.path)
+    if (effective !== undefined) out = setPath(out, f.path, effective)
+  }
+  // autoPrompt 只是前端辅助开关：开启时清空 systemPrompt 让后端自动生成长前缀。
+  if (kind === 'cache_hit' && out && typeof out === 'object') {
+    const auto = out.autoPrompt !== false
+    out = { ...out }
+    delete out.autoPrompt
+    if (auto) delete out.systemPrompt
+  }
   return out
+}
+
+/** 模块参数的提交前校验；返回错误信息或在通过时返回 undefined。 */
+export function validateModuleConfig(kind: string, value?: Record<string, any>): string | undefined {
+  if (!value) return undefined
+  if (kind === 'cache_hit' && value.autoPrompt === false && !String(value.systemPrompt || '').trim()) {
+    return '请填写 System Prompt，或开启自动长前缀'
+  }
+  return undefined
 }
 
 // 多行文本使用本地输入态，避免父级把数组 trim 后立即回写导致空格和换行被吞掉。

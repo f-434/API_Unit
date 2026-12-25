@@ -1064,7 +1064,6 @@ export default function AuthenticityReportView({
             size="small"
             dataSource={models}
             pagination={false}
-            scroll={{ x: 1260 }}
             expandable={{
               expandedRowRender: m => (
                 <div style={{ padding: '4px 0 10px' }}>
@@ -1076,41 +1075,41 @@ export default function AuthenticityReportView({
               ),
             }}
             columns={[
-              { title: '上游', dataIndex: 'targetName', width: 150 },
-              { title: '模型', dataIndex: 'model', width: 210, render: (v: string) => <span className="mono">{v}</span> },
+              { title: '上游', dataIndex: 'targetName', width: 120, ellipsis: true },
+              { title: '模型', dataIndex: 'model', width: 160, ellipsis: true, render: (v: string) => <span className="mono">{v}</span> },
               {
-                title: '轮次', width: 86,
+                title: '轮次', width: 72,
                 render: (_: any, m: AuthenticityLiveModel) => <Tag>第 {m.repetition || 1}/{m.totalRepetitions || 1} 次</Tag>,
               },
               {
-                title: '当前环节', dataIndex: 'stage', width: 230,
+                title: '当前环节', dataIndex: 'stage', width: 170,
                 render: (v: string, m: AuthenticityLiveModel) => (
-                  <Space size={4}>
+                  <Space size={4} wrap>
                     {!m.done && <Tag color="processing">进行中</Tag>}
                     <span>{v || '等待调度'}</span>
                   </Space>
                 ),
               },
               {
-                title: '通过 / 失败 / N/A', width: 180,
+                title: '通过 / 失败 / N/A', width: 140,
                 render: (_: any, m: AuthenticityLiveModel) => {
                   const cs = m.checks || []
-                  return <span>
+                  return <Space size={[2, 2]} wrap>
                     <Tag color="green">{cs.filter(c => c.status === 'pass').length}</Tag>
                     {cs.some(c => c.status === 'fail') && <Tag color="red">失败 {cs.filter(c => c.status === 'fail').length}</Tag>}
                     {cs.some(c => c.status === 'na') && <Tag>N/A {cs.filter(c => c.status === 'na').length}</Tag>}
-                  </span>
+                  </Space>
                 },
               },
               {
-                title: '状态', width: 120,
+                title: '状态', width: 90,
                 render: (_: any, m: AuthenticityLiveModel) => m.done
                   ? <Tag color={verdictColor[m.verdict || ''] || 'default'}>{verdictLabel[m.verdict || ''] || m.verdict || '完成'}</Tag>
                   : <Tag color="processing">运行中</Tag>,
               },
-              { title: '耗时', dataIndex: 'elapsedMs', width: 90, render: (v: number) => <span>{((v || 0) / 1000).toFixed(1)}s</span> },
+              { title: '耗时', dataIndex: 'elapsedMs', width: 68, render: (v: number) => <span>{((v || 0) / 1000).toFixed(1)}s</span> },
               {
-                title: '最近失败', width: 300, ellipsis: { showTitle: false },
+                title: '最近失败', width: 210, ellipsis: { showTitle: false },
                 render: (_: any, m: AuthenticityLiveModel) => {
                   const failed = (m.checks || []).filter(c => c.status === 'fail')
                   const lastFailed = failed[failed.length - 1]
@@ -1154,7 +1153,6 @@ export default function AuthenticityReportView({
           selectedRowKeys: selectedKeys,
           onChange: keys => setSelectedKeys(keys.map(String)),
         }}
-        scroll={{ x: 1280 }}
         expandable={{
           expandedRowKeys: expandedKeys,
           onExpandedRowsChange: keys => setExpandedKeys((keys as any[]).map(String)),
@@ -1193,14 +1191,14 @@ export default function AuthenticityReportView({
           ),
         }}
         columns={[
-          { title: '上游', dataIndex: 'targetName', width: 150 },
-          { title: '模型', dataIndex: 'model', width: 200, render: (v: string) => <span className="mono">{v}</span> },
+          { title: '上游', dataIndex: 'targetName', width: 120, ellipsis: true },
+          { title: '模型', dataIndex: 'model', width: 160, ellipsis: true, render: (v: string) => <span className="mono">{v}</span> },
           {
-            title: '轮次', width: 86,
+            title: '轮次', width: 72,
             render: (_: any, r: ExecRow) => <Tag>第 {r.repetition}/{r.totalReps} 次</Tag>,
           },
           {
-            title: '来源', width: 230,
+            title: '来源', width: 180,
             render: (_: any, r: ExecRow) => {
               const detail = [
                 ...(r.source?.evidence || []),
@@ -1220,11 +1218,11 @@ export default function AuthenticityReportView({
             },
           },
           {
-            title: '结论', dataIndex: 'verdict', width: 100,
+            title: '结论', dataIndex: 'verdict', width: 76,
             render: (v: string) => <Tag color={verdictColor[v] || 'default'}>{verdictLabel[v] || v}</Tag>,
           },
           {
-            title: '通过率', width: 170,
+            title: '通过率', width: 110,
             render: (_: any, r: ExecRow) => (
               <Progress
                 percent={passRate(r)}
@@ -1234,14 +1232,14 @@ export default function AuthenticityReportView({
             ),
           },
           {
-            title: '通过 / 失败 / N/A', width: 160,
+            title: '通过 / 失败 / N/A', width: 124,
             render: (_: any, r: ExecRow) => (
               <span><b style={{ color: '#16a34a' }}>{r.passed}</b> / <b style={{ color: r.failed ? '#dc2626' : undefined }}>{r.failed}</b> / {r.na}</span>
             ),
           },
-          { title: '耗时', dataIndex: 'durationMs', width: 90, render: (v: number) => <span>{((v || 0) / 1000).toFixed(1)}s</span> },
+          { title: '耗时', dataIndex: 'durationMs', width: 68, render: (v: number) => <span>{((v || 0) / 1000).toFixed(1)}s</span> },
           {
-            title: '失败原因', width: 320, ellipsis: { showTitle: false },
+            title: '失败原因', width: 180, ellipsis: { showTitle: false },
             render: (_: any, r: ExecRow) => {
               const failed = (r.checks || []).filter(c => c.status === 'fail')
               const last = failed[failed.length - 1]

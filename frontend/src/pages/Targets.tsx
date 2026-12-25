@@ -123,42 +123,42 @@ export default function Targets() {
 
   const columns = [
     {
-      title: '名称', dataIndex: 'name', width: 180,
+      title: '名称', dataIndex: 'name', width: 150, ellipsis: true,
       render: (v: string) => <b>{v}</b>,
     },
     {
-      title: 'Base URL', dataIndex: 'baseUrl',
+      title: 'Base URL', dataIndex: 'baseUrl', width: 210, autoFit: false,
       render: (v: string, r: Target) => (
-        <div>
+        <div style={{ wordBreak: 'break-all' }}>
           <span className="small-mono">{v}</span>
           {r.modelsPath && <div className="muted small-mono">模型接口：{r.modelsPath}</div>}
         </div>
       ),
     },
     {
-      title: '协议', dataIndex: 'protocol', width: 110,
+      title: '协议', dataIndex: 'protocol', width: 84,
       render: (v: string) => <ProtocolTag protocol={v} />,
     },
     {
-      title: 'Token 口径', dataIndex: 'tokenFamily', width: 150,
+      title: 'Token 口径', dataIndex: 'tokenFamily', width: 110, ellipsis: true,
       render: (v: string) => v
         ? <Tag color="geekblue">{familyLabels[v] || v}</Tag>
         : <span className="muted">按分词器</span>,
     },
     {
-      title: 'API Key', dataIndex: 'keyMasked', width: 170,
+      title: 'API Key', dataIndex: 'keyMasked', width: 146, ellipsis: true,
       render: (v: string) => v ? <Tag color="green">{v}</Tag> : <Tag>未配置</Tag>,
     },
     {
-      title: '模型数', dataIndex: 'modelCount', width: 90,
+      title: '模型数', dataIndex: 'modelCount', width: 72,
       render: (v: number) => v ? <Tag color="blue">{v}</Tag> : <span className="muted">-</span>,
     },
     {
-      title: '最近检测', dataIndex: 'lastTestedAt', width: 170,
+      title: '最近检测', dataIndex: 'lastTestedAt', width: 150,
       render: (v: number) => <span className="muted">{fmtTime(v)}</span>,
     },
     {
-      title: '操作', key: 'actions', width: 220,
+      title: '操作', key: 'actions', width: 190,
       render: (_: any, r: Target) => (
         <Space size={4}>
           <Button

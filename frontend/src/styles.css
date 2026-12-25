@@ -51,7 +51,7 @@ a { color: #165dff; }
   .page-container { padding: 20px 14px 104px; }
 }
 .page-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
-.page-header h1 { font-size: 20px; margin: 0; font-weight: 650; color: #1d2129; }
+.page-header h1 { font-size: 20px; margin: 0; font-weight: 650; color: #1d2129; min-width: 0; overflow-wrap: anywhere; }
 .summary-line { display: flex; flex-wrap: wrap; gap: 4px 18px; color: #86909c; font-size: 12.5px; }
 .summary-line b { color: #1d2129; font-weight: 600; }
 .notes-collapse { margin-top: 8px; }
@@ -62,7 +62,7 @@ a { color: #165dff; }
 .panel { background: #fff; border: 1px solid #e5e6eb; border-radius: 12px; padding: 18px 20px; box-shadow: 0 1px 2px rgba(15, 23, 42, .02); min-width: 0; }
 .tokenizer-error { white-space: pre-wrap; word-break: break-all; max-height: 180px; overflow: auto; font-size: 12px; line-height: 1.6; }
 .panel + .panel { margin-top: 16px; }
-.panel-title { font-weight: 650; font-size: 14px; margin: 0 0 12px; display: flex; align-items: center; gap: 8px; color: #1d2129; }
+.panel-title { font-weight: 650; font-size: 14px; margin: 0 0 12px; display: flex; align-items: center; gap: 8px; color: #1d2129; overflow-wrap: anywhere; }
 .caliber-tree { border: 1px solid #e5e6eb; border-radius: 10px; overflow: hidden; }
 .caliber-head {
   display: grid; grid-template-columns: minmax(0, 1fr) 190px 92px; gap: 12px;
@@ -97,7 +97,7 @@ a { color: #165dff; }
 }
 .kpi:hover { border-color: #bedaff; box-shadow: 0 6px 16px rgba(22, 93, 255, .08); }
 .kpi .label { color: #86909c; font-size: 12px; }
-.kpi .value { font-size: 21px; font-weight: 650; margin-top: 2px; color: #1d2129; font-variant-numeric: tabular-nums; }
+.kpi .value { font-size: 21px; font-weight: 650; margin-top: 2px; color: #1d2129; font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; word-break: break-word; line-height: 1.3; }
 .kpi .suffix { font-size: 12px; color: #86909c; margin-left: 4px; font-weight: 400; }
 .json-block { position: relative; }
 .json-block pre {
@@ -158,25 +158,12 @@ a { color: #165dff; }
   visibility: hidden;
   pointer-events: none;
 }
-/* 宽表格：顶部加一条与底部原生滚动条同步的代理条，方便回到任意横向位置。 */
+/* 宽表格沿用底部原生横向滚动条，不再在表格上方渲染代理滚动条。 */
 .scroll-table { min-width: 0; }
-.scroll-table-top {
-  display: none;
-  overflow-x: auto;
-  overflow-y: hidden;
-  height: 10px;
-  margin-bottom: 8px;
-  border-radius: 6px;
-  background: #f7f8fa;
-  scrollbar-width: thin;
-  scrollbar-color: #c9cdd4 transparent;
-}
-.scroll-table-top.is-visible { display: block; }
-.scroll-table-top-inner { height: 1px; }
-.scroll-table-top::-webkit-scrollbar { height: 10px; }
-.scroll-table-top::-webkit-scrollbar-thumb { background: #c9cdd4; border-radius: 8px; }
-.scroll-table-top::-webkit-scrollbar-thumb:hover { background: #adb4bf; }
-.scroll-table-top::-webkit-scrollbar-track { background: transparent; }
+.scroll-table .ant-table-cell { overflow-wrap: anywhere; }
+.scroll-table .ant-table-cell-ellipsis { overflow-wrap: normal; }
+.ant-tag { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.ant-descriptions-item-content { overflow-wrap: anywhere; word-break: break-word; }
 .scroll-table .ant-table-content,
 .scroll-table .ant-table-body {
   scrollbar-width: thin;
@@ -193,8 +180,8 @@ a { color: #165dff; }
 /* Dense result table: keep one-line rows so long previews/errors do not
    stretch row height and hurt scanning. */
 .items-table .ant-table-thead > tr > th { padding-top: 5px !important; padding-bottom: 5px !important; }
-.items-table .ant-table-tbody > tr > td { padding-top: 3px !important; padding-bottom: 3px !important; line-height: 1.35; white-space: nowrap; }
-.items-table .ant-table-tbody > tr > td.ant-table-cell-ellipsis { overflow: hidden; text-overflow: ellipsis; }
+.items-table .ant-table-tbody > tr > td { padding-top: 3px !important; padding-bottom: 3px !important; line-height: 1.35; }
+.items-table .ant-table-tbody > tr > td.ant-table-cell-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 结果明细列宽拖拽：手柄贴住表头右边缘，双击恢复默认宽度。 */
 .col-resizer {
@@ -281,8 +268,8 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   display: grid; place-items: center; font-size: 17px; flex: 0 0 auto;
 }
 .module-card-info { flex: 1; min-width: 0; }
-.module-card-title { font-weight: 600; font-size: 14px; color: #1d2129; }
-.module-card-desc { color: #86909c; font-size: 12px; margin-top: 2px; line-height: 1.5; }
+.module-card-title { font-weight: 600; font-size: 14px; color: #1d2129; overflow-wrap: anywhere; }
+.module-card-desc { color: #86909c; font-size: 12px; margin-top: 2px; line-height: 1.5; overflow-wrap: anywhere; }
 .module-card-side { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
 .module-card-state { font-size: 11.5px; color: #86909c; white-space: nowrap; }
 .module-card-state.is-error { color: #dc2626; }
@@ -304,7 +291,7 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   border-radius: 14px; box-shadow: 0 10px 30px rgba(15, 23, 42, .10);
   backdrop-filter: blur(8px);
 }
-.start-bar-summary { font-size: 13px; color: #1d2129; }
+.start-bar-summary { font-size: 13px; color: #1d2129; min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 1280px) { .start-bar { padding-left: 68px; } }
 
 /* 模型真实性：检测模块卡片，开启后在卡片内展开配置区 */
@@ -442,8 +429,8 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .sig-step.is-blocked .sig-step-head { border-bottom-style: dashed; }
 .sig-step-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: #1d2129; }
 .sig-step-count { color: #86909c; font-size: 12px; font-weight: 400; }
-.sig-step-intent { margin-top: 4px; color: #4e5969; font-size: 12px; line-height: 1.55; }
-.sig-step-blocked { margin-top: 4px; color: #ad4e00; font-size: 12px; line-height: 1.55; word-break: break-word; }
+.sig-step-intent { margin-top: 4px; color: #4e5969; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.sig-step-blocked { margin-top: 4px; color: #ad4e00; font-size: 12px; line-height: 1.55; word-break: break-word; overflow-wrap: anywhere; }
 .sig-step-body { padding: 8px 10px 2px; }
 .sig-step-body .auth-check-row { margin-bottom: 6px; }
 .auth-check-actions { flex: 0 0 auto; display: flex; gap: 2px; }

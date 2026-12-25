@@ -158,6 +158,93 @@ func TestBuildRunConfigsValidate(t *testing.T) {
 	}
 }
 
+func TestBuildRunConfigTargetOptions(t *testing.T) {
+	st, targetID := testSchedulerStore(t)
+	manager := engine.NewManager(st, nil, nil, 1)
+	authMod := authenticity.New(st)
+	imgMod := imagedetection.New(st, t.TempDir())
+	sigMod := claudesignature.New(st)
+	manager.Register(authMod)
+	manager.Register(imgMod)
+	manager.Register(sigMod)
+	target := model.ScheduleTaskTarget{TargetID: targetID, Models: []string{"claude-opus-4-6"}}
+
+	// Claude 签名核验：认证方式覆盖到目标上。
+	raw, err := BuildRunConfig(st, manager, model.KindClaudeSignature, target, map[string]any{
+		"targetOptions": map[string]any{"authMode": "bearer"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sig struct {
+		Targets []struct {
+			AuthMode string `json:"authMode"`
+		} `json:"targets"`
+	}
+	if err := json.Unmarshal(raw, &sig); err != nil {
+		t.Fatal(err)
+	}
+	if len(sig.Targets) != 1 || sig.Targets[0].AuthMode != "bearer" {
+		t.Fatalf("claude signature targetOptions lost: %s", raw)
+	}
+	if _, err := sigMod.Validate(raw); err != nil {
+		t.Fatalf("claude signature validate: %v", err)
+	}
+
+	// 模型真实性：协议、探针接口与认证方式覆盖到目标上。
+	raw, err = BuildRunConfig(st, manager, model.KindAuthenticity, target, map[string]any{
+		"targetOptions": map[string]any{"protocol": "claude", "authMode": "bearer", "apiStyle": "responses"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var auth struct {
+		Targets []struct {
+			Protocol string `json:"protocol"`
+			AuthMode string `json:"authMode"`
+			APIStyle string `json:"apiStyle"`
+		} `json:"targets"`
+	}
+	if err := json.Unmarshal(raw, &auth); err != nil {
+		t.Fatal(err)
+	}
+	if len(auth.Targets) != 1 || auth.Targets[0].Protocol != "claude" ||
+		auth.Targets[0].AuthMode != "bearer" || auth.Targets[0].APIStyle != "responses" {
+		t.Fatalf("authenticity targetOptions lost: %s", raw)
+	}
+	if _, err := authMod.Validate(raw); err != nil {
+		t.Fatalf("authenticity validate: %v", err)
+	}
+
+	// 生图检测：模型类型与尺寸覆盖到每个模型上。
+	raw, err = BuildRunConfig(st, manager, model.KindImageDetection, target, map[string]any{
+		"targetOptions": map[string]any{"protocol": "auto", "modelKind": "chat", "size": "2048x2048"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var img struct {
+		Targets []struct {
+			Protocol string `json:"protocol"`
+			Models   []struct {
+				Name string `json:"name"`
+				Kind string `json:"kind"`
+				Size string `json:"size"`
+			} `json:"models"`
+		} `json:"targets"`
+	}
+	if err := json.Unmarshal(raw, &img); err != nil {
+		t.Fatal(err)
+	}
+	if len(img.Targets) != 1 || img.Targets[0].Protocol != "auto" || len(img.Targets[0].Models) != 1 ||
+		img.Targets[0].Models[0].Kind != "chat" || img.Targets[0].Models[0].Size != "2048x2048" {
+		t.Fatalf("image detection targetOptions lost: %s", raw)
+	}
+	if _, err := imgMod.Validate(raw); err != nil {
+		t.Fatalf("image detection validate: %v", err)
+	}
+}
+
 func TestEmailConfigAndMessage(t *testing.T) {
 	cfg := DefaultEmailConfig()
 	cfg.Host = "smtp.example.com"

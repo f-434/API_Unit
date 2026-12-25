@@ -8,7 +8,7 @@ import { PlayCircleOutlined, ReloadOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { PageHeader } from '../components/common'
 import TestProjectCard from '../components/TestProjectCard'
-import { pruneHiddenFields, type ModuleConfigContext } from '../components/ScheduleModuleConfigs'
+import { pruneHiddenFields, validateModuleConfig, type ModuleConfigContext } from '../components/ScheduleModuleConfigs'
 import { isAuthenticityHostedReady } from '../authenticity'
 import { kindLabel } from '../format'
 import { visibleModuleKinds } from '../moduleCatalog'
@@ -94,6 +94,7 @@ export default function QuickStart() {
       prompts: promptData?.items || [],
       attacks: [],
       tokenizerStrategies: meta?.tokenizerStrategies || [],
+      mathTasks: authConfig?.mathTasks || [],
       moduleDefaults: {
         authenticity: authenticityDefaults,
         image_detection: { 'signature.online': !!imageConfig?.settings?.hasKey },
@@ -158,18 +159,16 @@ export default function QuickStart() {
       scrollToCard('authenticity')
       return message.error('已启用工具调用，但设置中尚未配置 MCP / 证明页，请先到“设置 → 模型真实性 / 工具调用”完成配置')
     }
-    const firstErrorKind = modules.find(kind => moduleErrors[kind])
+    const firstErrorKind = modules.find(kind => moduleErrors[kind] || validateModuleConfig(kind, moduleConfigs[kind]))
     if (firstErrorKind) {
       scrollToCard(firstErrorKind)
-      return message.error(`${moduleTitle(firstErrorKind)}：${moduleErrors[firstErrorKind]}`)
+      const msg = moduleErrors[firstErrorKind] || validateModuleConfig(firstErrorKind, moduleConfigs[firstErrorKind])
+      return message.error(`${moduleTitle(firstErrorKind)}：${msg}`)
     }
     const configsPayload: Record<string, any> = {}
     for (const kind of modules) {
-      const cfg = moduleConfigs[kind]
-      if (cfg && typeof cfg === 'object' && Object.keys(cfg).length > 0) {
-        const cleaned = pruneHiddenFields(kind, cfg, configCtx)
-        if (cleaned && Object.keys(cleaned).length > 0) configsPayload[kind] = cleaned
-      }
+      const cleaned = pruneHiddenFields(kind, moduleConfigs[kind], configCtx)
+      if (cleaned && Object.keys(cleaned).length > 0) configsPayload[kind] = cleaned
     }
     setSubmitting(true)
     try {

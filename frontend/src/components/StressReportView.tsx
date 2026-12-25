@@ -105,25 +105,24 @@ export default function StressReportView({ aggregate, models, live, config }: {
           pagination={false}
           dataSource={modelRows}
           columns={[
-            { title: '模型', dataIndex: 'model', width: 190, render: (v: string) => <span className="mono" style={{ whiteSpace: 'nowrap' }}>{v}</span> },
+            { title: '模型', dataIndex: 'model', width: 150, ellipsis: true, render: (v: string) => <span className="mono">{v}</span> },
             {
-              title: '响应模型', width: 190,
+              title: '响应模型', width: 140,
               render: (_: any, r: any) => <ResponseModelCell requested={r.model} models={r.responseModels} />,
             },
-            { title: '上游', dataIndex: 'targetName', width: 140 },
-            { title: '协议', dataIndex: 'protocol', width: 110, render: (v: string) => <ProtocolTag protocol={v} /> },
-            { title: '请求', dataIndex: 'total', width: 90 },
-            { title: '成功率', dataIndex: 'successRate', width: 100, render: (v: number) => fmtPct(v) },
-            { title: '平均延迟', width: 110, render: (_: any, r: any) => fmtMs(r.latency?.avg) },
-            { title: 'P95', width: 100, render: (_: any, r: any) => r.latency?.p95 ? fmtMs(r.latency.p95) : '-' },
-            { title: 'TTFT', width: 100, render: (_: any, r: any) => fmtMs(r.ttft?.avg) },
-            { title: 'QPS', dataIndex: 'qps', width: 90, render: (v: number) => fmtNum(v, 2) },
-            { title: 'RPM', dataIndex: 'rpm', width: 100, render: (v: number) => fmtNum(v, 2) },
-            { title: 'Prompt', width: 100, render: (_: any, r: any) => fmtInt(r.tokens?.prompt) },
-            { title: 'Completion', width: 110, render: (_: any, r: any) => fmtInt(r.tokens?.completion) },
-            { title: '成本', width: 100, render: (_: any, r: any) => fmtCost(r.tokens?.cost) },
+            { title: '上游', dataIndex: 'targetName', width: 110, ellipsis: true },
+            { title: '协议', dataIndex: 'protocol', width: 70, render: (v: string) => <ProtocolTag protocol={v} /> },
+            { title: '请求', dataIndex: 'total', width: 56 },
+            { title: '成功率', dataIndex: 'successRate', width: 74, render: (v: number) => fmtPct(v) },
+            { title: '平均延迟', width: 80, render: (_: any, r: any) => fmtMs(r.latency?.avg) },
+            { title: 'P95', width: 60, render: (_: any, r: any) => r.latency?.p95 ? fmtMs(r.latency.p95) : '-' },
+            { title: 'TTFT', width: 60, render: (_: any, r: any) => fmtMs(r.ttft?.avg) },
+            { title: 'QPS', dataIndex: 'qps', width: 54, render: (v: number) => fmtNum(v, 2) },
+            { title: 'RPM', dataIndex: 'rpm', width: 60, render: (v: number) => fmtNum(v, 2) },
+            { title: 'Prompt', width: 56, render: (_: any, r: any) => fmtInt(r.tokens?.prompt) },
+            { title: 'Completion', width: 70, render: (_: any, r: any) => fmtInt(r.tokens?.completion) },
+            { title: '成本', width: 60, render: (_: any, r: any) => fmtCost(r.tokens?.cost) },
           ] as any}
-          scroll={{ x: 1400 }}
         />
       </div>
 
@@ -155,9 +154,9 @@ export default function StressReportView({ aggregate, models, live, config }: {
             columns={[
               { title: '次数', dataIndex: 'count', width: 80 },
               { title: '状态码', dataIndex: 'statuses', width: 150, render: (v: number[]) => (v || []).map(s => <Tag key={s} color={s === 200 ? 'orange' : 'red'}>{s === 0 ? '网络' : s}</Tag>) },
-              { title: '模型', dataIndex: 'models', width: 180, render: (v: string[]) => (v || []).map(m => <Tag key={m}>{m}</Tag>) },
-              { title: '消息', dataIndex: 'message', render: (v: string) => <Tooltip title={v}><span className="small-mono">{truncate(v, 160)}</span></Tooltip> },
-            ]}
+              { title: '模型', dataIndex: 'models', width: 180, render: (v: string[]) => <Space size={[4, 4]} wrap>{(v || []).map(m => <Tag key={m}>{m}</Tag>)}</Space> },
+              { title: '消息', dataIndex: 'message', width: 420, autoFit: false, render: (v: string) => <Tooltip title={v}><span className="small-mono">{truncate(v, 160)}</span></Tooltip> },
+            ] as any}
           />
         ) : <span className="muted">无错误</span>}
       </div>
@@ -171,7 +170,7 @@ export default function StressReportView({ aggregate, models, live, config }: {
             pagination={false}
             dataSource={live.recent}
             columns={[
-              { title: '模型', dataIndex: 'model', width: 170 },
+              { title: '模型', dataIndex: 'model', width: 170, ellipsis: true },
               {
                 title: '响应模型', width: 170,
                 render: (_: any, r: any) => <ResponseModelCell requested={r.model} models={[r.responseModel]} />,
@@ -187,8 +186,8 @@ export default function StressReportView({ aggregate, models, live, config }: {
               { title: 'TTFT', width: 90, render: (_: any, r: any) => fmtMs(r.ttftMs) },
               { title: 'Token', width: 100, render: (_: any, r: any) => `${r.promptTokens}/${r.completionTokens}` },
               { title: '开始', width: 100, render: (_: any, r: any) => fmtTime(r.startedAt) },
-              { title: '错误/预览', render: (_: any, r: any) => r.ok ? <span className="muted">{truncate(r.outputPreview, 80)}</span> : <span style={{ color: '#dc2626' }}>{truncate(r.errorMessage, 100)}</span> },
-            ]}
+              { title: '错误/预览', width: 350, autoFit: false, render: (_: any, r: any) => r.ok ? <span className="muted">{truncate(r.outputPreview, 80)}</span> : <span style={{ color: '#dc2626' }}>{truncate(r.errorMessage, 100)}</span> },
+            ] as any}
           />
         </div>
       )}

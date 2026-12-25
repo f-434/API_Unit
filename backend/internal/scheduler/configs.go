@@ -53,7 +53,9 @@ func BuildRunConfig(st *store.Store, manager *engine.Manager, kind model.RunKind
 				if err := json.Unmarshal(raw, &base); err != nil {
 					return nil, fmt.Errorf("模块默认配置解析失败: %w", err)
 				}
-				mergeOverride(base, override)
+				clean, targetOpts := splitOverride(override)
+				mergeOverride(base, clean)
+				applyTargetOptions(kind, base, targetOpts)
 				return json.Marshal(base)
 			}
 		}
@@ -157,8 +159,103 @@ func BuildRunConfig(st *store.Store, manager *engine.Manager, kind model.RunKind
 	if err := json.Unmarshal(raw, &base); err != nil {
 		return nil, err
 	}
-	mergeOverride(base, override)
+	clean, targetOpts := splitOverride(override)
+	mergeOverride(base, clean)
+	applyTargetOptions(kind, base, targetOpts)
 	return json.Marshal(base)
+}
+
+// splitOverride 拆出前端为单目标快捷配置提供的 targetOptions；
+// 兼容旧调用方：没有该字段时原样返回 override。
+func splitOverride(override map[string]any) (map[string]any, map[string]any) {
+	if override == nil {
+		return nil, nil
+	}
+	raw, ok := override["targetOptions"]
+	if !ok {
+		return override, nil
+	}
+	opts, _ := raw.(map[string]any)
+	clean := make(map[string]any, len(override))
+	for k, v := range override {
+		if k != "targetOptions" {
+			clean[k] = v
+		}
+	}
+	return clean, opts
+}
+
+// applyTargetOptions 把快捷配置里的单目标选项应用到生成的目标配置上。
+// 这些选项对应手动测试页中每个目标的协议、认证方式、探针接口与模型参数。
+func applyTargetOptions(kind model.RunKind, base, opts map[string]any) {
+	if len(opts) == 0 || base == nil {
+		return
+	}
+	str := func(key string) string {
+		v, ok := opts[key]
+		if !ok || v == nil {
+			return ""
+		}
+		s, ok := v.(string)
+		if !ok {
+			return ""
+		}
+		return strings.TrimSpace(s)
+	}
+	targets, _ := base["targets"].([]any)
+	setAll := func(key, value string) {
+		if value == "" {
+			return
+		}
+		for _, item := range targets {
+			if m, ok := item.(map[string]any); ok {
+				m[key] = value
+			}
+		}
+	}
+	switch kind {
+	case model.KindCacheHit, model.KindTokenAudit:
+		setAll("protocol", str("protocol"))
+	case model.KindClaudeSignature:
+		setAll("authMode", str("authMode"))
+	case model.KindAuthenticity:
+		setAll("protocol", str("protocol"))
+		setAll("authMode", str("authMode"))
+		setAll("apiStyle", str("apiStyle"))
+		setAll("apiVersion", str("apiVersion"))
+	case model.KindImageDetection:
+		setAll("protocol", str("protocol"))
+		kindOpt := str("modelKind")
+		sizeOpt := str("size")
+		if kindOpt == "auto" {
+			kindOpt = ""
+		}
+		if sizeOpt == "auto" {
+			sizeOpt = ""
+		}
+		if kindOpt == "" && sizeOpt == "" {
+			return
+		}
+		for _, item := range targets {
+			t, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			models, _ := t["models"].([]any)
+			for _, mi := range models {
+				m, ok := mi.(map[string]any)
+				if !ok {
+					continue
+				}
+				if kindOpt != "" {
+					m["kind"] = kindOpt
+				}
+				if sizeOpt != "" {
+					m["size"] = sizeOpt
+				}
+			}
+		}
+	}
 }
 
 // mergeOverride 深度合并用户覆盖参数；目标与模型仍由定时任务的目标选择控制。

@@ -12,7 +12,7 @@ import { api } from '../api'
 import { PageHeader } from '../components/common'
 import { ModelMultiSelect, TargetSelect, useTargets } from '../components/TargetModel'
 import { fmtDuration, fmtTime, kindLabel } from '../format'
-import { ScheduleModuleConfig, pruneHiddenFields, type ModuleConfigContext } from '../components/ScheduleModuleConfigs'
+import { ScheduleModuleConfig, pruneHiddenFields, validateModuleConfig, type ModuleConfigContext } from '../components/ScheduleModuleConfigs'
 import { isAuthenticityHostedReady } from '../authenticity'
 import { visibleModuleKinds } from '../moduleCatalog'
 import type { Kind, ScheduledTask } from '../types'
@@ -123,6 +123,7 @@ export default function Schedules() {
       attacks: [],
       tokenizerStrategies: meta?.tokenizerStrategies || [],
       targets: targets.map(t => ({ id: t.id, name: t.name })),
+      mathTasks: authConfig?.mathTasks || [],
       // 定时任务默认值与手动新建页保持一致：跟随设置页里的默认启用 / 在线验签 Key / Advisor 默认参数。
       moduleDefaults: {
         authenticity: authenticityDefaults,
@@ -189,15 +190,13 @@ export default function Schedules() {
       return message.error('已启用工具调用，但设置中尚未配置 MCP / 证明页，请先到“设置 → 模型真实性 / 工具调用”完成配置')
     }
     for (const kind of v.modules as string[]) {
-      if (moduleErrors[kind]) return message.error(`${moduleTitle(kind)}：${moduleErrors[kind]}`)
+      const err = moduleErrors[kind] || validateModuleConfig(kind, moduleConfigs[kind])
+      if (err) return message.error(`${moduleTitle(kind)}：${err}`)
     }
     const configsPayload: Record<string, any> = {}
     for (const kind of v.modules as string[]) {
-      const cfg = moduleConfigs[kind]
-      if (cfg && typeof cfg === 'object' && Object.keys(cfg).length > 0) {
-        const cleaned = pruneHiddenFields(kind, cfg, configCtx)
-        if (cleaned && Object.keys(cleaned).length > 0) configsPayload[kind] = cleaned
-      }
+      const cleaned = pruneHiddenFields(kind, moduleConfigs[kind], configCtx)
+      if (cleaned && Object.keys(cleaned).length > 0) configsPayload[kind] = cleaned
     }
     const payload = {
       name: v.name,

@@ -144,7 +144,7 @@ export default function History() {
 
   const columns = useMemo(() => [
     {
-      title: '测试名称 / ID', key: 'identity', width: 250,
+      title: '测试名称 / ID', key: 'identity', width: 176, autoFit: false,
       render: (_: any, row: HistoryRow) => {
         if (row.type === 'group' && row.group) {
           return (
@@ -159,42 +159,42 @@ export default function History() {
       },
     },
     {
-      title: '测试类型', key: 'source', width: 110,
+      title: '测试类型', key: 'source', width: 68,
       render: (_: any, row: HistoryRow) => row.type === 'group'
         ? <Tag color="blue" style={{ marginInlineEnd: 0 }}>批量测试</Tag>
         : sourceTag(row.run!),
     },
     {
-      title: '测试项目', key: 'kind', width: 160,
+      title: '测试项目', key: 'kind', width: 96,
       render: (_: any, row: HistoryRow) => row.type === 'group' && row.group
         ? <Space size={4} wrap>{uniqueKinds(row.group.runs).map(k => <Tag key={k}>{kindLabel(k)}</Tag>)}</Space>
         : <KindTag kind={row.run!.kind} />,
     },
     {
-      title: '上游', key: 'targets', width: 200,
+      title: '上游', key: 'targets', width: 95,
       render: (_: any, row: HistoryRow) => <TargetTags targets={row.type === 'group' && row.group ? uniqueTargets(row.group.runs) : (row.run!.summary?.targets || [])} />,
     },
     {
-      title: '状态', key: 'status', width: 95,
+      title: '状态', key: 'status', width: 64,
       render: (_: any, row: HistoryRow) => row.type === 'group' && row.group
         ? <StatusTag status={quickGroupStatus(row.group.runs)} />
         : <StatusTag status={row.run!.status} />,
     },
     {
-      title: '模型', key: 'models', width: 220,
+      title: '模型', key: 'models', width: 140,
       render: (_: any, row: HistoryRow) => {
         const models = row.type === 'group' && row.group ? uniqueModels(row.group.runs) : (row.run!.summary?.models || [])
-        return <>{models.slice(0, 3).map(m => <Tag key={m}>{m}</Tag>)}{models.length > 3 && <span className="muted">等 {models.length} 个</span>}</>
+        return <Space size={[4, 4]} wrap>{models.slice(0, 3).map(m => <Tag key={m}>{m}</Tag>)}{models.length > 3 && <span className="muted">等 {models.length} 个</span>}</Space>
       },
     },
     {
-      title: '请求', key: 'total', width: 85,
+      title: '请求', key: 'total', width: 72,
       render: (_: any, row: HistoryRow) => row.type === 'group' && row.group
         ? row.group.runs.reduce((n, r) => n + Number(r.summary?.total || 0), 0)
         : (row.run!.summary?.total ?? 0),
     },
     {
-      title: '成功率', key: 'successRate', width: 95,
+      title: '成功率', key: 'successRate', width: 74,
       render: (_: any, row: HistoryRow) => {
         if (row.type === 'group' && row.group) {
           let total = 0
@@ -209,21 +209,16 @@ export default function History() {
       },
     },
     {
-      title: 'QPS', key: 'qps', width: 100,
+      title: 'QPS / RPM', key: 'qps', width: 88,
       render: (_: any, row: HistoryRow) => {
         if (row.type === 'group') return '-'
-        return (row.run!.summary?.qps ?? 0).toFixed(2)
+        const r = row.run!
+        const qps = (r.summary?.qps ?? 0).toFixed(2)
+        return r.kind === 'stress' ? `${qps} / ${(r.summary?.rpm ?? 0).toFixed(2)}` : qps
       },
     },
     {
-      title: 'RPM', key: 'rpm', width: 85,
-      render: (_: any, row: HistoryRow) => {
-        if (row.type === 'group') return '-'
-        return row.run!.kind === 'stress' ? (row.run!.summary?.rpm ?? 0).toFixed(2) : '-'
-      },
-    },
-    {
-      title: '耗时', key: 'duration', width: 100,
+      title: '耗时', key: 'duration', width: 58,
       render: (_: any, row: HistoryRow) => {
         if (row.type === 'group' && row.group) {
           return fmtDuration(row.group.runs.reduce((n, r) => n + Number(r.summary?.elapsedMs || r.durationMs || 0), 0))
@@ -232,11 +227,14 @@ export default function History() {
       },
     },
     {
-      title: '创建时间', dataIndex: 'createdAt', width: 170,
-      render: (v: number) => <span className="muted">{fmtTime(v)}</span>,
+      title: '创建时间', dataIndex: 'createdAt', width: 124,
+      render: (v: number) => {
+        const full = fmtTime(v)
+        return <span className="muted" title={full}>{full.length > 16 ? full.slice(5, 16) : full}</span>
+      },
     },
     {
-      title: '操作', key: 'actions', width: 130,
+      title: '操作', key: 'actions', width: 74,
       render: (_: any, row: HistoryRow) => {
         if (row.type === 'group' && row.group) {
           const open = expandedKeys.includes(row.key)
@@ -288,7 +286,6 @@ export default function History() {
           loading={isLoading}
           dataSource={pageEntries}
           columns={columns as any}
-          scroll={{ x: 1780 }}
           expandable={{
             expandedRowKeys: expandedKeys,
             onExpandedRowsChange: keys => setExpandedKeys((keys as any[]).map(String)),
@@ -306,7 +303,6 @@ export default function History() {
                     pagination={false}
                     dataSource={nestedRows}
                     columns={nestedColumns as any}
-                    scroll={{ x: 1620 }}
                     onRow={(item: HistoryRow) => ({
                       onClick: () => item.run && navigate(`/runs/${item.run.id}`),
                       style: { cursor: 'pointer' },

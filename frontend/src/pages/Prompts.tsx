@@ -224,13 +224,13 @@ export default function Prompts() {
   }
 
   const columns = [
-    { title: '名称', dataIndex: 'name', width: 190, render: (v: string, r: Prompt) => <Space><b>{v}</b>{r.builtin && <Tag color="blue">内置</Tag>}</Space> },
-    { title: '分类', dataIndex: 'category', width: 110, render: (v: string) => <Tag>{v}</Tag> },
-    { title: '内容', dataIndex: 'content', render: (v: string) => <EllipsisText text={v} width={380} /> },
-    { title: '本地 Token', key: 'overrides', width: 210, render: (_: any, r: Prompt) => overrideCell(r) },
+    { title: '名称', dataIndex: 'name', width: 180, render: (v: string, r: Prompt) => <Space size={4} wrap><b>{v}</b>{r.builtin && <Tag color="blue">内置</Tag>}</Space> },
+    { title: '分类', dataIndex: 'category', width: 96, render: (v: string) => <Tag>{v}</Tag> },
+    { title: '内容', dataIndex: 'content', width: 360, autoFit: false, render: (v: string) => <EllipsisText text={v} width={330} /> },
+    { title: '本地 Token', key: 'overrides', width: 200, render: (_: any, r: Prompt) => overrideCell(r) },
     { title: '更新', dataIndex: 'updatedAt', width: 170, render: (v: number) => <span className="muted">{fmtTime(v)}</span> },
     {
-      title: '操作', width: 100,
+      title: '操作', width: 96,
       render: (_: any, r: Prompt) => (
         <Space size={2}>
           <Button size="small" type="text" icon={<EditOutlined />} title="编辑提示词" onClick={() => openEdit(r)} />

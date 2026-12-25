@@ -58,7 +58,8 @@ function Shell({ children }: { children: ReactNode }) {
     queryKey: ["authStatus"],
     queryFn: api.authStatus,
   });
-  const wide = location.pathname.startsWith("/runs");
+  const wide = ["/runs", "/targets", "/prompts", "/schedules", "/settings"]
+    .some(prefix => location.pathname === prefix || location.pathname.startsWith(prefix + "/"));
 
   const logout = async () => {
     await api.logout();
