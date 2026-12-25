@@ -526,7 +526,7 @@ func (r *runner) doGeminiGeneration(ctx context.Context, j job, phase string) (p
 	}
 	pr.Checks = append(pr.Checks, CheckDetail{Name: "图片提取", Status: StatusPass, Detail: fmt.Sprintf("%d 字节", len(imgBytes))})
 
-	image, ok := r.finishImage(ctx, &pr, token, phase, imgBytes, "", j.model.Size, "", "auto")
+	image, ok := r.finishImage(ctx, &pr, token, phase, imgBytes, "", j.model.Size, r.cfg.OutputFormat, "auto")
 	if !ok {
 		return pr, imgBytes
 	}
@@ -577,7 +577,7 @@ func (r *runner) doGeminiEdit(ctx context.Context, j job, phase string, state *m
 	}
 	pr.Checks = append(pr.Checks, CheckDetail{Name: "图片提取", Status: StatusPass, Detail: fmt.Sprintf("%d 字节", len(imgBytes))})
 
-	image, ok := r.finishImage(ctx, &pr, token, phase, imgBytes, "", j.model.Size, "", "auto")
+	image, ok := r.finishImage(ctx, &pr, token, phase, imgBytes, "", j.model.Size, r.cfg.OutputFormat, "auto")
 	if !ok {
 		return pr
 	}

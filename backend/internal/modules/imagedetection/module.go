@@ -450,12 +450,12 @@ func notes(cfg *Config, settings Settings, settingsErr error) []string {
 	}
 	if cfg.Signature.Online {
 		if strings.TrimSpace(settings.APIKey) == "" {
-			out = append(out, "本次已启用在线验签，但未配置 OpenAI API Key；报告只展示本地结果和在线校验入口。请在「生图检测」页面底部配置 Key 后重新运行。")
+			out = append(out, "本次已启用在线验签，但未配置 OpenAI API Key；报告只展示本地结果和在线校验入口。请在生图检测配置中填写 Key 后重新运行。")
 		} else {
 			out = append(out, "在线验签调用 OpenAI /v1/content_provenance_checks，同时返回 C2PA 与 SynthID 结果；该接口只能识别其支持的来源信号，not_detected 不代表图片一定不是 AI 生成。")
 		}
 	} else {
-		out = append(out, "本次未启用在线验签；可使用每张图片旁的 Adobe / OpenAI / Azure 在线校验入口手动确认两类签名。")
+		out = append(out, "本次未启用在线验签；可使用页面底部的 Adobe / OpenAI / Azure 在线核验入口手动确认两类签名。")
 	}
 	if settingsErr != nil {
 		out = append(out, "读取在线验签配置失败，已使用默认值: "+settingsErr.Error())

@@ -15,7 +15,7 @@ import TestProjectCard from '../components/TestProjectCard'
 import { fmtDuration, fmtTime, kindLabel } from '../format'
 import { pruneHiddenFields, validateModuleConfig, type ModuleConfigContext } from '../components/ScheduleModuleConfigs'
 import { isAuthenticityHostedReady } from '../authenticity'
-import { useModuleRegistry } from '../moduleCatalog'
+import { RETIRED_KINDS, useModuleRegistry } from '../moduleCatalog'
 import type { Kind, ScheduledTask } from '../types'
 
 interface TargetRow {
@@ -155,7 +155,8 @@ export default function Schedules() {
       : [emptyRow()])
     setModuleConfigs(task.moduleConfigs ? JSON.parse(JSON.stringify(task.moduleConfigs)) : {})
     setModuleErrors({})
-    setSelectedModules(task.modules || [])
+    // 已下线的测试项目不再出现在卡片列表中，编辑旧任务时一并移除。
+    setSelectedModules((task.modules || []).filter(k => !RETIRED_KINDS.has(k)))
     form.resetFields()
     form.setFieldsValue({
       name: task.name,

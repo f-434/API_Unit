@@ -402,7 +402,7 @@ export function pruneHiddenFields(kind: string, value: Record<string, any> | und
   const fields = MODULE_FIELDS[kind]
   if (!fields) return value
   const input = value || {}
-  const get = makeGetter(input, fields, ctx.moduleDefaults?.[kind])
+  const get = moduleGetter(kind, input, fields, ctx.moduleDefaults?.[kind])
   const removed = new Set<string>()
   for (const f of fields) {
     if (f.when && !f.when(get, ctx)) removed.add(f.path)
@@ -475,6 +475,16 @@ function makeGetter(value: Record<string, any>, fields: FieldDef[], defaults?: R
     if (dynamic !== undefined) return dynamic
     return fieldDefaults.get(path)
   }
+}
+
+// 兼容旧缓存命中配置：旧配置没有 autoPrompt 字段，若已经填写了自定义
+// systemPrompt，则视为关闭自动长前缀，避免编辑保存时被默认值覆盖删除。
+function moduleGetter(kind: string, value: Record<string, any>, fields: FieldDef[], defaults?: Record<string, any>) {
+  const get = makeGetter(value, fields, defaults)
+  if (kind === 'cache_hit' && value.autoPrompt === undefined && String(value.systemPrompt || '').trim() !== '') {
+    return (path: string) => (path === 'autoPrompt' ? false : get(path))
+  }
+  return get
 }
 
 function renderField(field: FieldDef, get: (path: string) => any, ctx: ModuleConfigContext, onChange: (v: any) => void) {
@@ -771,7 +781,7 @@ export function ScheduleModuleConfig({
   }
   const defaults = ctx.moduleDefaults?.[kind]
   const val = value || {}
-  const get = makeGetter(val, fields, defaults)
+  const get = moduleGetter(kind, val, fields, defaults)
   const fieldMap = new Map(fields.map(f => [f.path, f]))
   const sections = MODULE_SECTIONS[kind] || []
   const claimed = new Set<string>()

@@ -254,6 +254,7 @@ func (s *Server) handleQuickStart(w http.ResponseWriter, r *http.Request) {
 	}
 	targetID := ""
 	cleanupTarget := false
+	pendingFamilyUpdate := ""
 	if savedTarget != nil {
 		targetID = savedTarget.ID
 		if nextFamily := strings.TrimSpace(req.TokenFamily); nextFamily != "" {
@@ -263,10 +264,7 @@ func (s *Server) handleQuickStart(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if family != savedTarget.TokenFamily {
-				if err := s.store.UpdateTargetTokenFamily(savedTarget.ID, family); err != nil {
-					apiError(w, http.StatusInternalServerError, "更新上游 Token 口径失败: "+err.Error())
-					return
-				}
+				pendingFamilyUpdate = family
 			}
 		}
 	} else {
@@ -332,6 +330,18 @@ func (s *Server) handleQuickStart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		plans = append(plans, quickRunPlan{kind: kind, raw: raw, run: run})
+	}
+
+	// 只在全部配置校验与运行记录创建成功后再回写已保存上游的 Token 口径，
+	// 避免请求失败时留下半更新状态。
+	if pendingFamilyUpdate != "" && savedTarget != nil {
+		if err := s.store.UpdateTargetTokenFamily(savedTarget.ID, pendingFamilyUpdate); err != nil {
+			for _, p := range plans {
+				_ = s.store.DeleteRun(p.run.ID)
+			}
+			apiError(w, http.StatusInternalServerError, "更新上游 Token 口径失败: "+err.Error())
+			return
+		}
 	}
 
 	cleanupTarget = false

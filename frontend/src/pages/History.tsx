@@ -48,10 +48,6 @@ export default function History() {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const { items: moduleItems } = useModuleRegistry()
-  const kindOptions = useMemo(
-    () => moduleItems.map(item => ({ value: item.kind, label: item.title })),
-    [moduleItems],
-  )
   const [kind, setKind] = useState<string>()
   const [status, setStatus] = useState<string>()
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all')
@@ -80,6 +76,19 @@ export default function History() {
       return items?.some(r => r.status === 'running' || r.status === 'queued') ? 4000 : false
     },
   })
+
+  // 当前注册模块 + 历史记录里仍存在的已下线类型，保证旧记录也能筛选。
+  const kindOptions = useMemo(() => {
+    const opts = moduleItems.map(item => ({ value: item.kind as string, label: item.title }))
+    const seen = new Set(opts.map(o => o.value))
+    for (const run of (data?.items || []) as RunRow[]) {
+      if (!seen.has(run.kind)) {
+        seen.add(run.kind)
+        opts.push({ value: run.kind, label: kindLabel(run.kind) })
+      }
+    }
+    return opts
+  }, [moduleItems, data])
 
   const del = useMutation({
     mutationFn: (id: string) => api.deleteRun(id),

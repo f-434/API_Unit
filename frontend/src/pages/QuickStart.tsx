@@ -85,10 +85,10 @@ export default function QuickStart() {
 
   // 直接通过 ?target= 进入但目标已不存在时，清空失效选择。
   useEffect(() => {
-    if (savedTargetId && targets.length > 0 && !targets.some(t => t.id === savedTargetId)) {
+    if (savedTargetId && !targetsLoading && !targets.some(t => t.id === savedTargetId)) {
       setSavedTargetId(undefined)
     }
-  }, [savedTargetId, targets])
+  }, [savedTargetId, targets, targetsLoading])
 
   // 选中已保存上游时把 URL 输入框回填为该上游的 URL。
   useEffect(() => {

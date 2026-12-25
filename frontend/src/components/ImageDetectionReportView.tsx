@@ -137,7 +137,7 @@ function SignatureBlock({ image }: { image: ImageDetectionImage }) {
           type="warning"
           showIcon
           message="在线验签未配置"
-          description="可在「生图检测」页面底部保存 OpenAI API Key 后自动同时校验 C2PA 与 SynthID；也可以使用下方按钮手动上传图片。"
+          description="可在生图检测配置中保存 OpenAI API Key 后自动同时校验 C2PA 与 SynthID；也可以使用页面底部的在线核验入口手动上传图片。"
         />
       )}
       {online?.status === 'error' && (
