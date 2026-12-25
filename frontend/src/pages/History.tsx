@@ -175,16 +175,14 @@ export default function History() {
 
   const columns = useMemo(() => [
     {
-      title: '名称 / 来源', key: 'identity', width: 260, autoFit: false,
+      title: '名称', key: 'identity', width: 260, autoFit: false,
       render: (_: any, r: RunRow) => {
         const isBatch = r.source === 'quick_start'
-        const title = r.batchId ? `${r.batchName || '批量测试'} · ${r.batchId}` : r.id
+        const title = r.batchId ? `${r.batchName || '快速测试'} · ${r.batchId}` : r.id
         return (
           <div className="history-cell-title" style={{ minWidth: 0 }}>
             <span className="small-mono history-name" title={title} style={{ fontWeight: 500 }}>{r.id}</span>
-            {isBatch
-              ? <Tag color="blue" style={{ marginInlineEnd: 0 }}>批量</Tag>
-              : <Tag style={{ marginInlineEnd: 0 }}>单次</Tag>}
+            {isBatch && <Tag color="blue" style={{ marginInlineEnd: 0 }}>快速</Tag>}
           </div>
         )
       },
@@ -304,7 +302,7 @@ export default function History() {
             onChange={v => setSourceFilter(v as SourceFilter)}
             options={[
               { value: 'all', label: '全部' },
-              { value: 'batch', label: '批量测试' },
+              { value: 'batch', label: '快速测试' },
               { value: 'single', label: '单次测试' },
             ]}
           />
@@ -344,7 +342,7 @@ export default function History() {
           <span>共 <b>{filteredRuns.length}</b> 条记录</span>
           {sourceFilter === 'all' ? (
             <>
-              <span>批量 <b>{batchCount}</b></span>
+              <span>快速 <b>{batchCount}</b></span>
               <span>单次 <b>{singleCount}</b></span>
             </>
           ) : (
