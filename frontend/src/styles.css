@@ -231,6 +231,12 @@ a { color: var(--primary); }
 .scroll-table .ant-table-cell { overflow-wrap: anywhere; }
 .scroll-table .ant-table-cell-ellipsis { overflow-wrap: normal; }
 .ant-tag { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+/* 多选下拉：已选项单行展示不换行，右侧提供一键清空按钮 */
+.ant-select-multiple .ant-select-selection-overflow { flex-wrap: nowrap; overflow: hidden; }
+.ant-select-multiple .ant-select-selection-overflow-item { flex: 0 0 auto; }
+.ant-select-multiple .ant-select-clear { opacity: .55; }
+.ant-select-multiple:hover .ant-select-clear,
+.ant-select-multiple.ant-select-focused .ant-select-clear { opacity: 1; }
 .ant-descriptions-item-content { overflow-wrap: anywhere; word-break: break-word; }
 .scroll-table .ant-table-content,
 .scroll-table .ant-table-body {
@@ -280,13 +286,11 @@ body.col-resizing .col-resizer::after { background: #1677ff; }
 body.col-resizing { cursor: col-resize; user-select: none; }
 .ant-card { box-shadow: none; }
 
-/* Bottom-left circular navigation for secondary entries. */
+/* Header circular navigation for secondary entries. */
 .corner-nav-trigger.ant-btn {
-  position: fixed; left: 20px; bottom: 20px; z-index: 900;
-  width: 48px; height: 48px; min-width: 48px; padding: 0;
-  border-radius: 50%; background: var(--surface); border: 1px solid var(--border-strong);
-  box-shadow: 0 2px 8px rgba(15, 23, 42, .08); color: var(--text-1);
-  display: grid; place-items: center;
+  width: 32px; height: 32px; min-width: 32px; padding: 0;
+  border-radius: 50%; background: var(--surface); border: 1px solid var(--border);
+  color: var(--text-2); display: grid; place-items: center;
 }
 .corner-nav-trigger.ant-btn:hover { color: var(--primary); border-color: var(--primary-border); background: var(--surface); }
 .corner-nav-trigger.ant-btn:focus-visible { outline: 2px solid #4080ff; outline-offset: 2px; }

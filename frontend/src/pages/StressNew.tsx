@@ -116,7 +116,7 @@ export default function StressNew() {
         <div className="panel">
           <div className="panel-title">2. 请求参数</div>
           <Form.Item name="promptIds" label="提示词轮换（可选）">
-            <Select mode="multiple" allowClear placeholder="从提示词库选择" options={(prompts?.items || []).map(p => ({ value: p.id, label: p.name }))} />
+            <Select mode="multiple" allowClear maxTagCount="responsive" placeholder="从提示词库选择" options={(prompts?.items || []).map(p => ({ value: p.id, label: p.name }))} />
           </Form.Item>
           <Row gutter={[14, 6]}>
             <Col xs={24} lg={12}>

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -232,7 +233,7 @@ func (s *Server) handleQuickStart(w http.ResponseWriter, r *http.Request) {
 	}
 	batchName := name
 	if batchName == "" {
-		batchName = fmt.Sprintf("批量测试 · %s · %s", sourceName, time.Now().Format("01-02 15:04"))
+		batchName = fmt.Sprintf("快速测试 · %s · %s", sourceName, time.Now().Format("01-02 15:04"))
 	}
 	seenModels := map[string]bool{}
 	models := make([]string, 0, len(req.Models))
@@ -361,12 +362,20 @@ func (s *Server) handleQuickStart(w http.ResponseWriter, r *http.Request) {
 func (s *Server) executeQuickBatch(targetID string, plans []quickRunPlan) {
 	go func() {
 		defer s.store.RemoveTransientTarget(targetID)
+		// 同一批次的测试同时启动，不再等待前一个项目结束。
+		var wg sync.WaitGroup
 		for _, plan := range plans {
-			if !s.waitQuickStart(plan) {
-				continue
-			}
-			s.waitQuickRunTerminal(plan.run.ID)
+			plan := plan
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if !s.waitQuickStart(plan) {
+					return
+				}
+				s.waitQuickRunTerminal(plan.run.ID)
+			}()
 		}
+		wg.Wait()
 	}()
 }
 

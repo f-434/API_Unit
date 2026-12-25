@@ -369,6 +369,8 @@ export default function QuickStart() {
                   >
                     <Select
                       mode="tags"
+                      allowClear
+                      maxTagCount="responsive"
                       tokenSeparators={[',', ' ', '\n']}
                       options={activeModelOptions}
                       placeholder="选择或手动输入模型，可多选"

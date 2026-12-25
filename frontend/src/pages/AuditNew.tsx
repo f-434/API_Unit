@@ -343,7 +343,7 @@ export default function AuditNew() {
             </Space>
           </div>
           <Form.Item name="promptIds" label="审计提示词" rules={[{ required: true, message: '请选择提示词' }]}>
-            <Select mode="multiple" allowClear placeholder="从提示词库选择" options={(prompts?.items || []).map(p => ({ value: p.id, label: `${p.name}（${p.content.length} 字）` }))} />
+            <Select mode="multiple" allowClear maxTagCount="responsive" placeholder="从提示词库选择" options={(prompts?.items || []).map(p => ({ value: p.id, label: `${p.name}（${p.content.length} 字）` }))} />
           </Form.Item>
 
           {selectedPrompts.length > 0 && (

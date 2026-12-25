@@ -86,6 +86,7 @@ export function ModelMultiSelect({ targetId, value, onChange, placeholder }: {
       <Space.Compact style={{ width: '100%' }}>
         <Select
           mode="tags"
+          allowClear
           size="middle"
           maxTagCount="responsive"
           value={value}

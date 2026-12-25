@@ -6,12 +6,14 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"apiunit/internal/config"
 	"apiunit/internal/engine"
 	"apiunit/internal/model"
+	"apiunit/internal/modules/cachehit"
 	"apiunit/internal/modules/stress"
 	"apiunit/internal/protocol"
 	"apiunit/internal/secret"
@@ -306,5 +308,102 @@ func TestQuickStartWithSavedTarget(t *testing.T) {
 	}
 	if strings.Contains(finished.Config, "sk-saved-key") || !strings.Contains(finished.Config, saved.ID) {
 		t.Fatalf("saved target quick run config unexpected: %s", finished.Config)
+	}
+}
+
+func TestQuickStartBatchStartsConcurrently(t *testing.T) {
+	var arrived int32
+	var timedOut int32
+	both := make(chan struct{})
+	var once atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&arrived, 1)
+		if n >= 2 && once.CompareAndSwap(false, true) {
+			close(both)
+		}
+		if n == 1 {
+			select {
+			case <-both:
+			case <-time.After(1200 * time.Millisecond):
+				atomic.StoreInt32(&timedOut, 1)
+			}
+		} else {
+			<-both
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-batch","model":"mock-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}}`))
+	}))
+	defer upstream.Close()
+
+	dir := t.TempDir()
+	box, err := secret.LoadOrCreate(filepath.Join(dir, "secret.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "apiunit.db"), box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cfg := &config.Config{DataDir: dir, WebDir: dir, MaxConcurrentRuns: 1, MaxBodyBytes: 8 << 20}
+	manager := engine.NewManager(st, protocol.NewClient(), tokens.New(dir, true), 1)
+	manager.Register(stress.New(st))
+	manager.Register(cachehit.New(st))
+	apiSrv := httptest.NewServer(New(cfg, st, manager, tokens.New(dir, true), protocol.NewClient(), box).Router())
+	defer apiSrv.Close()
+
+	var startResp struct {
+		BatchName string `json:"batchName"`
+		Runs      []struct {
+			ID   string        `json:"id"`
+			Kind model.RunKind `json:"kind"`
+		} `json:"runs"`
+	}
+	if code := doJSON(t, http.MethodPost, apiSrv.URL+"/api/quick-start", map[string]any{
+		"baseUrl": upstream.URL, "apiKey": "sk-batch",
+		"models":  []string{"mock-model"},
+		"modules": []string{"stress", "cache_hit"},
+		"moduleConfigs": map[string]any{
+			"stress": map[string]any{
+				"request": map[string]any{"stream": false, "prompt": "hi", "maxTokens": 16},
+				"load":    map[string]any{"mode": "fixed", "totalRequests": 1, "concurrency": 1},
+			},
+			"cache_hit": map[string]any{
+				"apiStyle": "chat", "count": 1, "concurrency": 1, "warmup": false,
+				"userPrompt": "hi", "maxOutputTokens": 16,
+			},
+		},
+	}, &startResp); code != http.StatusCreated {
+		t.Fatalf("quick start HTTP %d body=%+v", code, startResp)
+	}
+	if len(startResp.Runs) != 2 {
+		t.Fatalf("runs = %+v", startResp.Runs)
+	}
+	if !strings.HasPrefix(startResp.BatchName, "快速测试 · ") {
+		t.Fatalf("batch name = %q", startResp.BatchName)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	batchNames := map[string]bool{}
+	for _, r := range startResp.Runs {
+		for time.Now().Before(deadline) {
+			run, err := st.GetRun(r.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if run.Status == model.StatusCompleted || run.Status == model.StatusFailed {
+				if run.Status != model.StatusCompleted {
+					t.Fatalf("run %s status=%s error=%s", run.ID, run.Status, run.Error)
+				}
+				batchNames[run.BatchName] = true
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if len(batchNames) != 1 || !batchNames[startResp.BatchName] {
+		t.Fatalf("same batch should share one name: %v", batchNames)
+	}
+	if atomic.LoadInt32(&timedOut) != 0 {
+		t.Fatal("同一批次的测试应当同时启动，而不是等待前一个结束")
 	}
 }

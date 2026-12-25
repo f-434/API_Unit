@@ -187,10 +187,17 @@ export default function History() {
       title: '名称', key: 'identity', width: 260, autoFit: false,
       render: (_: any, r: RunRow) => {
         const isBatch = r.source === 'quick_start'
+        const displayName = isBatch ? (r.batchName || '快速测试') : r.id
         const title = r.batchId ? `${r.batchName || '快速测试'} · ${r.batchId}` : r.id
         return (
           <div className="history-cell-title" style={{ minWidth: 0 }}>
-            <span className="small-mono history-name" title={title} style={{ fontWeight: 500 }}>{r.id}</span>
+            <span
+              className={`history-name${isBatch ? '' : ' small-mono'}`}
+              title={title}
+              style={{ fontWeight: 500 }}
+            >
+              {displayName}
+            </span>
             {isBatch && <Tag color="blue" style={{ marginInlineEnd: 0 }}>快速</Tag>}
           </div>
         )

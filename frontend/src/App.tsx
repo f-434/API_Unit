@@ -94,6 +94,7 @@ function Shell({ children }: { children: ReactNode }) {
             <span className="name">API Unit</span>
           </button>
           <div className="right">
+            <CornerNav />
             {auth?.authEnabled ? (
               <Tag color="green">已启用访问密码</Tag>
             ) : (
@@ -122,7 +123,6 @@ function Shell({ children }: { children: ReactNode }) {
           </div>
         </Content>
       </Layout>
-      <CornerNav />
     </>
   );
 }

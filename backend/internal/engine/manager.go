@@ -102,7 +102,7 @@ func (m *Manager) StartWithMeta(kind model.RunKind, raw json.RawMessage, meta mo
 }
 
 // StartExisting 启动一条已经预先创建的 queued 运行记录（快速开始按批次
-// 预先创建全部项目，再逐个进入执行队列）。
+// 预先创建全部项目，整批同时启动，不排队等待并发额度）。
 func (m *Manager) StartExisting(kind model.RunKind, raw json.RawMessage, runID string) (*model.Run, error) {
 	return m.startRun(kind, raw, model.RunMeta{}, runID)
 }
@@ -118,7 +118,8 @@ func (m *Manager) startRun(kind model.RunKind, raw json.RawMessage, meta model.R
 	}
 
 	m.mu.Lock()
-	if m.active >= m.maxRuns {
+	// 快速开始批次已经统一创建并允许整批同步启动，不受单人并发额度排队限制。
+	if existingRunID == "" && m.active >= m.maxRuns {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("当前已有 %d 个测试在运行，请等待结束或先停止", m.active)
 	}

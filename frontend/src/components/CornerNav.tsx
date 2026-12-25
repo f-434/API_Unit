@@ -61,7 +61,7 @@ export default function CornerNav() {
     <Popover
       content={content}
       trigger="click"
-      placement="topLeft"
+      placement="bottomRight"
       open={open}
       onOpenChange={setOpen}
       arrow={false}

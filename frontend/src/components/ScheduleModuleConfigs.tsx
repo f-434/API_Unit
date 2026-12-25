@@ -527,6 +527,7 @@ function renderField(field: FieldDef, get: (path: string) => any, ctx: ModuleCon
       return (
         <Select
           mode={field.type === 'phases' ? 'multiple' : 'tags'}
+          allowClear
           value={Array.isArray(current) ? current : []}
           onChange={v => onChange(Array.isArray(v) && v.length ? v : undefined)}
           options={options}

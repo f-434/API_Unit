@@ -715,6 +715,7 @@ export default function AuthenticityNew() {
                     <Form.Item name="intelPrompts" label="SVG 生成场景" style={{ marginBottom: 0 }}>
                       <Select
                         mode="tags"
+                        allowClear
                         options={intelPresets}
                         placeholder="选择或输入场景"
                         tokenSeparators={[',', '，']}
@@ -731,6 +732,7 @@ export default function AuthenticityNew() {
                     <Form.Item name="intelMathTasks" label="数学题目" style={{ marginBottom: 0 }}>
                       <Select
                         mode="multiple"
+                        allowClear
                         options={mathTaskOptions.map(t => ({ value: t.id, label: t.name }))}
                         placeholder="选择题目"
                         maxTagCount="responsive"
