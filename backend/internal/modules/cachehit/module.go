@@ -336,6 +336,7 @@ func runRequest(ctx context.Context, sess *engine.Session, cfg *Config, j job, e
 			Temperature: &zero, ExtraBody: extra,
 		},
 		PostProcessOutcome: func(it *model.Item, out *protocol.Outcome) {
+			it.ResponseHeaders = rawResponseHeaders(out.Header)
 			region, source := extractor.Extract(out.Header)
 			it.Meta["region"] = region
 			it.Meta["regionHeader"] = source

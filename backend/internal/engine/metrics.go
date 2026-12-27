@@ -542,6 +542,7 @@ func trimRecentItem(it model.Item) model.Item {
 	it.OutputText = ""
 	it.RequestJSON = ""
 	it.ResponseJSON = ""
+	it.ResponseHeaders = ""
 	it.OutputPreview = truncateRunes(it.OutputPreview, 600)
 	if len(it.Meta) > 0 {
 		meta := make(map[string]any, len(it.Meta))

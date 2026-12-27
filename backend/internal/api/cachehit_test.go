@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -61,6 +62,9 @@ func TestCacheHitEndToEnd(t *testing.T) {
 			cached = 1800
 		}
 		w.Header().Set("X-Region", "us-east-1")
+		w.Header().Set("X-Upstream-Node", "azure-east")
+		w.Header().Add("X-Multi", "first")
+		w.Header().Add("X-Multi", "second")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id":      "chatcmpl-test",
 			"object":  "chat.completion",
@@ -197,6 +201,45 @@ func TestCacheHitEndToEnd(t *testing.T) {
 	if warmups != 1 || hits != 3 {
 		t.Fatalf("warmups=%d hits=%d", warmups, hits)
 	}
+
+	detail := firstCacheHitItem(t, ts.URL, created.ID)
+	for _, want := range []string{
+		"X-Region: us-east-1\r\n",
+		"X-Upstream-Node: azure-east\r\n",
+		"X-Multi: first\r\nX-Multi: second\r\n",
+	} {
+		if !strings.Contains(detail.ResponseHeaders, want) {
+			t.Fatalf("responseHeaders = %q, missing %q", detail.ResponseHeaders, want)
+		}
+	}
+}
+
+// firstCacheHitItem 通过单条明细接口读取首条请求结果。
+func firstCacheHitItem(t *testing.T, base, runID string) model.ItemDetail {
+	t.Helper()
+	res, err := http.Get(base + "/api/runs/" + runID + "/items?limit=10")
+	if err != nil {
+		t.Fatalf("list items: %v", err)
+	}
+	defer res.Body.Close()
+	var list struct {
+		Items []model.Item `json:"items"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&list); err != nil || len(list.Items) == 0 {
+		t.Fatalf("decode items: %v (len=%d)", err, len(list.Items))
+	}
+	res2, err := http.Get(base + "/api/runs/" + runID + "/items/" + strconv.FormatInt(list.Items[0].ID, 10))
+	if err != nil {
+		t.Fatalf("get item: %v", err)
+	}
+	defer res2.Body.Close()
+	var detail struct {
+		Item model.ItemDetail `json:"item"`
+	}
+	if err := json.NewDecoder(res2.Body).Decode(&detail); err != nil {
+		t.Fatalf("decode item: %v", err)
+	}
+	return detail.Item
 }
 
 func newCacheHitAPI(t *testing.T, upstreamURL string, targetProtocol model.Protocol) (string, *model.Target, func()) {
@@ -368,6 +411,7 @@ func TestCacheHitResponsesEndToEnd(t *testing.T) {
 			cached = 1800
 		}
 		w.Header().Set("X-Region", "us-east-1")
+		w.Header().Set("X-Upstream-Node", "azure-west")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id":     "resp-test",
 			"object": "response",
@@ -441,6 +485,10 @@ func TestCacheHitResponsesEndToEnd(t *testing.T) {
 	}
 	if len(report.Models) != 1 || !strings.HasSuffix(report.Models[0].Endpoint, "/v1/responses") {
 		t.Fatalf("models = %+v", report.Models)
+	}
+	detail := firstCacheHitItem(t, base, created.ID)
+	if !strings.Contains(detail.ResponseHeaders, "X-Upstream-Node: azure-west\r\n") {
+		t.Fatalf("responseHeaders = %q", detail.ResponseHeaders)
 	}
 	if len(report.Requests) != 4 {
 		t.Fatalf("requests = %d", len(report.Requests))

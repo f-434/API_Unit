@@ -35,10 +35,11 @@ func TestLiveRecentTrimsHeavyPayload(t *testing.T) {
 	l := newLiveState("r_test", "authenticity")
 	l.record(model.Item{
 		Model: "m", OK: true, Status: 200,
-		OutputText:    strings.Repeat("x", 4096),
-		RequestJSON:   strings.Repeat("r", 4096),
-		ResponseJSON:  strings.Repeat("s", 4096),
-		OutputPreview: strings.Repeat("p", 2000),
+		OutputText:      strings.Repeat("x", 4096),
+		RequestJSON:     strings.Repeat("r", 4096),
+		ResponseJSON:    strings.Repeat("s", 4096),
+		ResponseHeaders: strings.Repeat("h", 4096),
+		OutputPreview:   strings.Repeat("p", 2000),
 		Meta: map[string]any{
 			"intelHtml": strings.Repeat("<html>", 1000),
 			"evidence":  strings.Repeat("e", 5000),
@@ -50,8 +51,8 @@ func TestLiveRecentTrimsHeavyPayload(t *testing.T) {
 		t.Fatalf("recent=%d", len(recent))
 	}
 	it := recent[0]
-	if it.OutputText != "" || it.RequestJSON != "" || it.ResponseJSON != "" {
-		t.Fatal("recent item should drop request/response bodies")
+	if it.OutputText != "" || it.RequestJSON != "" || it.ResponseJSON != "" || it.ResponseHeaders != "" {
+		t.Fatal("recent item should drop request/response bodies and headers")
 	}
 	if _, ok := it.Meta["intelHtml"]; ok {
 		t.Fatal("recent item should drop intelHtml")

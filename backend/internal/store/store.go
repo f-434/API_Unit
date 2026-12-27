@@ -159,6 +159,7 @@ func (s *Store) migrate() error {
 			output_text TEXT NOT NULL DEFAULT '',
 			request_json TEXT NOT NULL DEFAULT '',
 			response_json TEXT NOT NULL DEFAULT '',
+			response_headers TEXT NOT NULL DEFAULT '',
 			verdict TEXT NOT NULL DEFAULT '',
 			judge_json TEXT NOT NULL DEFAULT '',
 			checks_json TEXT NOT NULL DEFAULT '[]',
@@ -296,6 +297,11 @@ func (s *Store) migrate() error {
 			_ = tx.Rollback()
 			return fmt.Errorf("migrate: %w", err)
 		}
+	}
+	if err := ensureColumn(tx, "run_items", "response_headers",
+		`ALTER TABLE run_items ADD COLUMN response_headers TEXT NOT NULL DEFAULT ''`); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("migrate: %w", err)
 	}
 	return tx.Commit()
 }
@@ -971,14 +977,14 @@ func (s *Store) PurgeBefore(cutoffMs int64) (int64, error) {
 const itemColumns = `id,run_id,item_index,attempts,target_id,target_name,model,protocol,case_id,case_name,category,severity,repetition,
 	started_at,start_offset_ms,latency_ms,ttft_ms,generation_ms,tpot_ms,status,ok,prompt_tokens,completion_tokens,total_tokens,cached_tokens,
 	cache_write_tokens,reasoning_tokens,local_prompt_tokens,token_source,cost,error_type,error_message,request_id,finish_reason,
-	output_preview,output_text,request_json,response_json,verdict,judge_json,checks_json,meta_json,created_at`
+	output_preview,output_text,request_json,response_json,response_headers,verdict,judge_json,checks_json,meta_json,created_at`
 
-// itemColumnsLight 与 itemColumns 列数一致，但不从 SQLite 读取三个正文大字段，
-// 避免“轻量读取”仍然传输并分配全部请求/响应文本。
+// itemColumnsLight 与 itemColumns 列数一致，但不从 SQLite 读取正文大字段，
+// 避免“轻量读取”仍然传输并分配全部请求/响应文本与响应头。
 const itemColumnsLight = `id,run_id,item_index,attempts,target_id,target_name,model,protocol,case_id,case_name,category,severity,repetition,
 	started_at,start_offset_ms,latency_ms,ttft_ms,generation_ms,tpot_ms,status,ok,prompt_tokens,completion_tokens,total_tokens,cached_tokens,
 	cache_write_tokens,reasoning_tokens,local_prompt_tokens,token_source,cost,error_type,error_message,request_id,finish_reason,
-	output_preview,'' AS output_text,'' AS request_json,'' AS response_json,verdict,judge_json,checks_json,meta_json,created_at`
+	output_preview,'' AS output_text,'' AS request_json,'' AS response_json,'' AS response_headers,verdict,judge_json,checks_json,meta_json,created_at`
 
 func (s *Store) InsertItems(items []model.Item) error {
 	if len(items) == 0 {
@@ -991,8 +997,8 @@ func (s *Store) InsertItems(items []model.Item) error {
 	stmt, err := tx.Prepare(`INSERT INTO run_items(run_id,item_index,attempts,target_id,target_name,model,protocol,case_id,case_name,category,severity,
 		repetition,started_at,start_offset_ms,latency_ms,ttft_ms,generation_ms,tpot_ms,status,ok,prompt_tokens,completion_tokens,total_tokens,
 		cached_tokens,cache_write_tokens,reasoning_tokens,local_prompt_tokens,token_source,cost,error_type,error_message,request_id,finish_reason,
-		output_preview,output_text,request_json,response_json,verdict,judge_json,checks_json,meta_json,created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		output_preview,output_text,request_json,response_json,response_headers,verdict,judge_json,checks_json,meta_json,created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		_ = tx.Rollback()
 		return err
@@ -1019,6 +1025,7 @@ func (s *Store) InsertItems(items []model.Item) error {
 		it.ErrorMessage = s.redactTransientText(it.ErrorMessage)
 		it.RequestJSON = s.redactTransientText(it.RequestJSON)
 		it.ResponseJSON = s.redactTransientText(it.ResponseJSON)
+		it.ResponseHeaders = s.redactTransientText(it.ResponseHeaders)
 		it.OutputText = s.redactTransientText(it.OutputText)
 		it.OutputPreview = s.redactTransientText(it.OutputPreview)
 		if it.StartedAt == 0 {
@@ -1028,7 +1035,7 @@ func (s *Store) InsertItems(items []model.Item) error {
 			it.Category, it.Severity, it.Repetition, it.StartedAt, it.StartOffsetMs, it.LatencyMs, it.TTFTMs, it.GenerationMs, it.TPOTMs,
 			it.Status, boolInt(it.OK), it.PromptTokens, it.CompletionTokens, it.TotalTokens, it.CachedTokens, it.CacheWriteTokens,
 			it.ReasoningTokens, it.LocalPromptTokens, it.TokenSource, it.Cost, it.ErrorType, it.ErrorMessage, it.RequestID, it.FinishReason,
-			it.OutputPreview, it.OutputText, it.RequestJSON, it.ResponseJSON, it.Verdict, string(judge), string(checks), string(meta), it.StartedAt); err != nil {
+			it.OutputPreview, it.OutputText, it.RequestJSON, it.ResponseJSON, it.ResponseHeaders, it.Verdict, string(judge), string(checks), string(meta), it.StartedAt); err != nil {
 			_ = tx.Rollback()
 			return err
 		}
@@ -1147,7 +1154,7 @@ func scanItem(rows scanner, light bool) (model.Item, error) {
 		&it.TTFTMs, &it.GenerationMs, &it.TPOTMs, &it.Status, &it.OK, &it.PromptTokens, &it.CompletionTokens, &it.TotalTokens,
 		&it.CachedTokens, &it.CacheWriteTokens, &it.ReasoningTokens, &it.LocalPromptTokens, &it.TokenSource, &it.Cost,
 		&it.ErrorType, &it.ErrorMessage, &it.RequestID, &it.FinishReason, &it.OutputPreview, &it.OutputText, &it.RequestJSON,
-		&it.ResponseJSON, &it.Verdict, &judgeJSON, &checksJSON, &metaJSON, &it.CreatedAt)
+		&it.ResponseJSON, &it.ResponseHeaders, &it.Verdict, &judgeJSON, &checksJSON, &metaJSON, &it.CreatedAt)
 	if err != nil {
 		return it, err
 	}
@@ -1170,6 +1177,7 @@ func scanItem(rows scanner, light bool) (model.Item, error) {
 		it.OutputText = ""
 		it.RequestJSON = ""
 		it.ResponseJSON = ""
+		it.ResponseHeaders = ""
 	}
 	return it, nil
 }
@@ -1229,7 +1237,7 @@ func (s *Store) ItemsPayloadBytes(runID string) (int64, error) {
 	var n int64
 	err := s.db.QueryRow(`SELECT COALESCE(SUM(
 		LENGTH(CAST(output_text AS BLOB)) + LENGTH(CAST(request_json AS BLOB)) +
-		LENGTH(CAST(response_json AS BLOB))
+		LENGTH(CAST(response_json AS BLOB)) + LENGTH(CAST(response_headers AS BLOB))
 	),0) FROM run_items WHERE run_id=?`, runID).Scan(&n)
 	return n, err
 }

@@ -291,10 +291,11 @@ type Item struct {
 	RequestID    string `json:"requestId,omitempty"`
 	FinishReason string `json:"finishReason,omitempty"`
 
-	OutputPreview string `json:"outputPreview,omitempty"`
-	OutputText    string `json:"-"` // full text, stored but not listed
-	RequestJSON   string `json:"-"` // raw request body
-	ResponseJSON  string `json:"-"` // raw response body / assembled stream
+	OutputPreview   string `json:"outputPreview,omitempty"`
+	OutputText      string `json:"-"` // full text, stored but not listed
+	RequestJSON     string `json:"-"` // raw request body
+	ResponseJSON    string `json:"-"` // raw response body / assembled stream
+	ResponseHeaders string `json:"-"` // raw response headers, stored but not listed
 
 	Verdict string        `json:"verdict,omitempty"`
 	Judge   *JudgeVerdict `json:"judge,omitempty"`
@@ -307,13 +308,17 @@ type Item struct {
 // ItemDetail adds the heavy fields for the detail drawer.
 type ItemDetail struct {
 	Item
-	OutputText   string `json:"outputText"`
-	RequestJSON  string `json:"requestJson"`
-	ResponseJSON string `json:"responseJson"`
+	OutputText      string `json:"outputText"`
+	RequestJSON     string `json:"requestJson"`
+	ResponseJSON    string `json:"responseJson"`
+	ResponseHeaders string `json:"responseHeaders"`
 }
 
 func (it Item) Detail() ItemDetail {
-	return ItemDetail{Item: it, OutputText: it.OutputText, RequestJSON: it.RequestJSON, ResponseJSON: it.ResponseJSON}
+	return ItemDetail{
+		Item: it, OutputText: it.OutputText, RequestJSON: it.RequestJSON,
+		ResponseJSON: it.ResponseJSON, ResponseHeaders: it.ResponseHeaders,
+	}
 }
 
 // ResponseModelName returns the model the upstream reported. Items persisted

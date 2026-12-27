@@ -43,7 +43,7 @@ const authCheckStatusColor: Record<string, string> = {
   pass: 'green', fail: 'red', na: 'default', warn: 'gold',
 }
 
-export function ItemDrawer({ runId, itemId, open, onClose }: { runId: string; itemId?: number; open: boolean; onClose: () => void }) {
+export function ItemDrawer({ runId, itemId, open, onClose, kind }: { runId: string; itemId?: number; open: boolean; onClose: () => void; kind?: string }) {
   const { data, isLoading } = useQuery({
     queryKey: ['item', runId, itemId],
     queryFn: () => api.item(runId, itemId!),
@@ -202,6 +202,17 @@ export function ItemDrawer({ runId, itemId, open, onClose }: { runId: string; it
                   </div>
                 ),
               },
+              ...(kind === 'cache_hit' ? [{
+                key: 'headers', label: '原始响应头',
+                children: it.responseHeaders ? (
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 4 }}>
+                      <CopyButton text={it.responseHeaders} />
+                    </div>
+                    <pre className="json-block" style={{ maxHeight: 420, padding: 12, background: '#0f172a', color: '#e2e8f0', borderRadius: 10, overflow: 'auto', whiteSpace: 'pre-wrap' }}>{it.responseHeaders}</pre>
+                  </div>
+                ) : <Alert type="info" showIcon message="未获取到原始响应头" />,
+              }] : []),
               {
                 key: 'req', label: '请求 JSON',
                 children: it.requestJson
@@ -351,7 +362,7 @@ export default function RunItems({ runId, kind, models = [], polling = false }: 
         }}
         onRow={it => ({ onDoubleClick: () => openDetail(it), style: { cursor: 'pointer' } })}
       />
-      <ItemDrawer runId={runId} itemId={detailId} open={detailOpen} onClose={() => setDetailOpen(false)} />
+      <ItemDrawer runId={runId} itemId={detailId} open={detailOpen} onClose={() => setDetailOpen(false)} kind={kind} />
     </div>
   )
 }

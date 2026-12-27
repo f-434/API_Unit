@@ -294,6 +294,7 @@ export interface ItemDetail extends Item {
   outputText: string
   requestJson: string
   responseJson: string
+  responseHeaders?: string
 }
 
 export interface Live {
