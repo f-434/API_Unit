@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
-import { Button, Popover } from 'antd'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Button, Popover, Tag } from 'antd'
 import {
   AppstoreOutlined,
   ClockCircleOutlined,
   CloudServerOutlined,
   HistoryOutlined,
+  LogoutOutlined,
   MenuOutlined,
   SettingOutlined,
 } from '@ant-design/icons'
@@ -23,8 +24,10 @@ const NAV_ITEMS = [
 export default function CornerNav() {
   const location = useLocation()
   const navigate = useNavigate()
+  const qc = useQueryClient()
   const [open, setOpen] = useState(false)
   const { data: meta } = useQuery({ queryKey: ['meta'], queryFn: api.meta, staleTime: 60000 })
+  const { data: auth } = useQuery({ queryKey: ['authStatus'], queryFn: api.authStatus })
 
   useEffect(() => {
     setOpen(false)
@@ -32,6 +35,13 @@ export default function CornerNav() {
 
   const isActive = (key: string) =>
     location.pathname === key || (key === '/runs' && location.pathname.startsWith('/runs/'))
+
+  const logout = async () => {
+    await api.logout()
+    await qc.invalidateQueries({ queryKey: ['authStatus'] })
+    setOpen(false)
+    navigate('/login')
+  }
 
   const content = (
     <nav className="corner-nav-panel" aria-label="导航">
@@ -53,6 +63,16 @@ export default function CornerNav() {
           </button>
         )
       })}
+      <div className="corner-nav-divider" />
+      <div className="corner-nav-status">
+        {auth?.authEnabled ? <Tag color="green">已启用访问密码</Tag> : <Tag>本地模式</Tag>}
+      </div>
+      {auth?.authEnabled && (
+        <button type="button" className="corner-nav-item" onClick={logout}>
+          <span className="corner-nav-item-icon"><LogoutOutlined /></span>
+          退出
+        </button>
+      )}
       <div className="corner-nav-version">API Unit v{meta?.version || '1.0.0'}</div>
     </nav>
   )
@@ -69,7 +89,6 @@ export default function CornerNav() {
       <Button
         type="text"
         className="corner-nav-trigger"
-        shape="circle"
         icon={<MenuOutlined />}
         aria-label="打开导航菜单"
         aria-haspopup="menu"

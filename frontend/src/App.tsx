@@ -6,9 +6,8 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Layout, Spin, Tag, Tooltip } from "antd";
-import { LogoutOutlined } from "@ant-design/icons";
+import { useQuery } from "@tanstack/react-query";
+import { Layout, Spin } from "antd";
 import { api } from "./api";
 import CornerNav from "./components/CornerNav";
 import Login from "./pages/Login";
@@ -59,19 +58,8 @@ function Protected({ children }: { children: ReactNode }) {
 function Shell({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const qc = useQueryClient();
-  const { data: auth } = useQuery({
-    queryKey: ["authStatus"],
-    queryFn: api.authStatus,
-  });
   const wide = ["/runs", "/targets", "/prompts", "/schedules", "/settings"]
     .some(prefix => location.pathname === prefix || location.pathname.startsWith(prefix + "/"));
-
-  const logout = async () => {
-    await api.logout();
-    await qc.invalidateQueries({ queryKey: ["authStatus"] });
-    navigate("/login");
-  };
 
   return (
     <>
@@ -95,18 +83,6 @@ function Shell({ children }: { children: ReactNode }) {
           </button>
           <div className="right">
             <CornerNav />
-            {auth?.authEnabled ? (
-              <Tag color="green">已启用访问密码</Tag>
-            ) : (
-              <Tag>本地模式</Tag>
-            )}
-            {auth?.authEnabled && (
-              <Tooltip title="退出登录">
-                <Button size="small" icon={<LogoutOutlined />} onClick={logout}>
-                  退出
-                </Button>
-              </Tooltip>
-            )}
           </div>
         </Header>
         <Content className="app-content">

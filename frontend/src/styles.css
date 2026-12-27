@@ -286,14 +286,14 @@ body.col-resizing .col-resizer::after { background: #1677ff; }
 body.col-resizing { cursor: col-resize; user-select: none; }
 .ant-card { box-shadow: none; }
 
-/* Header circular navigation for secondary entries. */
+/* Header navigation menu trigger: plain icon button without a circular frame. */
 .corner-nav-trigger.ant-btn {
   width: 32px; height: 32px; min-width: 32px; padding: 0;
-  border-radius: 50%; background: var(--surface); border: 1px solid var(--border);
-  color: var(--text-2); display: grid; place-items: center;
+  border: 0; background: transparent; color: var(--text-2);
+  display: grid; place-items: center;
 }
-.corner-nav-trigger.ant-btn:hover { color: var(--primary); border-color: var(--primary-border); background: var(--surface); }
-.corner-nav-trigger.ant-btn:focus-visible { outline: 2px solid #4080ff; outline-offset: 2px; }
+.corner-nav-trigger.ant-btn:hover { color: var(--primary); background: #f2f3f5; }
+.corner-nav-trigger.ant-btn:focus-visible { outline: 2px solid #4080ff; outline-offset: 2px; border-radius: 6px; }
 .corner-nav-panel { width: 196px; display: flex; flex-direction: column; gap: 2px; }
 .corner-nav-item {
   width: 100%; display: flex; align-items: center; gap: 10px;
@@ -305,8 +305,11 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .corner-nav-item.is-active { color: var(--primary); font-weight: 600; background: var(--primary-soft); }
 .corner-nav-item:focus-visible { outline: 2px solid #4080ff; outline-offset: 2px; }
 .corner-nav-item-icon { display: inline-flex; font-size: 15px; color: inherit; }
+.corner-nav-divider { margin: 6px 0 2px; border-top: 1px solid #f0f1f3; }
+.corner-nav-status { padding: 4px 10px 2px; }
+.corner-nav-status .ant-tag { margin-inline-end: 0; }
 .corner-nav-version {
-  margin-top: 6px; padding: 8px 10px 2px; border-top: 1px solid #f0f1f3;
+  margin-top: 4px; padding: 8px 10px 2px; border-top: 1px solid #f0f1f3;
   color: #86909c; font-size: 11px;
 }
 

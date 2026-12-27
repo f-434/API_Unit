@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
-  Button, Col, Collapse, Input, InputNumber, Row, Select, Space, Switch, Tag, Typography,
+  Button, Col, Collapse, Input, InputNumber, Row, Select, Space, Switch, Tag, Tooltip, Typography,
 } from 'antd'
 import { DownOutlined, UpOutlined } from '@ant-design/icons'
 import type { Attack, Kind, Prompt } from '../types'
@@ -659,47 +659,68 @@ function AuthCheckRows({
       setExpanded(prev => (prev[def.key] ? { ...prev, [def.key]: false } : prev))
     }
   }
+  const allChecked = AUTH_CHECK_DEFS.every(def => !!get(def.path))
+  const toggleAll = () => {
+    const next = !allChecked
+    let updated = value
+    for (const def of AUTH_CHECK_DEFS) updated = setPath(updated, def.path, next)
+    onChange(updated)
+    if (!next) setExpanded({})
+  }
   return (
-    <div className="check-module-list">
-      {AUTH_CHECK_DEFS.map(def => {
-        const checked = !!get(def.path)
-        const childFields = (def.fields || [])
-          .map(path => fieldMap.get(path))
-          .filter((f): f is FieldDef => !!f && visible(f))
-        const configurable = checked && childFields.length > 0
-        const open = configurable && !!expanded[def.key]
-        const switchId = `card-auth-check-${def.key}`
-        return (
-          <div key={def.key} className={`check-module${checked ? ' is-on' : ''}`}>
-            <div className="check-module-head">
-              <label className="check-module-title" htmlFor={switchId}>{def.label}</label>
-              {configurable && (
-                <Button
-                  type="text"
-                  size="small"
-                  style={{ paddingInline: 4 }}
-                  icon={open ? <UpOutlined /> : <DownOutlined />}
-                  aria-label={open ? `收起${def.label}配置` : `展开${def.label}配置`}
-                  aria-expanded={open}
-                  title={open ? '收起配置' : '展开配置'}
-                  onClick={() => toggleExpand(def.key)}
+    <div>
+      <div
+        className="field-label"
+        style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6, fontWeight: 600 }}
+      >
+        <span>检测项</span>
+        <Tooltip title={allChecked ? '已全选，点击全部取消' : '选中全部检测项'}>
+          <Button size="small" style={{ fontWeight: 400, paddingInline: 8 }} onClick={toggleAll}>
+            {allChecked ? '反选' : '全选'}
+          </Button>
+        </Tooltip>
+      </div>
+      <div className="check-module-list">
+        {AUTH_CHECK_DEFS.map(def => {
+          const checked = !!get(def.path)
+          const childFields = (def.fields || [])
+            .map(path => fieldMap.get(path))
+            .filter((f): f is FieldDef => !!f && visible(f))
+          const configurable = checked && childFields.length > 0
+          const open = configurable && !!expanded[def.key]
+          const switchId = `card-auth-check-${def.key}`
+          return (
+            <div key={def.key} className={`check-module${checked ? ' is-on' : ''}`}>
+              <div className="check-module-head">
+                <label className="check-module-title" htmlFor={switchId}>{def.label}</label>
+                {configurable && (
+                  <Button
+                    type="text"
+                    size="small"
+                    style={{ paddingInline: 4 }}
+                    icon={open ? <UpOutlined /> : <DownOutlined />}
+                    aria-label={open ? `收起${def.label}配置` : `展开${def.label}配置`}
+                    aria-expanded={open}
+                    title={open ? '收起配置' : '展开配置'}
+                    onClick={() => toggleExpand(def.key)}
+                  />
+                )}
+                <Switch
+                  id={switchId}
+                  checked={checked}
+                  onChange={v => toggleCheck(def, v)}
+                  aria-label={def.label}
                 />
-              )}
-              <Switch
-                id={switchId}
-                checked={checked}
-                onChange={v => toggleCheck(def, v)}
-                aria-label={def.label}
-              />
-            </div>
-            {open && (
-              <div className="check-module-config" role="region" aria-label={`${def.label}配置`}>
-                <FieldGrid fields={childFields} get={get} value={value} ctx={ctx} onChange={onChange} />
               </div>
-            )}
-          </div>
-        )
-      })}
+              {open && (
+                <div className="check-module-config" role="region" aria-label={`${def.label}配置`}>
+                  <FieldGrid fields={childFields} get={get} value={value} ctx={ctx} onChange={onChange} />
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
     </div>
   )
 }
@@ -809,7 +830,6 @@ export function ScheduleModuleConfig({
           </div>
         )}
         <div style={{ marginTop: 12 }}>
-          <div className="field-label" style={{ marginBottom: 6, fontWeight: 600 }}>检测项</div>
           <AuthCheckRows
             fieldMap={fieldMap}
             visible={visible}

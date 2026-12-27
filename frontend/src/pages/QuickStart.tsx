@@ -73,8 +73,16 @@ export default function QuickStart() {
       return { value: id, label: `${id}${m?.ownedBy ? ` · ${m.ownedBy}` : ''}` }
     }).filter(o => o.value)
   }, [savedModelsQuery.data])
+  // value 使用上游 ID（而非 baseUrl），避免多个已保存上游共用同一 Base URL 时
+  // 选项键冲突导致选中身份错乱、误用其他上游的 Key 取模型。
   const savedTargetOptions = useMemo(
-    () => targets.map(t => ({ value: t.baseUrl, label: `${t.name} · ${t.baseUrl}`, targetId: t.id })),
+    () => targets.map(t => ({
+      value: t.id,
+      key: t.id,
+      label: `${t.name} · ${t.baseUrl}`,
+      targetId: t.id,
+      baseUrl: t.baseUrl,
+    })),
     [targets],
   )
   const activeModelOptions = savedTargetId ? savedModelOptions : modelOptions
@@ -134,7 +142,8 @@ export default function QuickStart() {
   }
 
   const handleSelectSaved = (value: string, option: any) => {
-    const target = targets.find(t => t.id === option?.targetId) || targets.find(t => t.baseUrl === value)
+    const target = targets.find(t => t.id === (option?.targetId || value)) ||
+      targets.find(t => t.baseUrl === (option?.baseUrl || value))
     if (!target) return
     pendingSelect.current = target.baseUrl
     setSavedTargetId(target.id)
@@ -333,10 +342,11 @@ export default function QuickStart() {
               >
                 <AutoComplete
                   allowClear
+                  virtual={false}
                   options={savedTargetOptions}
                   onSelect={handleSelectSaved}
                   filterOption={(input: string, option: any) => {
-                    const text = `${option?.value || ''} ${option?.label || ''}`.toLowerCase()
+                    const text = `${option?.label || ''} ${option?.baseUrl || ''}`.toLowerCase()
                     return text.includes(input.toLowerCase())
                   }}
                   placeholder="https://api.example.com 或选择已保存上游"
