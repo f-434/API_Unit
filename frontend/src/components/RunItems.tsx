@@ -202,17 +202,6 @@ export function ItemDrawer({ runId, itemId, open, onClose, kind }: { runId: stri
                   </div>
                 ),
               },
-              ...(kind === 'cache_hit' ? [{
-                key: 'headers', label: '原始响应头',
-                children: it.responseHeaders ? (
-                  <div>
-                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 4 }}>
-                      <CopyButton text={it.responseHeaders} />
-                    </div>
-                    <pre className="json-block" style={{ maxHeight: 420, padding: 12, background: '#0f172a', color: '#e2e8f0', borderRadius: 10, overflow: 'auto', whiteSpace: 'pre-wrap' }}>{it.responseHeaders}</pre>
-                  </div>
-                ) : <Alert type="info" showIcon message="未获取到原始响应头" />,
-              }] : []),
               {
                 key: 'req', label: '请求 JSON',
                 children: it.requestJson
@@ -225,6 +214,17 @@ export function ItemDrawer({ runId, itemId, open, onClose, kind }: { runId: stri
                   ? <JsonBlock value={it.responseJson} maxHeight={440} />
                   : <Alert type="info" showIcon message="未捕获响应正文" description="创建任务时需开启“保存请求/响应正文”；流式响应最多保留 1MB 原文。" />,
               },
+              ...(kind === 'cache_hit' ? [{
+                key: 'headers', label: '原始响应头',
+                children: it.responseHeaders ? (
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 4 }}>
+                      <CopyButton text={it.responseHeaders} />
+                    </div>
+                    <pre className="json-block" style={{ maxHeight: 420, padding: 12, background: '#0f172a', color: '#e2e8f0', borderRadius: 10, overflow: 'auto', whiteSpace: 'pre-wrap' }}>{it.responseHeaders}</pre>
+                  </div>
+                ) : <Alert type="info" showIcon message="未获取到原始响应头" />,
+              }] : []),
               ...(it.meta?.intelHtml ? [{
                 key: 'intel', label: '动画预览',
                 children: (
@@ -297,6 +297,16 @@ export default function RunItems({ runId, kind, models = [], polling = false }: 
       render: (_: any, it: Item) => <ResponseModelCell requested={it.model} models={[actualModel(it)]} />,
     },
     { title: '上游', dataIndex: 'targetName', width: 160, ellipsis: true, render: (v: string) => v || '-' },
+    ...(kind === 'cache_hit' ? [{
+      title: '地区', key: 'region', width: 120,
+      render: (_: any, it: Item) => {
+        const region = typeof it.meta?.region === 'string' ? it.meta.region : ''
+        const source = typeof it.meta?.regionHeader === 'string' ? it.meta.regionHeader : ''
+        return region && region !== '-'
+          ? <Tooltip title={source ? `来源头：${source}` : ''}><Tag color="magenta">{region}</Tag></Tooltip>
+          : <span className="muted">-</span>
+      },
+    }] : []),
     ...(kind !== 'stress' ? [{ title: '用例', dataIndex: 'caseName', width: 170, ellipsis: true }] : []),
     ...(kind === 'injection' ? [{ title: '判定', dataIndex: 'verdict', width: 100, render: (v: string) => <VerdictTag verdict={v} /> }] : []),
     ...(kind === 'authenticity' ? [{
