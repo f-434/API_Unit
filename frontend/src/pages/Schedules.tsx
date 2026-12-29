@@ -115,6 +115,17 @@ export default function Schedules() {
         if (value !== undefined && value !== null) authenticityDefaults[`stream.${key}`] = value
       }
     }
+    const itg = authConfig?.integrityDefaults
+    if (itg) {
+      for (const key of [
+        'promptIds', 'anomalyThresholdPct', 'fileUri', 'fileSamples',
+        'longContextTokens', 'thinkingSamples', 'signatureCharsPerThoughtToken',
+        'maxOutputTokens', 'tokenScalingProbe', 'tokenScalingPadTokens', 'fixedReplyPatterns',
+      ] as const) {
+        const value = itg[key]
+        if (value !== undefined && value !== null) authenticityDefaults[`integrity.${key}`] = value
+      }
+    }
     return {
       prompts: promptData?.items || [],
       attacks: [],

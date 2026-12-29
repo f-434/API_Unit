@@ -4,6 +4,8 @@ import (
 	"math"
 	"strings"
 	"testing"
+
+	"apiunit/internal/model"
 )
 
 func baseAnomalyConfig() *Config {
@@ -138,5 +140,20 @@ func TestCacheUserPromptVariesInput(t *testing.T) {
 	q2 := buildCacheUserPrompt(cfg, 2, "abc123", false)
 	if strings.Contains(q1, "Additional context padding") || strings.Contains(q2, "Additional context padding") {
 		t.Fatal("varyInput=false should not append padding")
+	}
+}
+
+func TestEmpty200IgnoresBlockedAndParseErrors(t *testing.T) {
+	if isEmpty200Item(model.Item{Status: 200, OK: false, ErrorType: "blocked", OutputPreview: "blocked"}) {
+		t.Fatal("blocked 200 should not be empty200")
+	}
+	if isEmpty200Item(model.Item{Status: 200, OK: false, ErrorType: "parse"}) {
+		t.Fatal("parse error 200 should not be empty200")
+	}
+	if isEmpty200Item(model.Item{Status: 200, OK: false, ErrorType: "no_usage"}) != true {
+		t.Fatal("200 without output/usage should be empty200")
+	}
+	if !isEmpty200Item(model.Item{Status: 200, OK: false, ErrorType: "empty"}) {
+		t.Fatal("empty 200 should be empty200")
 	}
 }

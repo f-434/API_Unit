@@ -489,8 +489,8 @@ export function validateModuleConfig(kind: string, value?: Record<string, any>):
 }
 
 // 多行文本使用本地输入态，避免父级把数组 trim 后立即回写导致空格和换行被吞掉。
-function LinesField({ value, onChange }: { value?: string[]; onChange: (v: string[] | undefined) => void }) {
-  const join = (v?: string[]) => (Array.isArray(v) ? v.join('\n') : '')
+function LinesField({ value, onChange }: { value?: string[] | string; onChange: (v: string[] | undefined) => void }) {
+  const join = (v?: string[] | string) => (Array.isArray(v) ? v.join('\n') : typeof v === 'string' ? v : '')
   const [text, setText] = useState(() => join(value))
   const [focused, setFocused] = useState(false)
   useEffect(() => {
@@ -599,7 +599,7 @@ function renderField(field: FieldDef, get: (path: string) => any, ctx: ModuleCon
         />
       )
     case 'lines':
-      return <LinesField value={Array.isArray(current) ? current : undefined} onChange={onChange} />
+      return <LinesField value={current} onChange={onChange} />
     default:
       return (
         <Input

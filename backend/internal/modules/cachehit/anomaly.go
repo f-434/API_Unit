@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 
 	"apiunit/internal/model"
 )
@@ -57,11 +58,20 @@ func isEmpty200Item(it model.Item) bool {
 	if it.Status < 200 || it.Status >= 300 || it.OK {
 		return false
 	}
-	if it.ErrorType == "empty" || it.ErrorType == "protocol" {
-		return true
+	if it.ErrorType == "blocked" || it.ErrorType == "parse" || it.ErrorType == "network" {
+		return false
 	}
-	return it.PromptTokens == 0 && it.CompletionTokens == 0 &&
-		it.CachedTokens == 0 && it.ReasoningTokens == 0
+	if strings.TrimSpace(it.OutputPreview) != "" {
+		return false
+	}
+	switch it.ErrorType {
+	case "empty", "protocol", "no_usage":
+		return true
+	case "":
+		return it.PromptTokens == 0 && it.CompletionTokens == 0 &&
+			it.CachedTokens == 0 && it.ReasoningTokens == 0
+	}
+	return false
 }
 
 type anomalyCandidate struct {
