@@ -142,6 +142,7 @@ export const api = {
       longContextTokens?: number
       thinkingSamples?: number
       signatureCharsPerThoughtToken?: number
+      maxOutputTokens?: number
     }
   }>('/api/authenticity/config'),
   saveAuthenticityConfig: (settings: any) => post<{ settings: any }>('/api/authenticity/config', settings),

@@ -550,17 +550,21 @@ func claudeBody(modelName string, messages []any, system string, cfg RequestConf
 }
 
 func geminiBody(modelName string, contents []any, cfg RequestConfig) map[string]any {
-	gen := map[string]any{
-		"maxOutputTokens": cfg.MaxTokens,
+	gen := map[string]any{}
+	if cfg.MaxTokens > 0 {
+		gen["maxOutputTokens"] = cfg.MaxTokens
 	}
 	// Gemini 3.x 已弃用 temperature/topP/topK，主动省略；2.5 及更早仍支持。
 	if cfg.Temperature != nil && geminiSupportsTemperature(modelName) {
 		gen["temperature"] = *cfg.Temperature
 	}
-	return map[string]any{
-		"contents":         contents,
-		"generationConfig": gen,
+	body := map[string]any{
+		"contents": contents,
 	}
+	if len(gen) > 0 {
+		body["generationConfig"] = gen
+	}
+	return body
 }
 
 // claudeSupportsTemperature 判断模型是否仍接受 temperature。

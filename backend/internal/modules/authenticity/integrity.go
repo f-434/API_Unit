@@ -25,6 +25,7 @@ func DefaultIntegrityConfig() IntegrityConfig {
 		LongContextTokens:             30000,
 		ThinkingSamples:               1,
 		SignatureCharsPerThoughtToken: &limit,
+		MaxOutputTokens:               0,
 	}
 }
 
@@ -63,6 +64,9 @@ func normalizeIntegrityConfig(c *IntegrityConfig, enabled bool) error {
 	}
 	if *c.SignatureCharsPerThoughtToken > 1000 {
 		return fmt.Errorf("完整性检测签名比例阈值不能超过 1000")
+	}
+	if c.MaxOutputTokens < 0 {
+		return fmt.Errorf("完整性检测输出上限不能为负数（0 表示不限制）")
 	}
 	seen := map[string]bool{}
 	ids := make([]string, 0, len(c.PromptIDs))
@@ -124,16 +128,13 @@ func (r *modelRun) integrityFileData(samples *[]integritySample) {
 		} else {
 			uri = strings.ReplaceAll(uri, "{nonce}", randomHex(10))
 		}
-		body := map[string]any{
-			"contents": []any{map[string]any{
-				"role": "user",
-				"parts": []any{
-					map[string]any{"fileData": map[string]any{"mimeType": "image/jpeg", "fileUri": uri}},
-					map[string]any{"text": "Describe this image."},
-				},
-			}},
-			"generationConfig": map[string]any{"maxOutputTokens": 64},
-		}
+		body := geminiBody(r.job.model, []any{map[string]any{
+			"role": "user",
+			"parts": []any{
+				map[string]any{"fileData": map[string]any{"mimeType": "image/jpeg", "fileUri": uri}},
+				map[string]any{"text": "Describe this image."},
+			},
+		}}, RequestConfig{MaxTokens: cfg.MaxOutputTokens})
 		caseID := fmt.Sprintf("integrity.gs.%d", i+1)
 		caseName := fmt.Sprintf("完整性：非法 fileData #%d", i+1)
 		res := r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.timeout())
@@ -288,7 +289,7 @@ func (r *modelRun) integrityPromptChecks(samples *[]integritySample) []integrity
 		body := geminiBody(r.job.model, []any{map[string]any{
 			"role":  "user",
 			"parts": []any{map[string]any{"text": p.Content}},
-		}}, RequestConfig{MaxTokens: 256})
+		}}, RequestConfig{MaxTokens: r.cfg.Integrity.MaxOutputTokens})
 		caseID := "integrity.prompt." + p.ID
 		caseName := "完整性：提示词 Token 对账 · " + p.Name
 		res := r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.timeout())
@@ -417,7 +418,7 @@ func (r *modelRun) integrityPassthrough(results []integrityPromptResult, samples
 	body := geminiBody(r.job.model, []any{map[string]any{
 		"role":  "user",
 		"parts": []any{map[string]any{"text": noncePrompt}},
-	}}, RequestConfig{MaxTokens: 64})
+	}}, RequestConfig{MaxTokens: r.cfg.Integrity.MaxOutputTokens})
 	caseID := "integrity.nonce"
 	caseName := "完整性：动态 nonce 回显"
 	res := r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.timeout())
@@ -526,9 +527,11 @@ func (r *modelRun) integrityLongContext(samples *[]integritySample) {
 	body := geminiBody(r.job.model, []any{map[string]any{
 		"role":  "user",
 		"parts": []any{map[string]any{"text": longPrompt}},
-	}}, RequestConfig{MaxTokens: 512})
+	}}, RequestConfig{MaxTokens: cfg.MaxOutputTokens})
 	if gen, ok := body["generationConfig"].(map[string]any); ok {
 		gen["thinkingConfig"] = map[string]any{"includeThoughts": true}
+	} else {
+		body["generationConfig"] = map[string]any{"thinkingConfig": map[string]any{"includeThoughts": true}}
 	}
 	successCount, zeroCount := 0, 0
 	var obs []integrityThoughtObservation

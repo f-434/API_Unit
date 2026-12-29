@@ -219,6 +219,8 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
       when: get => get('checks.integrity') !== false },
     { path: 'integrity.signatureCharsPerThoughtToken', label: '签名/思考 Token 告警阈值', type: 'number', min: 0, max: 1000, defaultValue: 20, advanced: true, span: 5,
       when: get => get('checks.integrity') !== false },
+    { path: 'integrity.maxOutputTokens', label: '完整性输出上限（0=不限制）', type: 'number', min: 0, step: 256, defaultValue: 0, advanced: true, span: 5,
+      when: get => get('checks.integrity') !== false },
     { path: 'integrity.fileUri', label: '非法 fileData URI 模板', type: 'text', placeholder: '留空随机生成', advanced: true, span: 12,
       when: get => get('checks.integrity') !== false },
     { path: 'intelligence.modes', label: '测试方式', type: 'phases', defaultValue: ['svg', 'math'], span: 12, options: [
@@ -335,7 +337,7 @@ const MODULE_SECTIONS: Record<string, FieldSection[]> = {
     { title: '输入/响应完整性参数', paths: [
       'integrity.promptIds', 'integrity.anomalyThresholdPct', 'integrity.fileSamples',
       'integrity.longContextTokens', 'integrity.thinkingSamples',
-      'integrity.signatureCharsPerThoughtToken', 'integrity.fileUri',
+      'integrity.signatureCharsPerThoughtToken', 'integrity.maxOutputTokens', 'integrity.fileUri',
     ], when: get => get('checks.integrity') !== false },
     { title: '工具调用（MCP / 证明页）', paths: ['hosted.timeoutMs'],
       when: get => !!get('hosted.enabled') },

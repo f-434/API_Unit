@@ -492,8 +492,12 @@ func notes(cfg *Config) []string {
 		if cfg.Integrity.SignatureCharsPerThoughtToken != nil {
 			sigLimit = *cfg.Integrity.SignatureCharsPerThoughtToken
 		}
-		out = append(out, fmt.Sprintf("输入/响应完整性检测（Gemini）覆盖：非法 gs:// fileData 应被拒绝、提示词库提示词的 Token 对账（优先使用手工校准基准，未维护时使用本地分词器；偏差阈值 %.1f%%）、动态 nonce 与跨提示词固定回复检测、2xx 空包、长上下文思考（目标 %d tokens、%d 次）与 thoughtSignature 长度比例告警（%.1f 字符/思考 token，设为 0 关闭）；所有阈值均来自本次配置。",
-			cfg.Integrity.AnomalyThresholdPct, cfg.Integrity.LongContextTokens, cfg.Integrity.ThinkingSamples, sigLimit))
+		outputLimit := "不限制（不发送 maxOutputTokens）"
+		if cfg.Integrity.MaxOutputTokens > 0 {
+			outputLimit = fmt.Sprintf("%d tokens", cfg.Integrity.MaxOutputTokens)
+		}
+		out = append(out, fmt.Sprintf("输入/响应完整性检测（Gemini）覆盖：非法 gs:// fileData 应被拒绝、提示词库提示词的 Token 对账（优先使用手工校准基准，未维护时使用本地分词器；偏差阈值 %.1f%%）、动态 nonce 与跨提示词固定回复检测、2xx 空包、长上下文思考（目标 %d tokens、%d 次）与 thoughtSignature 长度比例告警（%.1f 字符/思考 token，设为 0 关闭）；输出上限：%s；所有阈值均来自本次配置。",
+			cfg.Integrity.AnomalyThresholdPct, cfg.Integrity.LongContextTokens, cfg.Integrity.ThinkingSamples, sigLimit, outputLimit))
 	}
 	return out
 }

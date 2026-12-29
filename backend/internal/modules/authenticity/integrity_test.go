@@ -236,3 +236,15 @@ func TestIntegrityEmpty200(t *testing.T) {
 		t.Fatalf("missing IN4; checks=%+v", r.Checks)
 	}
 }
+
+func TestGeminiBodyOmitsMaxOutputTokensWhenUnset(t *testing.T) {
+	body := geminiBody("gemini-4-neon", []any{}, RequestConfig{})
+	if _, ok := body["generationConfig"]; ok {
+		t.Fatalf("zero MaxTokens should omit generationConfig, got %+v", body)
+	}
+	body = geminiBody("gemini-4-neon", []any{}, RequestConfig{MaxTokens: 1024})
+	gen, ok := body["generationConfig"].(map[string]any)
+	if !ok || gen["maxOutputTokens"] != 1024 {
+		t.Fatalf("explicit MaxTokens not sent: %+v", body)
+	}
+}

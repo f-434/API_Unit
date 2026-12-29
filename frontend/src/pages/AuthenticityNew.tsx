@@ -102,7 +102,7 @@ const defaultBuiltinToolExpected = '320988850'
 const defaultStreamPrompt = '请用英文逐行写出从 1 到 200 的每个数字的英文写法（例如 one, two, three ...），每行一个，不要省略，不要解释。'
 
 /** 单个检测模块卡片：标题行即主开关，开启后在卡片内部展开该模块的配置区。 */
-function CheckModule({ id, label, checked, onChange, extra, children }: {
+function CheckModule({ id, label, checked, onChange, extra, children, defaultExpanded = false }: {
   id: string
   label: string
   checked: boolean
@@ -110,8 +110,9 @@ function CheckModule({ id, label, checked, onChange, extra, children }: {
   /** 标题行右侧、开关之前的模块级状态或操作。 */
   extra?: ReactNode
   children?: ReactNode
+  defaultExpanded?: boolean
 }) {
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(defaultExpanded && checked)
   useEffect(() => {
     if (!checked) setExpanded(false)
   }, [checked])
@@ -255,6 +256,7 @@ export default function AuthenticityNew() {
     setIf('intLongContextTokens', d.longContextTokens)
     setIf('intThinkingSamples', d.thinkingSamples)
     setIf('intSignatureLimit', d.signatureCharsPerThoughtToken)
+    setIf('intMaxOutputTokens', d.maxOutputTokens)
     if (Object.keys(patch).length) form.setFieldsValue(patch)
   }, [configData, form])
 
@@ -380,6 +382,7 @@ export default function AuthenticityNew() {
           thinkingSamples: Number(v.intThinkingSamples || 1),
           signatureCharsPerThoughtToken: v.intSignatureLimit === undefined || v.intSignatureLimit === null
             ? undefined : Number(v.intSignatureLimit),
+          maxOutputTokens: Number(v.intMaxOutputTokens || 0),
         } : undefined,
         advisor: checks.advisor ? {
           toolType: v.advToolType || undefined,
@@ -464,6 +467,7 @@ export default function AuthenticityNew() {
           intLongContextTokens: 30000,
           intThinkingSamples: 1,
           intSignatureLimit: 20,
+          intMaxOutputTokens: 0,
         }}
       >
         <div className="panel">
@@ -563,7 +567,7 @@ export default function AuthenticityNew() {
             <CheckModule id="source" label="响应来源" checked={checks.source} onChange={v => setCheck('source', v)} />
             <CheckModule id="identity" label="模型身份特征" checked={checks.identity} onChange={v => setCheck('identity', v)} />
             <CheckModule id="consistency" label="数据一致性" checked={checks.consistency} onChange={v => setCheck('consistency', v)} />
-            <CheckModule id="integrity" label="输入/响应完整性（Gemini）" checked={checks.integrity} onChange={v => setCheck('integrity', v)}>
+            <CheckModule id="integrity" label="输入/响应完整性（Gemini）" checked={checks.integrity} onChange={v => setCheck('integrity', v)} defaultExpanded>
               <Row gutter={[12, 12]} align="top">
                 <Col xs={24}>
                   <Form.Item name="intPromptIds" label="Token 对账提示词（引用提示词库）" style={{ marginBottom: 0 }}>
@@ -603,6 +607,11 @@ export default function AuthenticityNew() {
                 <Col xs={12} lg={4}>
                   <Form.Item name="intSignatureLimit" label="签名/思考 Token 告警" style={{ marginBottom: 0 }}>
                     <InputNumber min={0} max={1000} step={1} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+                <Col xs={12} lg={4}>
+                  <Form.Item name="intMaxOutputTokens" label="输出上限 tokens（0=不限制）" style={{ marginBottom: 0 }}>
+                    <InputNumber min={0} step={256} style={{ width: '100%' }} />
                   </Form.Item>
                 </Col>
               </Row>

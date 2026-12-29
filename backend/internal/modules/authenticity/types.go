@@ -146,6 +146,9 @@ type IntegrityConfig struct {
 	// SignatureCharsPerThoughtToken 是 thoughtSignature 长度 / thoughtsTokenCount
 	// 的告警阈值；nil 使用默认值，<=0 表示关闭该启发式。
 	SignatureCharsPerThoughtToken *float64 `json:"signatureCharsPerThoughtToken,omitempty"`
+	// MaxOutputTokens 是完整性探针的 generationConfig.maxOutputTokens；
+	// 0 表示不发送该字段，由模型使用默认上限，避免输出被截断造成误判。
+	MaxOutputTokens int `json:"maxOutputTokens,omitempty"`
 }
 
 // StreamConfig 控制流式响应检测的提示词、输出上限、超时与时间判定阈值。

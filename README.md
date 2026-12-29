@@ -307,6 +307,7 @@ Base URL 支持带或不带 `/v1`、`/v1beta`、`/v1/chat/completions` 等后缀
    - **IN4 空包 200**：所有完整性探针中若出现 2xx 但无可见输出且 usage 为零/缺失的响应，判失败并记录耗时与请求 ID。
    - **IN5 长上下文思考**：按配置目标 Token 数构造长上下文并开启 `includeThoughts`，统计零思考次数/比例；零思考比例超过配置阈值时判失败。
    - **IN6 thoughtSignature 比例告警**：统计 `thoughtSignature` 长度 / `thoughtsTokenCount` 与思考摘要长度，超过配置阈值时仅作警告，不单独判伪。
+   - 完整性探针默认不发送 `generationConfig.maxOutputTokens`（由模型使用默认输出上限），避免输出被截断造成误判；如需限制可在配置中填写输出上限。
    - 主动探测只能按请求样本发现异常并做行为聚类；没有渠道 ID 响应头时无法映射到具体上游账号。
 7. **智力测试（SVG 动画，可选）**：让模型按固定系统提示词生成「XXXX 骑自行车」的 SVG 2D 动画 HTML。支持一次选择多个场景，每个场景独立请求并保存结果；报告只保留一条「生成结果可解析」检查，点「并排预览」可在同一弹窗中对照所有场景的动画、请求时间与提示词，动画质量和主题贴合度由使用者自行判断。测试会从回复中自动剥离 Markdown 围栏与前后解释，提取完整 HTML/SVG 并直接沙箱预览；`finish_reason` 为截断时自动加倍输出上限重试一次。默认关闭。
    - 支持动态指定思考等级 `thinkingLevel`（`low` / `medium` / `high` / `max`，留空为模型默认），SVG 与数学逻辑测试共用；按协议映射为 Claude `thinking`/`output_config.effort`、OpenAI 推理模型 `reasoning_effort`、Gemini 3.x `thinkingLevel` / 2.5 `thinkingBudget`，上游不支持时自动回退为不指定并在证据中记录。
