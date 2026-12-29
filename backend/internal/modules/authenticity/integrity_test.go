@@ -12,7 +12,6 @@ import (
 
 func TestIntegrityChecksGemini(t *testing.T) {
 	promptContent := "What is your exact model name/version and your knowledge cutoff date? Reply concisely in 2 short sentences."
-	localBase := int(float64(len(promptContent))/3.8) + 7
 	var lastNonce string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bad := strings.Contains(r.URL.Path, "gemini-4-neon")
@@ -50,22 +49,6 @@ func TestIntegrityChecksGemini(t *testing.T) {
 			return
 		}
 		text, _ := first["text"].(string)
-		if !bad && strings.Contains(text, "Additional reference material") {
-			// 本地分词器在离线测试中使用 heuristic：tokens = len/3.8 + 7。
-			ascii := 0
-			for _, ch := range text {
-				if ch < 128 {
-					ascii++
-				}
-			}
-			n := int(float64(ascii)/3.8) + 7
-			if n < 1 {
-				n = 1
-			}
-			n += 71 - localBase
-			_ = json.NewEncoder(w).Encode(geminiTextResponse("scaled", n, 5, 0, 0, ""))
-			return
-		}
 		switch {
 		case strings.Contains(text, "Reply with only this exact code"):
 			if idx := strings.LastIndex(text, ":"); idx >= 0 {
@@ -172,11 +155,14 @@ func TestIntegrityChecksGemini(t *testing.T) {
 		if c.ID == "IN1" && !strings.Contains(c.Evidence, "IMAGE=2") {
 			t.Fatalf("IN1 evidence missing modality: %s", c.Evidence)
 		}
-		if c.ID == "IN3" && !strings.Contains(c.Evidence, "固定话术") {
-			t.Fatalf("IN3 evidence missing fixed reply rule match: %s", c.Evidence)
+		if c.ID == "IN3" && !strings.Contains(c.Evidence, "跨提示词相同回复") {
+			t.Fatalf("IN3 evidence missing duplicate reply detection: %s", c.Evidence)
 		}
-		if c.ID == "IN2" && (!strings.Contains(c.Evidence, "53") || !strings.Contains(c.Evidence, "71") || !strings.Contains(c.Evidence, "manual") || !strings.Contains(c.Evidence, "长度缩放")) {
+		if c.ID == "IN2" && (!strings.Contains(c.Evidence, "53") || !strings.Contains(c.Evidence, "71") || !strings.Contains(c.Evidence, "manual")) {
 			t.Fatalf("IN2 evidence = %s", c.Evidence)
+		}
+		if c.ID == "IN2" && strings.Contains(c.Evidence, "本地分词器") {
+			t.Fatalf("IN2 evidence should not use local tokenizer estimate: %s", c.Evidence)
 		}
 		if c.ID == "IN6" && !strings.Contains(c.Evidence, "17120") {
 			t.Fatalf("IN6 evidence = %s", c.Evidence)
@@ -293,6 +279,44 @@ func TestIntegrityFixedReplyPatternsCompat(t *testing.T) {
 	}
 	if len(arrCfg.Integrity.FixedReplyPatterns) != 2 {
 		t.Fatalf("array patterns = %+v", arrCfg.Integrity.FixedReplyPatterns)
+	}
+}
+
+func TestIntegrityLegacyFixedReplyPatternsRemoved(t *testing.T) {
+	if got := DefaultIntegrityConfig().FixedReplyPatterns; len(got) != 0 {
+		t.Fatalf("default fixed reply patterns should be empty, got %+v", got)
+	}
+	patterns := append(legacyFixedReplyPatterns(), `(?i)^BLOCKED$`)
+	cfg := Config{Integrity: IntegrityConfig{FixedReplyPatterns: patterns}}
+	if err := normalizeIntegrityConfig(&cfg.Integrity, true); err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	if len(cfg.Integrity.FixedReplyPatterns) != 1 || cfg.Integrity.FixedReplyPatterns[0] != `(?i)^BLOCKED$` {
+		t.Fatalf("legacy defaults not filtered: %+v", cfg.Integrity.FixedReplyPatterns)
+	}
+	r := &modelRun{cfg: &cfg}
+	if pat := r.matchFixedReply("Hello! How can I help you today?"); pat != "" {
+		t.Fatalf("greeting shouldn't be flagged as fixed reply, matched %q", pat)
+	}
+	if pat := r.matchFixedReply("BLOCKED"); pat == "" {
+		t.Fatalf("custom fixed reply pattern not matched")
+	}
+}
+
+func TestIntegrityComparePromptTokensSkipsWithoutManualBaseline(t *testing.T) {
+	r := &modelRun{cfg: &Config{Integrity: IntegrityConfig{AnomalyThresholdPct: 10}}}
+	result := integrityPromptResult{
+		prompt:   model.Prompt{Name: "hi"},
+		res:      httpResult{Status: 200, Body: []byte(`{"usageMetadata":{"promptTokenCount":32}}`)},
+		parsed:   geminiResult{Usage: usageInfo{Prompt: 32, Reported: true}},
+		upstream: 32,
+	}
+	check, status, evidence := r.comparePromptTokens(result, 0, false)
+	if check != "missing_baseline" || status != StatusNA {
+		t.Fatalf("check=%s status=%s evidence=%s", check, status, evidence)
+	}
+	if !strings.Contains(evidence, "跳过对账") {
+		t.Fatalf("evidence = %s", evidence)
 	}
 }
 

@@ -134,7 +134,7 @@ type ChecksConfig struct {
 type IntegrityConfig struct {
 	// PromptIDs 引用提示词库中的提示词；默认使用内置模型身份提示词。
 	PromptIDs []string `json:"promptIds,omitempty"`
-	// AnomalyThresholdPct 用于上游 promptTokenCount 与本地/校准基准的偏差判定，
+	// AnomalyThresholdPct 用于上游 promptTokenCount 与提示词库校准基准的偏差判定，
 	// 以及零思考比例等统计告警阈值。
 	AnomalyThresholdPct float64 `json:"anomalyThresholdPct,omitempty"`
 	// FileURI 是非法 fileData 探针的地址模板；留空时每次运行生成随机不存在地址。
@@ -153,14 +153,9 @@ type IntegrityConfig struct {
 	// MaxOutputTokens 是完整性探针的 generationConfig.maxOutputTokens；
 	// 0 表示不发送该字段，由模型使用默认上限，避免输出被截断造成误判。
 	MaxOutputTokens int `json:"maxOutputTokens,omitempty"`
-	// TokenScalingProbe 控制是否对提示词追加可控长度的填充内容，校验上游
-	// promptTokenCount 的增量是否与本地估算一致；nil 默认开启。
-	TokenScalingProbe *bool `json:"tokenScalingProbe,omitempty"`
-	// TokenScalingPadTokens 是缩放探针追加的填充 Token 目标数。
-	TokenScalingPadTokens int `json:"tokenScalingPadTokens,omitempty"`
-	// FixedReplyPatterns 是固定回复/拦截话术的正则列表；nil 使用内置的
-	// 通用问候话术规则，空数组表示关闭该项检测。同时兼容旧配置中以换行
-	// 分隔的字符串形式。
+	// FixedReplyPatterns 是固定回复/拦截话术的正则列表；默认空（不启用内置规则），
+	// 仅用于匹配用户明确配置的已知固定/拦截话术。旧版本内置的通用问候话术规则
+	// 会在归一化时自动移除。同时兼容旧配置中以换行分隔的字符串形式。
 	FixedReplyPatterns StringList `json:"fixedReplyPatterns,omitempty"`
 
 	fixedReplyRes []*regexp.Regexp

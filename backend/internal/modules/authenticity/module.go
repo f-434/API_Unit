@@ -496,12 +496,8 @@ func notes(cfg *Config) []string {
 		if cfg.Integrity.MaxOutputTokens > 0 {
 			outputLimit = fmt.Sprintf("%d tokens", cfg.Integrity.MaxOutputTokens)
 		}
-		scaling := "关闭"
-		if cfg.Integrity.tokenScalingEnabled() {
-			scaling = fmt.Sprintf("开启（追加 %d tokens 填充，偏差阈值 %.1f%%）", cfg.Integrity.TokenScalingPadTokens, cfg.Integrity.AnomalyThresholdPct)
-		}
-		out = append(out, fmt.Sprintf("输入/响应完整性检测（Gemini）覆盖：非法 gs:// fileData 应被拒绝；提示词库提示词的 Token 对账（手工校准基准 + 本地分词器交叉校验 + 长度缩放增量校验，偏差阈值 %.1f%%，缩放探针 %s）；动态 nonce、跨提示词重复回复与固定话术正则检测（%d 条规则）；2xx 空包；长上下文思考（目标 %d tokens、%d 次）与 thoughtSignature 长度比例告警（%.1f 字符/思考 token，设为 0 关闭）；输出上限：%s；所有阈值均来自本次配置。",
-			cfg.Integrity.AnomalyThresholdPct, scaling, len(cfg.Integrity.FixedReplyPatterns),
+		out = append(out, fmt.Sprintf("输入/响应完整性检测（Gemini）覆盖：非法 gs:// fileData 应被拒绝；提示词库提示词的 Token 对账（仅使用提示词库手工校准基准，未维护时跳过对账，偏差阈值 %.1f%%）；动态 nonce、跨提示词重复回复与可配置固定话术正则检测（%d 条规则）；2xx 空包；长上下文思考（目标 %d tokens、%d 次）与 thoughtSignature 长度比例告警（%.1f 字符/思考 token，设为 0 关闭）；输出上限：%s；所有阈值均来自本次配置。",
+			cfg.Integrity.AnomalyThresholdPct, len(cfg.Integrity.FixedReplyPatterns),
 			cfg.Integrity.LongContextTokens, cfg.Integrity.ThinkingSamples, sigLimit, outputLimit))
 	}
 	return out

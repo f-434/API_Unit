@@ -143,8 +143,6 @@ export const api = {
       thinkingSamples?: number
       signatureCharsPerThoughtToken?: number
       maxOutputTokens?: number
-      tokenScalingProbe?: boolean
-      tokenScalingPadTokens?: number
       fixedReplyPatterns?: string[]
     }
   }>('/api/authenticity/config'),

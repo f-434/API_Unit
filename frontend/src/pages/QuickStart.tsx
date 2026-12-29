@@ -187,7 +187,7 @@ export default function QuickStart() {
       for (const key of [
         'promptIds', 'anomalyThresholdPct', 'fileUri', 'fileSamples',
         'longContextTokens', 'thinkingSamples', 'signatureCharsPerThoughtToken',
-        'maxOutputTokens', 'tokenScalingProbe', 'tokenScalingPadTokens', 'fixedReplyPatterns',
+        'maxOutputTokens', 'fixedReplyPatterns',
       ] as const) {
         const value = itg[key]
         if (value !== undefined && value !== null) authenticityDefaults[`integrity.${key}`] = value
