@@ -408,22 +408,24 @@ Base URL 支持带或不带 `/v1`、`/v1beta`、`/v1/chat/completions` 等后缀
 
 ### 5.8 缓存命中（Prompt Caching）
 
-**目标**：测量 OpenAI 兼容接口的 Prompt Caching 命中率，并对比不同上游 / 模型 / Region 的缓存行为。
+**目标**：测量 OpenAI / Gemini 接口的 Prompt Caching 命中率，并对比不同上游 / 模型 / Region 的缓存行为。
 
 **测试方式**
 
 - 所有实测请求共用一段确定性的长 system 前缀（默认 80 条规则，约 1800+ tokens）；可选先发送 1 次预热请求并等待，再并发或串行发送 N 次实测请求。
 - 接口可选 OpenAI Chat Completions（默认）或 Responses；Responses 直接请求 `/v1/responses`，使用 `input` + `input_tokens_details.cached_tokens`。
-- 可选发送 `prompt_cache_key`；兼容 Chat Completions 的 `cached_tokens` / `prompt_cache_hit_tokens`，以及 Responses 的 `input_tokens_details.cached_tokens`。
-- 命中判定：上游 usage 中 `cached_tokens > 0`。失败请求不计入命中率与缓存占比分母；预热请求单独展示，不计入实测分母。
+- Gemini 协议目标请求 `/v1beta/models/{model}:generateContent`，system 前缀放入 `systemInstruction`，使用 `usageMetadata.cachedContentTokenCount`；Gemini 采用隐式缓存，需模型支持且前缀达到该模型的最小缓存 Token（可按模型调大前缀重复次数）。
+- 可选发送 `prompt_cache_key`（仅对 OpenAI 目标生效）；兼容 Chat Completions 的 `cached_tokens` / `prompt_cache_hit_tokens`，Responses 的 `input_tokens_details.cached_tokens`，以及 Gemini 的 `usageMetadata.cachedContentTokenCount`。
+- 命中判定：上游 usage 中缓存 Token 数 `> 0`。失败请求不计入命中率与缓存占比分母；预热请求单独展示，不计入实测分母。
 - 报告包含命中率、缓存 Token 占比、输入 / 缓存 Token、平均延迟、Region 分布、模型汇总与逐条请求。
 - Region 从响应头动态提取：优先匹配 `region/location/zone/area/geo/colo` 等头名，再用内置的 AWS / GCP / Azure / 阿里云 / Cloudflare 值规则兜底；可在高级参数中覆盖正则。
-- 支持 OpenAI Chat Completions 与 Responses 两种接口。Claude 的 `cache_control`、Gemini 的 `cachedContent` 属于不同的缓存机制，不在本模块口径内。
+- 支持 OpenAI Chat Completions / Responses 与 Gemini generateContent；Claude 的 `cache_control` 不在本模块口径内。
 
 **边界**
 
 - 命中率取决于上游实际缓存策略与相同前缀；本工具只测量，不强制缓存。
-- 上游未返回 usage 或缓存字段时，结果会以 `cached_tokens=0` 呈现，需结合上游日志确认。
+- 上游未返回 usage 或缓存字段时，结果会以缓存 Token 为 0 呈现，需结合上游日志确认。
+- Gemini 隐式缓存由上游自动管理，不支持用 `prompt_cache_key` 或显式 `cachedContent` 指定缓存对象。
 - Region 是网关响应头特征，不是模型能力；部分网关会剥离或改写。
 
 ---

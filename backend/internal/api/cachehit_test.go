@@ -372,6 +372,144 @@ func TestCacheHitProtocolOverride(t *testing.T) {
 	}
 }
 
+// TestCacheHitGeminiEndToEnd 验证 Gemini generateContent 的请求构造、
+// usageMetadata.cachedContentTokenCount 解析与命中率汇总。
+func TestCacheHitGeminiEndToEnd(t *testing.T) {
+	var calls int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1beta/models/gemini-2.5-flash:generateContent" {
+			http.NotFound(w, r)
+			return
+		}
+		if got := r.Header.Get("x-goog-api-key"); got != "sk-test" {
+			http.Error(w, "bad auth", http.StatusUnauthorized)
+			return
+		}
+		var body struct {
+			SystemInstruction struct {
+				Parts []struct {
+					Text string `json:"text"`
+				} `json:"parts"`
+			} `json:"systemInstruction"`
+			Contents []struct {
+				Role  string `json:"role"`
+				Parts []struct {
+					Text string `json:"text"`
+				} `json:"parts"`
+			} `json:"contents"`
+			PromptCacheKey string `json:"prompt_cache_key"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if body.PromptCacheKey != "" {
+			http.Error(w, "gemini must not receive prompt_cache_key", http.StatusBadRequest)
+			return
+		}
+		if len(body.SystemInstruction.Parts) == 0 || len(body.SystemInstruction.Parts[0].Text) < 1000 {
+			http.Error(w, "missing long system prefix", http.StatusBadRequest)
+			return
+		}
+		if len(body.Contents) == 0 || body.Contents[0].Role != "user" {
+			http.Error(w, "missing user content", http.StatusBadRequest)
+			return
+		}
+		n := atomic.AddInt64(&calls, 1)
+		cached := 0
+		if n > 1 {
+			cached = 1800
+		}
+		w.Header().Set("X-Region", "asia-northeast1")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"responseId":   "gemini-resp-test",
+			"modelVersion": "gemini-2.5-flash",
+			"candidates": []map[string]any{{
+				"content":      map[string]any{"parts": []map[string]any{{"text": "OK"}}},
+				"finishReason": "STOP",
+			}},
+			"usageMetadata": map[string]any{
+				"promptTokenCount":        2000,
+				"candidatesTokenCount":    1,
+				"totalTokenCount":         2001,
+				"cachedContentTokenCount": cached,
+			},
+		})
+	}))
+	defer upstream.Close()
+
+	base, target, cleanup := newCacheHitAPI(t, upstream.URL, model.ProtocolGemini)
+	defer cleanup()
+
+	raw, _ := json.Marshal(map[string]any{
+		"kind": "cache_hit",
+		"config": map[string]any{
+			"targets":         []map[string]any{{"targetId": target.ID, "model": "gemini-2.5-flash"}},
+			"count":           3,
+			"concurrency":     2,
+			"warmup":          true,
+			"warmupWaitMs":    10,
+			"cacheKey":        "ignored-for-gemini",
+			"maxOutputTokens": 16,
+			"timeoutMs":       5000,
+		},
+	})
+	resp, err := http.Post(base+"/api/runs", "application/json", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("create run: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		data, _ := io.ReadAll(resp.Body)
+		t.Fatalf("create run HTTP %d: %s", resp.StatusCode, data)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil || created.ID == "" {
+		t.Fatalf("decode run id: %v", err)
+	}
+
+	summary := waitCacheHitRun(t, base, created.ID)
+	rawReport, err := json.Marshal(summary.Data)
+	if err != nil {
+		t.Fatalf("marshal report: %v", err)
+	}
+	var report cachehit.Report
+	if err := json.Unmarshal(rawReport, &report); err != nil {
+		t.Fatalf("decode report: %v", err)
+	}
+	s := report.Summary
+	if s.Requests != 3 || s.Planned != 3 || s.Warmups != 1 || s.Succeeded != 3 || s.Failed != 0 {
+		t.Fatalf("summary counts = %+v", s)
+	}
+	if s.Hits != 3 || s.HitRate != 100 || s.CacheRate != 90 {
+		t.Fatalf("summary rates = %+v", s)
+	}
+	if s.InputTokens != 6000 || s.CachedTokens != 5400 {
+		t.Fatalf("summary tokens = %+v", s)
+	}
+	if s.Regions["asia-northeast1"] != 3 {
+		t.Fatalf("regions = %+v", s.Regions)
+	}
+	if len(report.Models) != 1 || report.Models[0].Protocol != "gemini" ||
+		!strings.HasSuffix(report.Models[0].Endpoint, "/v1beta/models/gemini-2.5-flash:generateContent") {
+		t.Fatalf("models = %+v", report.Models)
+	}
+	if len(report.Requests) != 4 {
+		t.Fatalf("requests = %d", len(report.Requests))
+	}
+	for _, r := range report.Requests {
+		if r.Protocol != "gemini" {
+			t.Fatalf("request protocol = %+v", r)
+		}
+	}
+	detail := firstCacheHitItem(t, base, created.ID)
+	if !strings.Contains(detail.ResponseHeaders, "X-Region: asia-northeast1\r\n") {
+		t.Fatalf("responseHeaders = %q", detail.ResponseHeaders)
+	}
+}
+
 // TestCacheHitResponsesEndToEnd 验证 Responses 接口的请求构造、usage 解析、
 // Session.Record 落库与命中率汇总。
 func TestCacheHitResponsesEndToEnd(t *testing.T) {

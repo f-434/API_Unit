@@ -18,7 +18,8 @@ import (
 	"apiunit/internal/store"
 )
 
-// Module 实现 OpenAI Prompt Caching 命中率测试。
+// Module 实现 Prompt Caching 命中率测试，支持 OpenAI（Chat Completions /
+// Responses）与 Gemini（generateContent 隐式缓存）。
 type Module struct {
 	store *store.Store
 }
@@ -275,28 +276,37 @@ func (m *Module) resolveJobs(cfg *Config) ([]job, []ModelReport) {
 			})
 			continue
 		}
-		endpoint := protocol.Endpoint(root, model.ProtocolOpenAI, spec.Model, false)
-		if cfg.APIStyle == "responses" {
-			endpoint = root + "/v1/responses"
-		}
-		if proto != model.ProtocolOpenAI {
+		var endpoint string
+		switch proto {
+		case model.ProtocolOpenAI:
+			endpoint = protocol.Endpoint(root, model.ProtocolOpenAI, spec.Model, false)
+			if cfg.APIStyle == "responses" {
+				endpoint = root + "/v1/responses"
+			}
+		case model.ProtocolGemini:
+			endpoint = protocol.Endpoint(root, model.ProtocolGemini, spec.Model, false)
+		default:
 			skipped = append(skipped, ModelReport{
 				TargetID: info.ID, TargetName: spec.Label, Model: spec.Model,
-				Protocol: string(proto), Endpoint: endpoint,
-				Error: "缓存命中测试仅支持 OpenAI 协议（Chat Completions / Responses），已跳过",
+				Protocol: string(proto), Endpoint: protocol.Endpoint(root, model.ProtocolOpenAI, spec.Model, false),
+				Error: "缓存命中测试仅支持 OpenAI 协议（Chat Completions / Responses）与 Gemini 协议（generateContent），已跳过",
 			})
 			continue
 		}
-		// Exec 会用 Target.Protocol 选择实际端点；显式覆盖为 OpenAI，
-		// 避免渠道存储为 claude/auto 时仍发到 /v1/messages。
-		info.Protocol = model.ProtocolOpenAI
+		// Exec 会用 Target.Protocol 选择实际端点；这里固定为解析后的协议，
+		// 避免渠道存储为 claude/auto 时仍发到 /v1/messages，或 Gemini 被误发到 OpenAI 端点。
+		info.Protocol = proto
 		jobs = append(jobs, job{spec: spec, info: info, endpoint: endpoint})
 	}
 	return jobs, skipped
 }
 
 func runRequest(ctx context.Context, sess *engine.Session, cfg *Config, j job, extractor *RegionExtractor, systemPrompt string, warmup bool, index int) (model.Item, bool) {
-	if cfg.APIStyle == "responses" {
+	proto := j.info.Protocol
+	if proto == "" {
+		proto = model.ProtocolOpenAI
+	}
+	if proto == model.ProtocolOpenAI && cfg.APIStyle == "responses" {
 		return runResponses(ctx, sess, cfg, j, extractor, systemPrompt, warmup, index)
 	}
 	zero := 0.0
@@ -314,11 +324,18 @@ func runRequest(ctx context.Context, sess *engine.Session, cfg *Config, j job, e
 		{Role: "user", Content: userPrompt},
 	}
 	extra := map[string]any{}
-	if cfg.CacheKey != "" {
+	cacheKey := ""
+	apiStyle := cfg.APIStyle
+	if proto == model.ProtocolOpenAI && cfg.CacheKey != "" {
 		extra["prompt_cache_key"] = cfg.CacheKey
+		cacheKey = cfg.CacheKey
+	}
+	if proto == model.ProtocolGemini {
+		// Gemini generateContent 使用隐式缓存（相同前缀自动命中），不支持 prompt_cache_key。
+		apiStyle = string(model.ProtocolGemini)
 	}
 	return sess.Exec(ctx, engine.ExecRequest{
-		Target: j.info, Model: j.spec.Model, Protocol: model.ProtocolOpenAI,
+		Target: j.info, Model: j.spec.Model, Protocol: proto,
 		Messages: msgs, MaxTokens: cfg.MaxOutputTokens, Temperature: &zero,
 		Stream: false, Timeout: time.Duration(cfg.TimeoutMs) * time.Millisecond,
 		Retry: cfg.Retry, Capture: cfg.Capture,
@@ -328,8 +345,8 @@ func runRequest(ctx context.Context, sess *engine.Session, cfg *Config, j job, e
 			"targetLabel": j.spec.Label,
 			"warmup":      warmup,
 			"repetition":  index,
-			"cacheKey":    cfg.CacheKey,
-			"apiStyle":    "chat",
+			"cacheKey":    cacheKey,
+			"apiStyle":    apiStyle,
 		},
 		RequestOverride: &protocol.ChatRequest{
 			Model: j.spec.Model, Messages: msgs, MaxTokens: cfg.MaxOutputTokens,
@@ -386,7 +403,7 @@ func buildReport(jobs []job, skipped []ModelReport, requests []RequestReport, cf
 		k := key{j.info.ID, j.spec.Model}
 		models[k] = &ModelReport{
 			TargetID: j.info.ID, TargetName: j.spec.Label, Model: j.spec.Model,
-			Protocol: string(model.ProtocolOpenAI), Endpoint: j.endpoint,
+			Protocol: string(j.info.Protocol), Endpoint: j.endpoint,
 			Regions: map[string]int64{},
 		}
 	}
@@ -481,9 +498,10 @@ func buildReport(jobs []job, skipped []ModelReport, requests []RequestReport, cf
 		Requests: requests,
 		Summary:  summary,
 		Notes: []string{
-			"命中判定：上游 usage 中 cached_tokens > 0；失败请求不计入命中率分母。",
+			"命中判定：上游 usage 中 cached_tokens（OpenAI）或 cachedContentTokenCount（Gemini）> 0；失败请求不计入命中率分母。",
 			"缓存命中依赖相同前缀与上游实际缓存策略；本工具只测量，不强制缓存。",
-			"支持 OpenAI Chat Completions / Responses；Claude / Gemini 的缓存机制不同，不在本模块口径内。",
+			"支持 OpenAI Chat Completions / Responses 与 Gemini generateContent；Claude 的 cache_control 不在本模块口径内。",
+			"Gemini 使用隐式缓存，需模型支持且前缀达到模型的最小缓存 Token；prompt_cache_key 仅对 OpenAI 生效。",
 			"Region 来自响应头；不同网关的头名不统一，可在高级参数中覆盖正则。",
 		},
 	}

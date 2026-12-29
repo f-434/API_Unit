@@ -65,15 +65,15 @@ export default function CacheHitNew() {
     return out
   }, [targets, channelMap])
 
-  const nonOpenAI = useMemo(
-    () => expanded.filter(t => t.protocol !== 'auto' && t.protocol !== 'openai'),
+  const unsupported = useMemo(
+    () => expanded.filter(t => t.protocol !== 'auto' && t.protocol !== 'openai' && t.protocol !== 'gemini'),
     [expanded],
   )
   const planned = expanded.length * Number(count || 0) + (warmup ? expanded.length : 0)
 
   const submit = async (v: any) => {
     if (!expanded.length) return message.error('请至少配置一个上游和模型')
-    if (nonOpenAI.length === expanded.length) return message.error('缓存命中测试仅支持 OpenAI 协议（Chat Completions / Responses）')
+    if (unsupported.length === expanded.length) return message.error('缓存命中测试仅支持 OpenAI（Chat Completions / Responses）与 Gemini（generateContent）协议')
     setSubmitting(true)
     try {
       const config = {
@@ -127,12 +127,12 @@ export default function CacheHitNew() {
           <Form.Item name="targets" rules={[{ required: true }]}>
             <TargetRowsEditor autoFromTarget multiModel />
           </Form.Item>
-          {!!nonOpenAI.length && (
+          {!!unsupported.length && (
             <Alert
               type="warning"
               showIcon
-              message="这些目标不是 OpenAI 协议，启动后会被跳过"
-              description={nonOpenAI.map(t => `${t.label || t.model}（${t.protocol}）`).join('、')}
+              message="这些目标协议暂不支持缓存命中测试，启动后会被跳过"
+              description={unsupported.map(t => `${t.label || t.model}（${t.protocol}）`).join('、')}
             />
           )}
         </div>
@@ -141,7 +141,7 @@ export default function CacheHitNew() {
           <div className="panel-title">2. 缓存场景</div>
           <Row gutter={[14, 6]}>
             <Col xs={12} lg={4}>
-              <Form.Item name="apiStyle" label="接口">
+              <Form.Item name="apiStyle" label="接口（OpenAI）">
                 <Select options={[{ value: 'chat', label: 'Chat Completions' }, { value: 'responses', label: 'Responses' }]} />
               </Form.Item>
             </Col>
@@ -149,7 +149,7 @@ export default function CacheHitNew() {
             <Col xs={12} lg={4}><Form.Item name="concurrency" label="并发"><InputNumber min={1} max={64} style={{ width: '100%' }} /></Form.Item></Col>
             <Col xs={12} lg={4}><Form.Item name="warmup" label="预热" valuePropName="checked"><Switch /></Form.Item></Col>
             <Col xs={12} lg={4}><Form.Item name="warmupWaitMs" label="预热后等待 ms"><InputNumber min={0} max={60000} style={{ width: '100%' }} /></Form.Item></Col>
-            <Col xs={24} lg={8}><Form.Item name="cacheKey" label="prompt_cache_key（可选）"><Input placeholder="留空不发送" /></Form.Item></Col>
+            <Col xs={24} lg={8}><Form.Item name="cacheKey" label="prompt_cache_key（仅 OpenAI，可选）"><Input placeholder="留空不发送" /></Form.Item></Col>
           </Row>
         </div>
 

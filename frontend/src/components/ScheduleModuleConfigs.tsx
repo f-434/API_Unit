@@ -113,7 +113,7 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
     ...RETRY_FIELDS,
   ],
   cache_hit: [
-    { path: 'apiStyle', label: '接口', type: 'select', defaultValue: 'chat', span: 4, options: [
+    { path: 'apiStyle', label: '接口（OpenAI）', type: 'select', defaultValue: 'chat', span: 4, options: [
       { value: 'chat', label: 'Chat Completions' },
       { value: 'responses', label: 'Responses' },
     ] },
@@ -121,7 +121,7 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
     { path: 'concurrency', label: '并发', type: 'number', min: 1, max: 64, defaultValue: 5, span: 4 },
     { path: 'warmup', label: '预热', type: 'switch', defaultValue: true, span: 4 },
     { path: 'warmupWaitMs', label: '预热后等待 ms', type: 'number', min: 0, max: 60000, defaultValue: 1000, span: 4 },
-    { path: 'cacheKey', label: 'prompt_cache_key', type: 'text', placeholder: '留空不发送', span: 8 },
+    { path: 'cacheKey', label: 'prompt_cache_key（仅 OpenAI）', type: 'text', placeholder: '留空不发送', span: 8 },
     { path: 'autoPrompt', label: '自动长前缀', type: 'switch', defaultValue: true, span: 4 },
     { path: 'prefixRepeat', label: '前缀重复次数', type: 'number', min: 1, max: 500, defaultValue: 80, span: 4,
       when: get => get('autoPrompt') !== false },

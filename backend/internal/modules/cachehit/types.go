@@ -2,8 +2,8 @@ package cachehit
 
 import "apiunit/internal/engine"
 
-// TargetSpec 是一个“上游 + 模型”的组合。缓存命中测试只支持 OpenAI Chat
-// Completions；其他协议会在报告中标记为未执行。
+// TargetSpec 是一个“上游 + 模型”的组合。缓存命中测试支持 OpenAI
+// （Chat Completions / Responses）与 Gemini（generateContent）；其他协议会在报告中标记为未执行。
 type TargetSpec struct {
 	TargetID string `json:"targetId"`
 	Model    string `json:"model"`
@@ -18,8 +18,8 @@ type Config struct {
 	Concurrency     int                `json:"concurrency"`  // 实测阶段的在途请求数
 	Warmup          bool               `json:"warmup"`       // 是否先发送预热请求
 	WarmupWaitMs    *int               `json:"warmupWaitMs"` // 预热后等待时间；nil 表示未设置
-	APIStyle        string             `json:"apiStyle"`     // chat | responses
-	CacheKey        string             `json:"cacheKey"`     // 可选 prompt_cache_key
+	APIStyle        string             `json:"apiStyle"`     // chat | responses（仅 OpenAI 生效）
+	CacheKey        string             `json:"cacheKey"`     // 可选 prompt_cache_key（仅 OpenAI 生效）
 	SystemPrompt    string             `json:"systemPrompt"` // 留空自动生成
 	PrefixRepeat    int                `json:"prefixRepeat"` // 自动前缀重复次数
 	UserPrompt      string             `json:"userPrompt"`
