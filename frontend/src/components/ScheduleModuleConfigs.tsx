@@ -179,7 +179,7 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
     { path: 'checks.source', label: '响应来源', type: 'switch', defaultValue: true, span: 4 },
     { path: 'checks.identity', label: '模型身份特征', type: 'switch', defaultValue: true, span: 4 },
     { path: 'checks.consistency', label: '数据一致性', type: 'switch', defaultValue: true, span: 4 },
-    { path: 'checks.integrity', label: '输入/响应完整性（Gemini）', type: 'switch', defaultValue: true, span: 4 },
+    { path: 'checks.integrity', label: '输入/响应完整性（Gemini）', type: 'switch', defaultValue: false, span: 4 },
     { path: 'checks.signature', label: '思维签名真实性', type: 'switch', defaultValue: true, span: 4 },
     { path: 'checks.advisor', label: 'Claude Advisor Tool', type: 'switch', defaultValue: false, span: 4 },
     { path: 'hosted.enabled', label: '工具调用（MCP / 证明页）', type: 'switch', defaultValue: false, span: 4 },

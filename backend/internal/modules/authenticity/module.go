@@ -125,7 +125,7 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 	if !checksProvided {
 		c.Checks = ChecksConfig{
 			Fingerprint: true, Source: true, Identity: true,
-			Consistency: true, Signature: true, Integrity: true,
+			Consistency: true, Signature: true,
 		}
 	}
 

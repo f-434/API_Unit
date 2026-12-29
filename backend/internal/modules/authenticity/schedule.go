@@ -39,7 +39,7 @@ func (m *Module) BuildScheduleConfig(st *store.Store, targetID string, models []
 		"concurrency": 2, "repetitions": 1, "timeoutMs": 180000,
 		"checks": map[string]any{
 			"fingerprint": true, "source": true, "identity": true,
-			"consistency": true, "signature": true, "integrity": true,
+			"consistency": true, "signature": true, "integrity": false,
 			"intelligence": false, "advisor": false, "builtinTool": false,
 		},
 		"integrity": DefaultIntegrityConfig(),

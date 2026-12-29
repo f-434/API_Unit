@@ -1,10 +1,9 @@
 import ScrollTable from '../components/ScrollTable'
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from 'react-router-dom'
 import { Alert, Button, Descriptions, Input, InputNumber, Popconfirm, Space, Tag, message } from 'antd'
 import {
-  CloudDownloadOutlined, DeleteOutlined, DownloadOutlined, PlusOutlined, ReloadOutlined, SaveOutlined, SafetyCertificateOutlined, SyncOutlined,
+  CloudDownloadOutlined, DeleteOutlined, DownloadOutlined, PlusOutlined, ReloadOutlined, SaveOutlined, SyncOutlined,
 } from '@ant-design/icons'
 import { api } from '../api'
 import type { TokenFamilyNode } from '../types'
@@ -140,7 +139,6 @@ function FamilyRows({ nodes, path, editingKey, onPatch, onAdd, onRemove, onBlur 
 }
 
 export default function Settings() {
-  const navigate = useNavigate()
   const qc = useQueryClient()
   const { data: settings } = useQuery({ queryKey: ['settings'], queryFn: api.settings })
   const { data: meta, refetch: refetchMeta, isFetching: metaFetching } = useQuery({ queryKey: ['meta'], queryFn: api.meta })
@@ -399,14 +397,6 @@ export default function Settings() {
       </div>
 
       <AuthenticityHostedSettings />
-
-      <div className="panel">
-        <div className="panel-title">模型真实性检测配置</div>
-        <Space wrap>
-          <span>输入/响应完整性、接口指纹、响应来源、身份、一致性、思维签名、流式等检测项的开关与阈值，在「新建模型真实性测试」页的“检测项”区域配置（“输入/响应完整性”默认展开）。</span>
-          <Button icon={<SafetyCertificateOutlined />} onClick={() => navigate('/authenticity/new')}>打开新建模型真实性测试</Button>
-        </Space>
-      </div>
 
       <EmailSettings />
 

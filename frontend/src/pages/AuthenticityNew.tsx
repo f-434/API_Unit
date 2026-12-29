@@ -82,7 +82,7 @@ const defaultChecks: CheckState = {
   source: true,
   identity: true,
   consistency: true,
-  integrity: true,
+  integrity: false,
   signature: true,
   intelligence: false,
   advisor: false,
@@ -580,7 +580,7 @@ export default function AuthenticityNew() {
             <CheckModule id="source" label="响应来源" checked={checks.source} onChange={v => setCheck('source', v)} />
             <CheckModule id="identity" label="模型身份特征" checked={checks.identity} onChange={v => setCheck('identity', v)} />
             <CheckModule id="consistency" label="数据一致性" checked={checks.consistency} onChange={v => setCheck('consistency', v)} />
-            <CheckModule id="integrity" label="输入/响应完整性（Gemini）" checked={checks.integrity} onChange={v => setCheck('integrity', v)} defaultExpanded>
+            <CheckModule id="integrity" label="输入/响应完整性（Gemini）" checked={checks.integrity} onChange={v => setCheck('integrity', v)}>
               <Row gutter={[12, 12]} align="top">
                 <Col xs={24}>
                   <Form.Item name="intPromptIds" label="Token 对账提示词（引用提示词库）" style={{ marginBottom: 0 }}>

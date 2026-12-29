@@ -300,7 +300,7 @@ Base URL 支持带或不带 `/v1`、`/v1beta`、`/v1/chat/completions` 等后缀
    - GPT（OpenAI 协议）：通过 Responses API（`store=false`、`include=["reasoning.encrypted_content"]`）拿到 reasoning item 的 `encrypted_content` 与 function_call；真实 encrypted_content 回放并附 `function_call_output` 要求 200 且使用工具结果；篡改 encrypted_content 回放，真实上游应返回 400。
    - 模型不支持或未返回对应签名时记 N/A。
 5. **流式响应真实性（可选，默认关闭）**：按配置次数（默认 3 次，串行执行）发起真实流式请求（OpenAI / Azure 走 Chat Completions，Claude 走 Messages，Gemini 走 `streamGenerateContent?alt=sse`，自动识别 AI Studio 与 Vertex），记录每个 SSE 事件到达时间并校验官方字段、内容增量分块数与时间分布。整段回答仅 1 个内容块，或内容块全部集中在响应末尾窗口且分块明显偏少时判为伪流式，模型结论标为「可疑」；仅有时间集中但分块正常时只作警告。报告中「流式明细」可并排查看每次结果、指标与内容块到达时间线；Vertex 目标需将 Base URL 配到 `/v1/projects/{project}/locations/{location}/publishers/google` 资源根路径，并使用 Bearer access token。
-6. **输入/响应完整性（Gemini，可选，默认开启）**：面向 Gemini 原生接口检测入口网关常见的改写/吞包问题，所有阈值均在配置中可调：
+6. **输入/响应完整性（Gemini，可选，默认关闭）**：面向 Gemini 原生接口检测入口网关常见的改写/吞包问题，所有阈值均在配置中可调：
    - **IN1 非法 fileData**：向 `generateContent` 发送虚构的 `gs://` `fileData`（默认每次随机生成不存在的 bucket，可配置 URI 模板），真实上游应返回 4xx；若返回 2xx 则判失败，并解析 `usageMetadata.promptTokensDetails` 展示 TEXT / IMAGE 等模态 Token 与响应正文。
    - **IN2 提示词 Token 对账**：提示词直接引用提示词库（默认内置“模型身份与知识截止”，可在提示词页编辑/校准），期望本地 Token 优先使用提示词库中的手工校准基准（按渠道口径逐级匹配），未维护时回退本地分词器。
      - 同时计算本地分词器基准并与手工基准交叉校验：两者偏差超过阈值时给出告警，提示手工基准可能被同线路校准污染。
