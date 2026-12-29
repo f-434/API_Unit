@@ -642,6 +642,19 @@ const AUTH_CHECK_DEFS: AuthCheckDef[] = [
   { key: 'source', path: 'checks.source', label: '响应来源' },
   { key: 'identity', path: 'checks.identity', label: '模型身份特征' },
   { key: 'consistency', path: 'checks.consistency', label: '数据一致性' },
+  {
+    key: 'integrity',
+    path: 'checks.integrity',
+    label: '输入/响应完整性（Gemini）',
+    fields: [
+      'integrity.promptIds', 'integrity.anomalyThresholdPct',
+      'integrity.fileSamples', 'integrity.longContextTokens',
+      'integrity.thinkingSamples', 'integrity.signatureCharsPerThoughtToken',
+      'integrity.maxOutputTokens', 'integrity.tokenScalingProbe',
+      'integrity.tokenScalingPadTokens', 'integrity.fixedReplyPatterns',
+      'integrity.fileUri',
+    ],
+  },
   { key: 'signature', path: 'checks.signature', label: '思维签名真实性（Gemini / Claude / GPT）' },
   {
     key: 'advisor',
