@@ -366,7 +366,13 @@ export interface CacheHitRequest {
   regionHeader?: string
   requestId?: string
   error?: string
+  errorType?: string
   cost: number
+  reasoningTokens?: number
+  responseModel?: string
+  empty200?: boolean
+  zeroThinking?: boolean
+  flags?: string[]
 }
 
 export interface CacheHitModel {
@@ -387,6 +393,36 @@ export interface CacheHitModel {
   avgLatencyMs: number
   regions?: Record<string, number>
   error?: string
+  reasoningTokens?: number
+  avgReasoningTokens?: number
+  empty200?: number
+  zeroThinking?: number
+  zeroThinkingRate?: number
+  suspiciousFixedRatio?: boolean
+  fixedRatioCount?: number
+  fixedRatioRate?: number
+  dominantCacheRatioPct?: number
+  fixedRatioMetric?: string
+  fixedRatioRule?: string
+  anomalyFlags?: string[]
+  groups?: CacheHitBehaviorGroup[]
+}
+
+export interface CacheHitBehaviorGroup {
+  key: string
+  name: string
+  requests: number
+  succeeded: number
+  failed: number
+  hits: number
+  hitRate: number
+  inputTokens: number
+  cachedTokens: number
+  cacheRate: number
+  avgLatencyMs: number
+  avgReasoningTokens: number
+  empty200: number
+  zeroThinking: number
 }
 
 export interface CacheHitSummary {
@@ -405,6 +441,11 @@ export interface CacheHitSummary {
   regions?: Record<string, number>
   elapsedMs: number
   cost: number
+  fixedRatioCount?: number
+  suspiciousModels?: number
+  empty200?: number
+  zeroThinking?: number
+  reasoningTokens?: number
 }
 
 export interface CacheHitReport {

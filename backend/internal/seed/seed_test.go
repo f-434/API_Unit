@@ -13,7 +13,7 @@ func TestRetiredPromptsNotSeeded(t *testing.T) {
 			t.Fatalf("已下线的提示词仍在种子中: %s", p.ID)
 		}
 	}
-	if len(Prompts()) != 2 {
-		t.Fatalf("内置提示词应保留 2 条，实际 %d 条", len(Prompts()))
+	if len(Prompts()) != 3 {
+		t.Fatalf("内置提示词应保留 3 条，实际 %d 条", len(Prompts()))
 	}
 }

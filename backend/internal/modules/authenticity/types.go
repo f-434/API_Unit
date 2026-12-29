@@ -41,6 +41,7 @@ const (
 	GroupAdvisor      = "advisor"
 	GroupHosted       = "hosted"
 	GroupStream       = "stream"
+	GroupIntegrity    = "integrity"
 	GroupCustom       = "custom"
 )
 
@@ -62,6 +63,7 @@ type Config struct {
 	Hosted       HostedConfig       `json:"hosted"`
 	BuiltinTool  BuiltinToolConfig  `json:"builtinTool"`
 	Stream       StreamConfig       `json:"stream"`
+	Integrity    IntegrityConfig    `json:"integrity"`
 	Thresholds   Thresholds         `json:"thresholds"`
 	// CustomProbes lets advanced users add protocol-agnostic probes without a
 	// code change. Each probe is one HTTP request plus deterministic
@@ -118,6 +120,32 @@ type ChecksConfig struct {
 	// 多次真实流式请求，校验 SSE 协议字段、回答分块增量与各事件到达时间分布，
 	// 识别等模型全部生成完才一次性返回的伪流式。默认关闭。
 	Stream bool `json:"stream"`
+	// Integrity 是可选的“输入/响应完整性”测试（Gemini）：非法 fileData、
+	// 提示词透传与 Token 对账、空包 200、长上下文思考与签名比例等。
+	Integrity bool `json:"integrity"`
+}
+
+// IntegrityConfig 控制输入/响应完整性检测的参数。所有阈值都可配置，避免
+// 把某一次渠道异常的数值写死进检测逻辑。
+type IntegrityConfig struct {
+	// PromptIDs 引用提示词库中的提示词；默认使用内置模型身份提示词。
+	PromptIDs []string `json:"promptIds,omitempty"`
+	// AnomalyThresholdPct 用于上游 promptTokenCount 与本地/校准基准的偏差判定，
+	// 以及零思考比例等统计告警阈值。
+	AnomalyThresholdPct float64 `json:"anomalyThresholdPct,omitempty"`
+	// FileURI 是非法 fileData 探针的地址模板；留空时每次运行生成随机不存在地址。
+	// 支持 {nonce} 占位符。
+	FileURI string `json:"fileUri,omitempty"`
+	// FileSamples 是非法 fileData 探针的重复次数，用于覆盖轮询子线。
+	FileSamples int `json:"fileSamples,omitempty"`
+	// LongContextTokens 是长上下文思考探针的目标输入 Token 数，同时作为
+	// 零思考判定的最小输入长度。
+	LongContextTokens int `json:"longContextTokens,omitempty"`
+	// ThinkingSamples 是长上下文思考探针的重复次数。
+	ThinkingSamples int `json:"thinkingSamples,omitempty"`
+	// SignatureCharsPerThoughtToken 是 thoughtSignature 长度 / thoughtsTokenCount
+	// 的告警阈值；nil 使用默认值，<=0 表示关闭该启发式。
+	SignatureCharsPerThoughtToken *float64 `json:"signatureCharsPerThoughtToken,omitempty"`
 }
 
 // StreamConfig 控制流式响应检测的提示词、输出上限、超时与时间判定阈值。
@@ -347,6 +375,8 @@ func groupName(g string) string {
 		return "工具调用情况"
 	case GroupStream:
 		return "流式响应"
+	case GroupIntegrity:
+		return "输入/响应完整性"
 	case GroupCustom:
 		return "自定义探针"
 	default:

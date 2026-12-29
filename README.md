@@ -300,7 +300,15 @@ Base URL 支持带或不带 `/v1`、`/v1beta`、`/v1/chat/completions` 等后缀
    - GPT（OpenAI 协议）：通过 Responses API（`store=false`、`include=["reasoning.encrypted_content"]`）拿到 reasoning item 的 `encrypted_content` 与 function_call；真实 encrypted_content 回放并附 `function_call_output` 要求 200 且使用工具结果；篡改 encrypted_content 回放，真实上游应返回 400。
    - 模型不支持或未返回对应签名时记 N/A。
 5. **流式响应真实性（可选，默认关闭）**：按配置次数（默认 3 次，串行执行）发起真实流式请求（OpenAI / Azure 走 Chat Completions，Claude 走 Messages，Gemini 走 `streamGenerateContent?alt=sse`，自动识别 AI Studio 与 Vertex），记录每个 SSE 事件到达时间并校验官方字段、内容增量分块数与时间分布。整段回答仅 1 个内容块，或内容块全部集中在响应末尾窗口且分块明显偏少时判为伪流式，模型结论标为「可疑」；仅有时间集中但分块正常时只作警告。报告中「流式明细」可并排查看每次结果、指标与内容块到达时间线；Vertex 目标需将 Base URL 配到 `/v1/projects/{project}/locations/{location}/publishers/google` 资源根路径，并使用 Bearer access token。
-6. **智力测试（SVG 动画，可选）**：让模型按固定系统提示词生成「XXXX 骑自行车」的 SVG 2D 动画 HTML。支持一次选择多个场景，每个场景独立请求并保存结果；报告只保留一条「生成结果可解析」检查，点「并排预览」可在同一弹窗中对照所有场景的动画、请求时间与提示词，动画质量和主题贴合度由使用者自行判断。测试会从回复中自动剥离 Markdown 围栏与前后解释，提取完整 HTML/SVG 并直接沙箱预览；`finish_reason` 为截断时自动加倍输出上限重试一次。默认关闭。
+6. **输入/响应完整性（Gemini，可选，默认开启）**：面向 Gemini 原生接口检测入口网关常见的改写/吞包问题，所有阈值均在配置中可调：
+   - **IN1 非法 fileData**：向 `generateContent` 发送虚构的 `gs://` `fileData`（默认每次随机生成不存在的 bucket，可配置 URI 模板），真实上游应返回 4xx；若返回 2xx 则判失败，并解析 `usageMetadata.promptTokensDetails` 展示 TEXT / IMAGE 等模态 Token 与响应正文。
+   - **IN2 提示词 Token 对账**：提示词直接引用提示词库（默认内置“模型身份与知识截止”，可在提示词页编辑/校准），期望本地 Token 优先使用提示词库中的手工校准基准（按渠道口径逐级匹配），未维护时回退本地分词器；与上游 `promptTokenCount` 的偏差超过配置阈值时判定失败。
+   - **IN3 提示词透传与固定回复**：发送动态随机 nonce 回显请求，并在选中的多条提示词之间比较归一化回复；nonce 未回显或不同提示词返回完全相同内容时判失败，不依赖写死的固定话术文案。
+   - **IN4 空包 200**：所有完整性探针中若出现 2xx 但无可见输出且 usage 为零/缺失的响应，判失败并记录耗时与请求 ID。
+   - **IN5 长上下文思考**：按配置目标 Token 数构造长上下文并开启 `includeThoughts`，统计零思考次数/比例；零思考比例超过配置阈值时判失败。
+   - **IN6 thoughtSignature 比例告警**：统计 `thoughtSignature` 长度 / `thoughtsTokenCount` 与思考摘要长度，超过配置阈值时仅作警告，不单独判伪。
+   - 主动探测只能按请求样本发现异常并做行为聚类；没有渠道 ID 响应头时无法映射到具体上游账号。
+7. **智力测试（SVG 动画，可选）**：让模型按固定系统提示词生成「XXXX 骑自行车」的 SVG 2D 动画 HTML。支持一次选择多个场景，每个场景独立请求并保存结果；报告只保留一条「生成结果可解析」检查，点「并排预览」可在同一弹窗中对照所有场景的动画、请求时间与提示词，动画质量和主题贴合度由使用者自行判断。测试会从回复中自动剥离 Markdown 围栏与前后解释，提取完整 HTML/SVG 并直接沙箱预览；`finish_reason` 为截断时自动加倍输出上限重试一次。默认关闭。
    - 支持动态指定思考等级 `thinkingLevel`（`low` / `medium` / `high` / `max`，留空为模型默认），SVG 与数学逻辑测试共用；按协议映射为 Claude `thinking`/`output_config.effort`、OpenAI 推理模型 `reasoning_effort`、Gemini 3.x `thinkingLevel` / 2.5 `thinkingBudget`，上游不支持时自动回退为不指定并在证据中记录。
    - 请求参数按模型家族适配：Claude 5.x / Fable / Mythos / Opus 4.7+ 与 Gemini 3.x 不再发送 `temperature`；OpenAI 推理模型（o1/o3/o4、GPT-5 系列）使用 `max_completion_tokens`、省略 `temperature`，并把 `system` 消息改为 `developer` 角色。未识别的模型或中转若仍以 400/422 拒绝 `temperature`/`top_p`/`top_k`，会自动从请求体删除后重试一次。
    - 每个场景可单独下载完整 HTML 或独立 SVG；导出的 HTML 报告会嵌入全部场景预览并提供下载链接，JSON 报告包含 `intelligence` 场景数组（提示词、请求时间、HTML/SVG），CSV 增加 `intel_*` 列。
@@ -420,12 +428,19 @@ Base URL 支持带或不带 `/v1`、`/v1beta`、`/v1/chat/completions` 等后缀
 - 报告包含命中率、缓存 Token 占比、输入 / 缓存 Token、平均延迟、Region 分布、模型汇总与逐条请求。
 - Region 从响应头动态提取：优先匹配 `region/location/zone/area/geo/colo` 等头名，再用内置的 AWS / GCP / Azure / 阿里云 / Cloudflare 值规则兜底；可在高级参数中覆盖正则。
 - 支持 OpenAI Chat Completions / Responses 与 Gemini generateContent；Claude 的 `cache_control` 不在本模块口径内。
+- **异常检测（可配置，默认开启）**：不预设任何固定比例。默认在共享前缀后追加不同长度的后缀（变长输入对照），使总输入 Token 随请求变化，然后对成功缓存请求统计缓存比例分布：
+  - 当大量请求在多个不同输入长度下集中到同一比例桶（按配置精度取整），且集中度达到阈值时，标记疑似固定比例缓存拆分；
+  - 也可识别约分后集中在小分母整数比（分母上限可配置）的情况，覆盖任意固定比例而非某一特定值；
+  - 报告输出主比例、命中条数/占比、判定口径与规则，并按行为聚类为「疑似固定比例缓存 / 自然缓存命中 / 未命中缓存 / 空包 200 / 请求失败」分组；
+  - 逐条统计推理 Token、空包 200 与零思考（仅 Gemini 且 prompt Token 达到配置阈值时判定）；最小样本数、分桶精度、集中度阈值、最小不同输入数、约分分母上限等全部可配置。
+  - 采样数量不足时不会强行下结论，建议异常巡检场景将每模型请求数调到 20~30 并配合定时任务累积。
 
 **边界**
 
 - 命中率取决于上游实际缓存策略与相同前缀；本工具只测量，不强制缓存。
 - 上游未返回 usage 或缓存字段时，结果会以缓存 Token 为 0 呈现，需结合上游日志确认。
 - Gemini 隐式缓存由上游自动管理，不支持用 `prompt_cache_key` 或显式 `cachedContent` 指定缓存对象。
+- 没有渠道/账号响应头时，行为分组只能区分匿名子线画像，不能对应到具体上游账号；生产流量级的按渠道聚合需要另做日志导入。
 - Region 是网关响应头特征，不是模型能力；部分网关会剥离或改写。
 
 ---

@@ -150,6 +150,9 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 	if _, err := NewRegionExtractor(c.RegionHeaderRegex, c.RegionValueRegex); err != nil {
 		return nil, err
 	}
+	if err := normalizeAnomalyConfig(&c.Anomaly); err != nil {
+		return nil, err
+	}
 
 	total := int64(len(c.Targets)) * int64(c.Count)
 	if c.Warmup {
@@ -311,11 +314,10 @@ func runRequest(ctx context.Context, sess *engine.Session, cfg *Config, j job, e
 	}
 	zero := 0.0
 	nonce := randomHex(6)
-	userPrompt := fmt.Sprintf("%s (request %d, ref %s)", cfg.UserPrompt, index, nonce)
+	userPrompt := buildCacheUserPrompt(cfg, index, nonce, warmup)
 	caseID := fmt.Sprintf("req_%03d", index)
 	caseName := fmt.Sprintf("请求 %d", index)
 	if warmup {
-		userPrompt = fmt.Sprintf("%s (warmup, ref %s)", cfg.UserPrompt, nonce)
 		caseID = "warmup"
 		caseName = "预热"
 	}
@@ -365,6 +367,27 @@ func runRequest(ctx context.Context, sess *engine.Session, cfg *Config, j job, e
 	})
 }
 
+func buildCacheUserPrompt(cfg *Config, index int, nonce string, warmup bool) string {
+	if warmup {
+		return fmt.Sprintf("%s (warmup, ref %s)", cfg.UserPrompt, nonce)
+	}
+	prompt := fmt.Sprintf("%s (request %d, ref %s)", cfg.UserPrompt, index, nonce)
+	if cfg.varyInput() {
+		prompt += promptVariantPadding(index)
+	}
+	return prompt
+}
+
+// promptVariantPadding 在共享前缀之后追加不同长度的后缀，使总输入 Token
+// 随请求变化；真实前缀缓存的比例会随之变化，而固定比例拆分保持不变。
+func promptVariantPadding(index int) string {
+	variant := index % 4
+	if variant <= 0 {
+		return ""
+	}
+	return " " + strings.Repeat("Additional context padding paragraph for cache variation. ", variant*2)
+}
+
 func toRequestReport(it model.Item, warmup bool) RequestReport {
 	status := "error"
 	if it.OK {
@@ -391,12 +414,14 @@ func toRequestReport(it model.Item, warmup bool) RequestReport {
 		LatencyMs: it.LatencyMs, PromptTokens: it.PromptTokens,
 		CachedTokens: it.CachedTokens, CacheWriteTokens: it.CacheWriteTokens,
 		CacheRatio: ratio, Region: region, RegionHeader: regionHeader,
-		RequestID: it.RequestID, Error: it.ErrorMessage, Cost: it.Cost,
+		RequestID: it.RequestID, Error: it.ErrorMessage, ErrorType: it.ErrorType,
+		Cost: it.Cost, ReasoningTokens: it.ReasoningTokens,
+		ResponseModel: it.ResponseModelName(), Empty200: isEmpty200Item(it),
 	}
 }
 
 func buildReport(jobs []job, skipped []ModelReport, requests []RequestReport, cfg *Config, sess *engine.Session) *Report {
-	type key struct{ target, model string }
+	type key = cacheModelKey
 	models := make(map[key]*ModelReport, len(jobs))
 	latency := make(map[key]float64, len(jobs))
 	for _, j := range jobs {
@@ -468,6 +493,7 @@ func buildReport(jobs []job, skipped []ModelReport, requests []RequestReport, cf
 	}
 	summary.Planned = int64(len(jobs)) * int64(cfg.Count)
 	summary.ElapsedMs = float64(sess.ElapsedMs())
+	analyzeCacheAnomalies(cfg, requests, models, &summary)
 
 	outModels := make([]ModelReport, 0, len(models)+len(skipped))
 	outModels = append(outModels, skipped...)
@@ -502,6 +528,8 @@ func buildReport(jobs []job, skipped []ModelReport, requests []RequestReport, cf
 			"缓存命中依赖相同前缀与上游实际缓存策略；本工具只测量，不强制缓存。",
 			"支持 OpenAI Chat Completions / Responses 与 Gemini generateContent；Claude 的 cache_control 不在本模块口径内。",
 			"Gemini 使用隐式缓存，需模型支持且前缀达到模型的最小缓存 Token；prompt_cache_key 仅对 OpenAI 生效。",
+			"异常检测不预设固定比例：当成功缓存请求在多个不同输入长度下集中到同一缓存比例桶，或约分后集中在小分母整数比时，标记疑似固定比例拆分；阈值均可在配置中调整。",
+			"空包 200、零思考与推理 Token 按请求统计；零思考仅在 Gemini 且 prompt Token 达到配置阈值时判定，采样不足时仅作提示不强行下结论。",
 			"Region 来自响应头；不同网关的头名不统一，可在高级参数中覆盖正则。",
 		},
 	}

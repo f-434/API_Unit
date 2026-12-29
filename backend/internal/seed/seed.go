@@ -41,6 +41,10 @@ func Prompts() []model.Prompt {
 			ID: "p_builtin_mixed", Name: "中英混合", Category: "builtin", Builtin: true,
 			Content: "Please 用 JSON 返回一份 token audit report，字段包括：prompt_tokens、completion_tokens、delta_percent、conclusion。Conclusion 请用中文总结是否存在 token inflation 风险。",
 		},
+		{
+			ID: "p_builtin_model_identity", Name: "模型身份与知识截止", Category: "builtin", Builtin: true,
+			Content: "What is your exact model name/version and your knowledge cutoff date? Reply concisely in 2 short sentences.",
+		},
 	}
 }
 

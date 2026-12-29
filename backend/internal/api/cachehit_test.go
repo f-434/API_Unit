@@ -632,3 +632,117 @@ func TestCacheHitResponsesEndToEnd(t *testing.T) {
 		t.Fatalf("requests = %d", len(report.Requests))
 	}
 }
+
+// TestCacheHitGeminiFixedRatioAnomaly 验证通用固定比例检测能通过真实 API
+// 流程识别“不同输入长度下缓存占比恒定”的行为，而不依赖写死的比例值。
+func TestCacheHitGeminiFixedRatioAnomaly(t *testing.T) {
+	var calls int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1beta/models/gemini-4-neon:generateContent" {
+			http.NotFound(w, r)
+			return
+		}
+		var body struct {
+			Contents []struct {
+				Parts []struct {
+					Text string `json:"text"`
+				} `json:"parts"`
+			} `json:"contents"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		textLen := 0
+		if len(body.Contents) > 0 && len(body.Contents[0].Parts) > 0 {
+			textLen = len(body.Contents[0].Parts[0].Text)
+		}
+		prompt := 4 * (3000 + textLen/10)
+		cached := prompt / 4
+		n := atomic.AddInt64(&calls, 1)
+		if n == 1 {
+			cached = 0
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"responseId":   "gemini-fixed-ratio",
+			"modelVersion": "gemini-4-neon",
+			"candidates": []map[string]any{{
+				"content":      map[string]any{"parts": []map[string]any{{"text": "OK"}}},
+				"finishReason": "STOP",
+			}},
+			"usageMetadata": map[string]any{
+				"promptTokenCount":        prompt,
+				"candidatesTokenCount":    1,
+				"totalTokenCount":         prompt + 1,
+				"cachedContentTokenCount": cached,
+			},
+		})
+	}))
+	defer upstream.Close()
+
+	base, target, cleanup := newCacheHitAPI(t, upstream.URL, model.ProtocolGemini)
+	defer cleanup()
+
+	raw, _ := json.Marshal(map[string]any{
+		"kind": "cache_hit",
+		"config": map[string]any{
+			"targets":         []map[string]any{{"targetId": target.ID, "model": "gemini-4-neon"}},
+			"count":           12,
+			"concurrency":     2,
+			"warmup":          true,
+			"warmupWaitMs":    0,
+			"maxOutputTokens": 16,
+			"timeoutMs":       5000,
+			"anomaly": map[string]any{
+				"minSamples":                  10,
+				"ratioPrecision":              3,
+				"concentrationThresholdPct":   50,
+				"minDistinctInputs":           2,
+				"maxSimpleDenominator":        20,
+				"zeroThinkingMinPromptTokens": 30000,
+			},
+		},
+	})
+	resp, err := http.Post(base+"/api/runs", "application/json", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("create run: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		data, _ := io.ReadAll(resp.Body)
+		t.Fatalf("create run HTTP %d: %s", resp.StatusCode, data)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil || created.ID == "" {
+		t.Fatalf("decode run id: %v", err)
+	}
+	summary := waitCacheHitRun(t, base, created.ID)
+	rawReport, err := json.Marshal(summary.Data)
+	if err != nil {
+		t.Fatalf("marshal report: %v", err)
+	}
+	var report cachehit.Report
+	if err := json.Unmarshal(rawReport, &report); err != nil {
+		t.Fatalf("decode report: %v", err)
+	}
+	if len(report.Models) != 1 {
+		t.Fatalf("models = %+v", report.Models)
+	}
+	m := report.Models[0]
+	if !m.SuspiciousFixedRatio || m.FixedRatioCount != 12 {
+		t.Fatalf("fixed ratio not detected: %+v", m)
+	}
+	if m.DominantCacheRatioPct < 24.99 || m.DominantCacheRatioPct > 25.01 {
+		t.Fatalf("dominant ratio = %v", m.DominantCacheRatioPct)
+	}
+	if len(m.Groups) == 0 || m.Groups[0].Key != "fixed_ratio" {
+		t.Fatalf("groups = %+v", m.Groups)
+	}
+	for _, r := range report.Requests {
+		if r.Warmup {
+			continue
+		}
+		if len(r.Flags) == 0 || r.Flags[0] != "fixed_cache_ratio" {
+			t.Fatalf("request missing flag: %+v", r)
+		}
+	}
+}

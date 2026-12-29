@@ -98,7 +98,7 @@ func TestSchedulesAPIAndEmailSettings(t *testing.T) {
 		"modules": []string{"authenticity"},
 		"moduleConfigs": map[string]any{"authenticity": map[string]any{"checks": map[string]any{
 			"fingerprint": false, "source": false, "identity": false,
-			"consistency": false, "signature": false,
+			"consistency": false, "integrity": false, "signature": false,
 			"intelligence": false, "advisor": false,
 		}}},
 	}, nil); code != http.StatusBadRequest {

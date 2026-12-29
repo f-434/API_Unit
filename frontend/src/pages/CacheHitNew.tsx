@@ -93,6 +93,16 @@ export default function CacheHitNew() {
         capture: !!v.capture,
         regionHeaderRegex: (v.regionHeaderRegex || '').trim(),
         regionValueRegex: (v.regionValueRegex || '').trim(),
+        varyInput: v.varyInput !== false,
+        anomaly: {
+          enabled: v.anomalyEnabled !== false,
+          minSamples: Number(v.anomalyMinSamples || 10),
+          ratioPrecision: Number(v.anomalyRatioPrecision || 3),
+          concentrationThresholdPct: Number(v.anomalyConcentrationPct || 50),
+          minDistinctInputs: Number(v.anomalyMinDistinctInputs || 2),
+          maxSimpleDenominator: Number(v.anomalyMaxSimpleDenominator || 20),
+          zeroThinkingMinPromptTokens: Number(v.anomalyZeroThinkingMinTokens ?? 30000),
+        },
       }
       const res = await api.createRun('cache_hit', config)
       message.success('缓存命中测试已启动')
@@ -119,6 +129,10 @@ export default function CacheHitNew() {
           cacheKey: '', autoPrompt: true, prefixRepeat: 80, systemPrompt: '',
           userPrompt: 'Reply with only: OK', maxOutputTokens: 256, timeoutSec: 120,
           capture: false, regionHeaderRegex: '', regionValueRegex: '',
+          varyInput: true, anomalyEnabled: true, anomalyMinSamples: 10,
+          anomalyRatioPrecision: 3, anomalyConcentrationPct: 50,
+          anomalyMinDistinctInputs: 2, anomalyMaxSimpleDenominator: 20,
+          anomalyZeroThinkingMinTokens: 30000,
           maxRetries: 0, backoffMs: 800, maxBackoffMs: 5000, retryOn429: true, retryOn5xx: true, retryOnNetwork: true,
         }}
       >
@@ -150,6 +164,7 @@ export default function CacheHitNew() {
             <Col xs={12} lg={4}><Form.Item name="warmup" label="预热" valuePropName="checked"><Switch /></Form.Item></Col>
             <Col xs={12} lg={4}><Form.Item name="warmupWaitMs" label="预热后等待 ms"><InputNumber min={0} max={60000} style={{ width: '100%' }} /></Form.Item></Col>
             <Col xs={24} lg={8}><Form.Item name="cacheKey" label="prompt_cache_key（仅 OpenAI，可选）"><Input placeholder="留空不发送" /></Form.Item></Col>
+            <Col xs={12} lg={4}><Form.Item name="varyInput" label="变长输入对照" valuePropName="checked"><Switch /></Form.Item></Col>
           </Row>
         </div>
 
@@ -191,6 +206,15 @@ export default function CacheHitNew() {
                     <Col xs={8} lg={3}><Form.Item name="retryOn429" label="429" valuePropName="checked"><Switch /></Form.Item></Col>
                     <Col xs={8} lg={3}><Form.Item name="retryOn5xx" label="5xx" valuePropName="checked"><Switch /></Form.Item></Col>
                     <Col xs={8} lg={3}><Form.Item name="retryOnNetwork" label="网络" valuePropName="checked"><Switch /></Form.Item></Col>
+                  </Row>
+                  <Row gutter={[14, 6]}>
+                    <Col xs={12} lg={3}><Form.Item name="anomalyEnabled" label="异常检测" valuePropName="checked"><Switch /></Form.Item></Col>
+                    <Col xs={12} lg={4}><Form.Item name="anomalyMinSamples" label="异常最小样本数"><InputNumber min={2} max={200} style={{ width: '100%' }} /></Form.Item></Col>
+                    <Col xs={12} lg={4}><Form.Item name="anomalyRatioPrecision" label="比例分桶小数位"><InputNumber min={1} max={8} style={{ width: '100%' }} /></Form.Item></Col>
+                    <Col xs={12} lg={4}><Form.Item name="anomalyConcentrationPct" label="集中度阈值 %"><InputNumber min={1} max={100} style={{ width: '100%' }} /></Form.Item></Col>
+                    <Col xs={12} lg={4}><Form.Item name="anomalyMinDistinctInputs" label="最小不同输入数"><InputNumber min={1} max={20} style={{ width: '100%' }} /></Form.Item></Col>
+                    <Col xs={12} lg={4}><Form.Item name="anomalyMaxSimpleDenominator" label="约分分母上限"><InputNumber min={1} max={1000} style={{ width: '100%' }} /></Form.Item></Col>
+                    <Col xs={12} lg={4}><Form.Item name="anomalyZeroThinkingMinTokens" label="零思考最小 prompt Token"><InputNumber min={0} max={1000000} step={1000} style={{ width: '100%' }} /></Form.Item></Col>
                   </Row>
                   <Row gutter={[14, 6]}>
                     <Col xs={24} lg={12}>

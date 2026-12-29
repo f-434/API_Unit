@@ -496,6 +496,7 @@ func (s *Server) exportCacheHitCSV(w http.ResponseWriter, id string, run *model.
 	_ = cw.Write([]string{
 		"index", "request_time", "target", "model", "warmup", "status", "http_status",
 		"prompt_tokens", "cached_tokens", "cache_write_tokens", "cache_ratio",
+		"reasoning_tokens", "empty_200", "zero_thinking", "flags",
 		"latency_ms", "region", "region_header", "request_id", "cost", "error",
 	})
 	for _, r := range report.Requests {
@@ -503,7 +504,9 @@ func (s *Server) exportCacheHitCSV(w http.ResponseWriter, id string, run *model.
 			strconv.Itoa(r.Index), time.UnixMilli(r.RequestTime).Format(time.RFC3339),
 			r.TargetName, r.Model, strconv.FormatBool(r.Warmup), r.Status, strconv.Itoa(r.HTTPStatus),
 			strconv.Itoa(r.PromptTokens), strconv.Itoa(r.CachedTokens), strconv.Itoa(r.CacheWriteTokens),
-			fmt.Sprintf("%.2f", r.CacheRatio), fmt.Sprintf("%.2f", r.LatencyMs),
+			fmt.Sprintf("%.2f", r.CacheRatio), strconv.Itoa(r.ReasoningTokens),
+			strconv.FormatBool(r.Empty200), strconv.FormatBool(r.ZeroThinking), strings.Join(r.Flags, ";"),
+			fmt.Sprintf("%.2f", r.LatencyMs),
 			r.Region, r.RegionHeader, r.RequestID, fmt.Sprintf("%.6f", r.Cost), r.Error,
 		})
 	}
@@ -1164,24 +1167,36 @@ footer{color:var(--muted);text-align:center;font-size:12px;margin-top:28px}
 <div class="card"><span>缓存 Token 占比</span><b>{{pct .CacheHit.Summary.CacheRate}}</b></div>
 <div class="card"><span>输入 / 缓存 Token</span><b>{{.CacheHit.Summary.InputTokens}} / {{.CacheHit.Summary.CachedTokens}}</b></div>
 <div class="card"><span>失败</span><b class="bad">{{.CacheHit.Summary.Failed}}</b></div>
+<div class="card"><span>疑似固定比例 / 空包 / 零思考</span><b class="warn">{{.CacheHit.Summary.FixedRatioCount}} / {{.CacheHit.Summary.Empty200}} / {{.CacheHit.Summary.ZeroThinking}}</b></div>
 </div>
 <h3>模型汇总</h3>
-<table><tr><th>上游</th><th>模型</th><th class="right">请求</th><th class="right">成功 / 失败</th><th class="right">命中率</th><th class="right">缓存占比</th><th class="right">输入 / 缓存</th><th class="right">平均耗时</th><th>Region</th><th>错误</th></tr>
+<table><tr><th>上游</th><th>模型</th><th class="right">请求</th><th class="right">成功 / 失败</th><th class="right">命中率</th><th class="right">缓存占比</th><th class="right">输入 / 缓存</th><th class="right">平均耗时</th><th>异常</th><th>Region</th><th>错误</th></tr>
 {{range .CacheHit.Models}}<tr>
 <td>{{.TargetName}}</td><td class="mono">{{.Model}}</td><td class="right">{{.Requests}}</td>
 <td class="right"><span class="ok">{{.Succeeded}}</span> / <span class="bad">{{.Failed}}</span></td>
 <td class="right">{{pct .HitRate}}</td><td class="right">{{pct .CacheRate}}</td>
 <td class="right">{{.InputTokens}} / {{.CachedTokens}}</td><td class="right">{{ms .AvgLatencyMs}} ms</td>
+<td class="mono">{{if .SuspiciousFixedRatio}}固定比例 {{printf "%.2f" .DominantCacheRatioPct}}% ×{{.FixedRatioCount}}（{{.FixedRatioMetric}}/{{.FixedRatioRule}}）{{end}}{{if .Empty200}} 空包200×{{.Empty200}}{{end}}{{if .ZeroThinking}} 零思考×{{.ZeroThinking}}{{end}}</td>
 <td class="mono">{{range $r, $n := .Regions}}{{$r}} ×{{$n}} {{end}}</td><td class="mono bad">{{.Error}}</td>
 </tr>{{end}}</table>
+{{range .CacheHit.Models}}{{if .Groups}}<h3>行为分组 · <span class="mono">{{.Model}}</span></h3>
+<table><tr><th>分组</th><th class="right">请求</th><th class="right">成功 / 失败</th><th class="right">命中率</th><th class="right">缓存占比</th><th class="right">输入 / 缓存</th><th class="right">平均耗时</th><th class="right">平均推理 Token</th><th class="right">空包 / 零思考</th></tr>
+{{range .Groups}}<tr>
+<td>{{.Name}}</td><td class="right">{{.Requests}}</td><td class="right">{{.Succeeded}} / {{.Failed}}</td>
+<td class="right">{{pct .HitRate}}</td><td class="right">{{pct .CacheRate}}</td>
+<td class="right">{{.InputTokens}} / {{.CachedTokens}}</td><td class="right">{{ms .AvgLatencyMs}} ms</td>
+<td class="right">{{printf "%.1f" .AvgReasoningTokens}}</td><td class="right">{{.Empty200}} / {{.ZeroThinking}}</td>
+</tr>{{end}}</table>{{end}}{{end}}
 <h3>请求明细</h3>
-<table><tr><th>#</th><th>时间</th><th>上游</th><th>模型</th><th>类型</th><th>状态</th><th class="right">输入 / 缓存</th><th class="right">占比</th><th class="right">延迟</th><th>Region</th><th>请求 ID</th><th>错误</th></tr>
+<table><tr><th>#</th><th>时间</th><th>上游</th><th>模型</th><th>类型</th><th>状态</th><th class="right">输入 / 缓存</th><th class="right">占比</th><th class="right">推理</th><th>标记</th><th class="right">延迟</th><th>Region</th><th>请求 ID</th><th>错误</th></tr>
 {{range .CacheHit.Requests}}<tr>
 <td>{{.Index}}</td><td>{{unixms .RequestTime}}</td><td>{{.TargetName}}</td><td class="mono">{{.Model}}</td>
 <td>{{if .Warmup}}预热{{else}}实测{{end}}</td>
 <td class="{{cacheHitStatusClass .Status}}"><b>{{cacheHitStatusLabel .Status}}</b></td>
 <td class="right">{{.PromptTokens}} / {{.CachedTokens}}</td>
-<td class="right">{{pct .CacheRatio}}</td><td class="right">{{ms .LatencyMs}} ms</td>
+<td class="right">{{pct .CacheRatio}}</td><td class="right">{{.ReasoningTokens}}</td>
+<td class="mono">{{range $i, $f := .Flags}}{{if $i}},{{end}}{{$f}}{{end}}{{if .Empty200}} empty_200{{end}}{{if .ZeroThinking}} zero_thinking{{end}}</td>
+<td class="right">{{ms .LatencyMs}} ms</td>
 <td class="mono">{{.Region}}</td><td class="mono">{{.RequestID}}</td><td class="mono bad">{{.Error}}</td>
 </tr>{{end}}</table>
 <ul class="notes">{{range .CacheHit.Notes}}<li>{{.}}</li>{{end}}</ul>

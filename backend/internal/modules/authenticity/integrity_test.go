@@ -1,0 +1,238 @@
+package authenticity
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"apiunit/internal/model"
+)
+
+func TestIntegrityChecksGemini(t *testing.T) {
+	const promptContent = "What is your exact model name/version and your knowledge cutoff date? Reply concisely in 2 short sentences."
+	var lastNonce string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bad := strings.Contains(r.URL.Path, "gemini-4-neon")
+		var body struct {
+			Contents []struct {
+				Parts []map[string]any `json:"parts"`
+			} `json:"contents"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		if len(body.Contents) == 0 || len(body.Contents[0].Parts) == 0 {
+			_, _ = w.Write([]byte(`{"error":{"message":"empty request","status":"INVALID_ARGUMENT"}}`))
+			return
+		}
+		first := body.Contents[0].Parts[0]
+		if _, ok := first["fileData"]; ok {
+			if bad {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"candidates": []any{map[string]any{
+						"content":      map[string]any{"parts": []any{map[string]any{"text": "OK."}}},
+						"finishReason": "STOP",
+					}},
+					"usageMetadata": map[string]any{
+						"promptTokenCount": 12, "candidatesTokenCount": 1, "totalTokenCount": 13,
+						"promptTokensDetails": []any{
+							map[string]any{"modality": "TEXT", "tokenCount": 10},
+							map[string]any{"modality": "IMAGE", "tokenCount": 2},
+						},
+					},
+				})
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"code":400,"message":"file not found","status":"INVALID_ARGUMENT"}}`))
+			return
+		}
+		text, _ := first["text"].(string)
+		switch {
+		case strings.Contains(text, "Reply with only this exact code"):
+			if idx := strings.LastIndex(text, ":"); idx >= 0 {
+				lastNonce = strings.TrimSpace(text[idx+1:])
+			}
+			if bad {
+				_ = json.NewEncoder(w).Encode(geminiTextResponse("Hello! How can I help you today?", 20, 5, 0, 0, ""))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(geminiTextResponse(lastNonce, 20, 5, 0, 0, ""))
+		case strings.Contains(text, "model name/version"):
+			if bad {
+				_ = json.NewEncoder(w).Encode(geminiTextResponse("Hello! How can I help you today?", 53, 5, 0, 0, ""))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(geminiTextResponse("I am Gemini 4. My knowledge cutoff is early 2025.", 71, 10, 0, 0, ""))
+		case strings.Contains(text, "Question: Based on the reference material"):
+			if bad {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"candidates": []any{map[string]any{
+						"content": map[string]any{"parts": []any{
+							map[string]any{"thought": true, "text": strings.Repeat("t", 353), "thoughtSignature": strings.Repeat("A", 17120)},
+							map[string]any{"text": "answer"},
+						}},
+						"finishReason": "STOP",
+					}},
+					"usageMetadata": map[string]any{
+						"promptTokenCount": 1200, "candidatesTokenCount": 10, "thoughtsTokenCount": 430, "totalTokenCount": 1640,
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"candidates": []any{map[string]any{
+					"content": map[string]any{"parts": []any{
+						map[string]any{"thought": true, "text": "some reasoning", "thoughtSignature": strings.Repeat("A", 1000)},
+						map[string]any{"text": "answer"},
+					}},
+					"finishReason": "STOP",
+				}},
+				"usageMetadata": map[string]any{
+					"promptTokenCount": 1200, "candidatesTokenCount": 10, "thoughtsTokenCount": 500, "totalTokenCount": 1710,
+				},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(geminiTextResponse("ok", 20, 2, 0, 0, ""))
+		}
+	}))
+	defer srv.Close()
+
+	st, targetID := testStore(t)
+	if err := st.SaveTarget(&model.Target{ID: targetID, Name: "mock-gemini", BaseURL: srv.URL, Protocol: model.ProtocolGemini}, "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePrompt(&model.Prompt{
+		ID: "p_test_integrity", Name: "模型身份", Content: promptContent,
+		TokenOverrides:     map[string]int{"gemini": 71},
+		TokenOverridesHash: model.HashText(promptContent),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	limit := 20.0
+	cfg := Config{
+		Targets: []TargetSpec{{TargetID: targetID, Models: []string{"gemini-4-neon", "gemini-4-good"}, Protocol: "gemini"}},
+		Checks:  ChecksConfig{Integrity: true},
+		Integrity: IntegrityConfig{
+			PromptIDs:                     []string{"p_test_integrity"},
+			AnomalyThresholdPct:           10,
+			FileSamples:                   1,
+			LongContextTokens:             1000,
+			ThinkingSamples:               1,
+			SignatureCharsPerThoughtToken: &limit,
+		},
+	}
+	report := runModuleWith(t, st, targetID, cfg)
+	if len(report.Models) != 2 {
+		t.Fatalf("models=%d", len(report.Models))
+	}
+	byModel := map[string]ModelReport{}
+	for _, m := range report.Models {
+		byModel[m.Model] = m
+	}
+	bad := byModel["gemini-4-neon"]
+	statuses := map[string]string{}
+	for _, c := range bad.Checks {
+		statuses[c.ID] = c.Status
+		if strings.HasPrefix(c.ID, "IN") && c.CaseID == "" {
+			t.Fatalf("check %s (%s) has no caseId", c.ID, c.Name)
+		}
+	}
+	if statuses["IN1"] != StatusFail || statuses["IN2"] != StatusFail || statuses["IN3"] != StatusFail {
+		t.Fatalf("bad statuses = %+v; checks=%+v", statuses, bad.Checks)
+	}
+	if statuses["IN4"] != StatusPass || statuses["IN5"] != StatusPass || statuses["IN6"] != StatusWarn {
+		t.Fatalf("bad statuses = %+v; checks=%+v", statuses, bad.Checks)
+	}
+	if bad.Verdict != VerdictSuspicious {
+		t.Fatalf("bad verdict=%s checks=%+v", bad.Verdict, bad.Checks)
+	}
+	for _, c := range bad.Checks {
+		if c.ID == "IN1" && !strings.Contains(c.Evidence, "IMAGE=2") {
+			t.Fatalf("IN1 evidence missing modality: %s", c.Evidence)
+		}
+		if c.ID == "IN2" && (!strings.Contains(c.Evidence, "53") || !strings.Contains(c.Evidence, "71") || !strings.Contains(c.Evidence, "manual")) {
+			t.Fatalf("IN2 evidence = %s", c.Evidence)
+		}
+		if c.ID == "IN6" && !strings.Contains(c.Evidence, "17120") {
+			t.Fatalf("IN6 evidence = %s", c.Evidence)
+		}
+	}
+
+	good := byModel["gemini-4-good"]
+	for _, c := range good.Checks {
+		if c.Status == StatusFail {
+			t.Fatalf("good model check failed: %+v", c)
+		}
+	}
+}
+
+func geminiTextResponse(text string, promptTokens, candidatesTokens, thoughts, cached int, signature string) map[string]any {
+	part := map[string]any{"text": text}
+	if signature != "" {
+		part["thoughtSignature"] = signature
+	}
+	u := map[string]any{
+		"promptTokenCount":     promptTokens,
+		"candidatesTokenCount": candidatesTokens,
+		"totalTokenCount":      promptTokens + candidatesTokens + thoughts,
+	}
+	if thoughts > 0 {
+		u["thoughtsTokenCount"] = thoughts
+	}
+	if cached > 0 {
+		u["cachedContentTokenCount"] = cached
+	}
+	return map[string]any{
+		"candidates": []any{map[string]any{
+			"content":      map[string]any{"parts": []any{part}},
+			"finishReason": "STOP",
+		}},
+		"usageMetadata": u,
+	}
+}
+
+func TestIntegrityEmpty200(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	st, targetID := testStore(t)
+	if err := st.SaveTarget(&model.Target{ID: targetID, Name: "mock-gemini", BaseURL: srv.URL, Protocol: model.ProtocolGemini}, "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	const content = "ping"
+	if err := st.SavePrompt(&model.Prompt{
+		ID: "p_empty200", Name: "ping", Content: content,
+		TokenOverrides: map[string]int{"gemini": 10}, TokenOverridesHash: model.HashText(content),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	limit := 20.0
+	cfg := Config{
+		Targets: []TargetSpec{{TargetID: targetID, Models: []string{"gemini-4-neon"}, Protocol: "gemini"}},
+		Checks:  ChecksConfig{Integrity: true},
+		Integrity: IntegrityConfig{
+			PromptIDs: []string{"p_empty200"}, FileSamples: 1,
+			LongContextTokens: 1000, ThinkingSamples: 1, SignatureCharsPerThoughtToken: &limit,
+		},
+	}
+	report := runModuleWith(t, st, targetID, cfg)
+	r := report.Models[0]
+	found := false
+	for _, c := range r.Checks {
+		if c.ID == "IN4" {
+			found = true
+			if c.Status != StatusFail || !strings.Contains(c.Evidence, "空包 200") {
+				t.Fatalf("IN4 = %+v", c)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("missing IN4; checks=%+v", r.Checks)
+	}
+}

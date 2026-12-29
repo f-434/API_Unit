@@ -134,6 +134,15 @@ export const api = {
       burstWindowMs?: number
       count?: number
     }
+    integrityDefaults?: {
+      promptIds?: string[]
+      anomalyThresholdPct?: number
+      fileUri?: string
+      fileSamples?: number
+      longContextTokens?: number
+      thinkingSamples?: number
+      signatureCharsPerThoughtToken?: number
+    }
   }>('/api/authenticity/config'),
   saveAuthenticityConfig: (settings: any) => post<{ settings: any }>('/api/authenticity/config', settings),
   authenticityTemplates: (params: Record<string, string | number | undefined> = {}) => {

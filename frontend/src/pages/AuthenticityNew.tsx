@@ -67,6 +67,7 @@ interface CheckState {
   source: boolean
   identity: boolean
   consistency: boolean
+  integrity: boolean
   signature: boolean
   intelligence: boolean
   advisor: boolean
@@ -81,6 +82,7 @@ const defaultChecks: CheckState = {
   source: true,
   identity: true,
   consistency: true,
+  integrity: true,
   signature: true,
   intelligence: false,
   advisor: false,
@@ -90,7 +92,7 @@ const defaultChecks: CheckState = {
 }
 
 const checkKeys: (keyof CheckState)[] = [
-  'fingerprint', 'source', 'identity', 'consistency', 'signature',
+  'fingerprint', 'source', 'identity', 'consistency', 'integrity', 'signature',
   'advisor', 'hosted', 'builtinTool', 'stream', 'intelligence',
 ]
 
@@ -167,6 +169,8 @@ export default function AuthenticityNew() {
   const intelMathTasks = Form.useWatch('intelMathTasks', form) || []
 
   const { data: configData } = useQuery({ queryKey: ['authenticityConfig'], queryFn: api.authenticityConfig })
+  const { data: promptsData } = useQuery({ queryKey: ['prompts'], queryFn: api.prompts })
+  const prompts = promptsData?.items || []
   const hostedSettings = configData?.settings as AuthenticityHostedConfig | undefined
   const mathTaskOptions = configData?.mathTasks || []
   const hostedReady = isAuthenticityHostedReady(hostedSettings)
@@ -176,6 +180,7 @@ export default function AuthenticityNew() {
   const advisorDefaultsApplied = useRef(false)
   const builtinDefaultsApplied = useRef(false)
   const streamDefaultsApplied = useRef(false)
+  const integrityDefaultsApplied = useRef(false)
 
   useEffect(() => {
     if (!hostedSettings || hostedDefaultsApplied.current) return
@@ -235,6 +240,24 @@ export default function AuthenticityNew() {
     if (Object.keys(patch).length) form.setFieldsValue(patch)
   }, [configData, form])
 
+  useEffect(() => {
+    const d = configData?.integrityDefaults
+    if (!d || integrityDefaultsApplied.current) return
+    integrityDefaultsApplied.current = true
+    const patch: Record<string, any> = {}
+    const setIf = (field: string, value: any) => {
+      if (value !== undefined && value !== null && !form.isFieldTouched(field)) patch[field] = value
+    }
+    setIf('intPromptIds', d.promptIds)
+    setIf('intAnomalyThresholdPct', d.anomalyThresholdPct)
+    setIf('intFileUri', d.fileUri)
+    setIf('intFileSamples', d.fileSamples)
+    setIf('intLongContextTokens', d.longContextTokens)
+    setIf('intThinkingSamples', d.thinkingSamples)
+    setIf('intSignatureLimit', d.signatureCharsPerThoughtToken)
+    if (Object.keys(patch).length) form.setFieldsValue(patch)
+  }, [configData, form])
+
   const validRows = useMemo(
     () => rows.filter(r => r.targetId && r.models.length > 0),
     [rows],
@@ -249,6 +272,7 @@ export default function AuthenticityNew() {
     if (checks.source) out.push('来源')
     if (checks.identity) out.push('身份')
     if (checks.consistency) out.push('一致性')
+    if (checks.integrity) out.push('完整性')
     if (checks.signature) out.push('签名')
     if (checks.intelligence) {
       const svgCount = intelModes.includes('svg') ? intelPrompts.length : 0
@@ -333,6 +357,7 @@ export default function AuthenticityNew() {
           source: checks.source,
           identity: checks.identity,
           consistency: checks.consistency,
+          integrity: checks.integrity,
           signature: checks.signature,
           intelligence: checks.intelligence,
           advisor: checks.advisor,
@@ -346,6 +371,16 @@ export default function AuthenticityNew() {
           maxTokens: Number(v.intelMaxTokens || 16384),
           thinkingLevel: v.intelThinkingLevel || undefined,
         },
+        integrity: checks.integrity ? {
+          promptIds: v.intPromptIds || undefined,
+          anomalyThresholdPct: Number(v.intAnomalyThresholdPct || 10),
+          fileUri: String(v.intFileUri || '').trim() || undefined,
+          fileSamples: Number(v.intFileSamples || 3),
+          longContextTokens: Number(v.intLongContextTokens || 30000),
+          thinkingSamples: Number(v.intThinkingSamples || 1),
+          signatureCharsPerThoughtToken: v.intSignatureLimit === undefined || v.intSignatureLimit === null
+            ? undefined : Number(v.intSignatureLimit),
+        } : undefined,
         advisor: checks.advisor ? {
           toolType: v.advToolType || undefined,
           toolName: v.advToolName || undefined,
@@ -422,6 +457,13 @@ export default function AuthenticityNew() {
           streamMinTotalMs: 1500,
           streamBurstWindowMs: 150,
           streamCount: 3,
+          intPromptIds: ['p_builtin_model_identity'],
+          intAnomalyThresholdPct: 10,
+          intFileUri: '',
+          intFileSamples: 3,
+          intLongContextTokens: 30000,
+          intThinkingSamples: 1,
+          intSignatureLimit: 20,
         }}
       >
         <div className="panel">
@@ -521,6 +563,60 @@ export default function AuthenticityNew() {
             <CheckModule id="source" label="响应来源" checked={checks.source} onChange={v => setCheck('source', v)} />
             <CheckModule id="identity" label="模型身份特征" checked={checks.identity} onChange={v => setCheck('identity', v)} />
             <CheckModule id="consistency" label="数据一致性" checked={checks.consistency} onChange={v => setCheck('consistency', v)} />
+            <CheckModule id="integrity" label="输入/响应完整性（Gemini）" checked={checks.integrity} onChange={v => setCheck('integrity', v)}>
+              <Row gutter={[12, 12]} align="top">
+                <Col xs={24}>
+                  <Form.Item name="intPromptIds" label="Token 对账提示词（引用提示词库）" style={{ marginBottom: 0 }}>
+                    <Select
+                      mode="multiple"
+                      allowClear
+                      options={prompts.map(p => ({ value: p.id, label: `${p.name}${p.tokenOverrides && Object.keys(p.tokenOverrides).length ? '（已校准）' : ''}` }))}
+                      placeholder="默认使用内置“模型身份与知识截止”提示词"
+                      maxTagCount="responsive"
+                      showSearch
+                      optionFilterProp="label"
+                    />
+                  </Form.Item>
+                </Col>
+              </Row>
+              <Row gutter={[12, 12]} align="top" style={{ marginTop: 12 }}>
+                <Col xs={12} lg={4}>
+                  <Form.Item name="intAnomalyThresholdPct" label="偏差 / 告警阈值 %" style={{ marginBottom: 0 }}>
+                    <InputNumber min={1} max={100} step={1} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+                <Col xs={12} lg={4}>
+                  <Form.Item name="intFileSamples" label="非法 fileData 次数" style={{ marginBottom: 0 }}>
+                    <InputNumber min={1} max={20} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+                <Col xs={12} lg={5}>
+                  <Form.Item name="intLongContextTokens" label="长上下文目标 tokens" style={{ marginBottom: 0 }}>
+                    <InputNumber min={1000} max={200000} step={1000} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+                <Col xs={12} lg={4}>
+                  <Form.Item name="intThinkingSamples" label="思考采样次数" style={{ marginBottom: 0 }}>
+                    <InputNumber min={1} max={10} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+                <Col xs={12} lg={4}>
+                  <Form.Item name="intSignatureLimit" label="签名/思考 Token 告警" style={{ marginBottom: 0 }}>
+                    <InputNumber min={0} max={1000} step={1} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+              </Row>
+              <Row gutter={[12, 12]} align="top" style={{ marginTop: 12 }}>
+                <Col xs={24} lg={16}>
+                  <Form.Item name="intFileUri" label="非法 fileData URI 模板（留空每次随机生成，支持 {nonce}）" style={{ marginBottom: 0 }}>
+                    <Input className="code-input" placeholder="留空自动生成 gs://apiunit-nonexistent-<nonce>/nonexistent.jpg" />
+                  </Form.Item>
+                </Col>
+              </Row>
+              <div className="muted" style={{ marginTop: 8, fontSize: 12 }}>
+                检测非法 gs:// fileData 是否被拒绝、提示词库 Token 对账（优先手工校准基准，其次本地分词器）、动态 nonce 与固定回复、2xx 空包、长上下文思考与 thoughtSignature 比例告警。
+              </div>
+            </CheckModule>
             <CheckModule id="signature" label="思维签名真实性（Gemini / Claude / GPT）" checked={checks.signature} onChange={v => setCheck('signature', v)} />
             <CheckModule id="advisor" label="Claude Advisor Tool（仅 Claude）" checked={checks.advisor} onChange={v => setCheck('advisor', v)}>
               <Row gutter={[12, 12]} align="top">

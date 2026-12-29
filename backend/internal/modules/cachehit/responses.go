@@ -79,11 +79,10 @@ type responsesResult struct {
 func runResponses(ctx context.Context, sess *engine.Session, cfg *Config, j job, extractor *RegionExtractor, systemPrompt string, warmup bool, index int) (model.Item, bool) {
 	startedAt := model.NowMs()
 	nonce := randomHex(6)
-	userPrompt := fmt.Sprintf("%s (request %d, ref %s)", cfg.UserPrompt, index, nonce)
+	userPrompt := buildCacheUserPrompt(cfg, index, nonce, warmup)
 	caseID := fmt.Sprintf("req_%03d", index)
 	caseName := fmt.Sprintf("请求 %d", index)
 	if warmup {
-		userPrompt = fmt.Sprintf("%s (warmup, ref %s)", cfg.UserPrompt, nonce)
 		caseID = "warmup"
 		caseName = "预热"
 	}

@@ -125,7 +125,7 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 	if !checksProvided {
 		c.Checks = ChecksConfig{
 			Fingerprint: true, Source: true, Identity: true,
-			Consistency: true, Signature: true,
+			Consistency: true, Signature: true, Integrity: true,
 		}
 	}
 
@@ -206,6 +206,9 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 	if err := normalizeStreamConfig(&c.Stream); err != nil {
 		return nil, err
 	}
+	if err := normalizeIntegrityConfig(&c.Integrity, c.Checks.Integrity); err != nil {
+		return nil, err
+	}
 
 	c.Hosted.Profile = strings.ToLower(strings.TrimSpace(c.Hosted.Profile))
 	switch c.Hosted.Profile {
@@ -280,7 +283,7 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 	anyCheck := c.Checks.Fingerprint || c.Checks.Source ||
 		c.Checks.Identity || c.Checks.Consistency || c.Checks.Signature ||
 		c.Checks.Intelligence || c.Checks.Advisor || c.Checks.BuiltinTool ||
-		c.Checks.Stream
+		c.Checks.Stream || c.Checks.Integrity
 	if checksProvided && !anyCheck && !c.Hosted.Enabled && len(c.CustomProbes) == 0 {
 		return nil, fmt.Errorf("请至少启用一个检测项")
 	}
@@ -306,6 +309,18 @@ func (m *Module) Run(ctx context.Context, sess *engine.Session, cfgAny any) erro
 	}
 	if len(cfg.Hosted.Providers) == 0 {
 		cfg.Hosted.Providers = hosted.Providers
+	}
+
+	var integrityPrompts []model.Prompt
+	if cfg.Checks.Integrity {
+		var err error
+		integrityPrompts, err = m.store.GetPrompts(cfg.Integrity.PromptIDs)
+		if err != nil {
+			return fmt.Errorf("读取完整性检测提示词失败: %w", err)
+		}
+		if len(integrityPrompts) == 0 {
+			return fmt.Errorf("没有找到完整性检测提示词，请检查提示词库配置")
+		}
 	}
 
 	jobs := make([]job, 0)
@@ -352,7 +367,7 @@ func (m *Module) Run(ctx context.Context, sess *engine.Session, cfgAny any) erro
 				return
 			}
 			sess.SetCurrentModel(j.model)
-			rep := runModel(ctx, sess, m.store, cfg, hosted, j, pub)
+			rep := runModel(ctx, sess, m.store, cfg, hosted, j, pub, integrityPrompts)
 			mu.Lock()
 			reports = append(reports, rep)
 			mu.Unlock()
@@ -471,6 +486,14 @@ func notes(cfg *Config) []string {
 	}
 	if cfg.Checks.Stream {
 		out = append(out, "流式响应检测按配置次数串行发起真实流式请求（OpenAI / Azure 走 Chat Completions，Claude 走 Messages，Gemini 走 streamGenerateContent?alt=sse 并自动识别 AI Studio / Vertex），校验 SSE 协议字段、内容增量分块数量与各事件到达时间分布，并在报告中并排展示每次结果。任意一次出现整段回答仅 1 个内容块，或内容块全部集中在响应末尾窗口内且分块明显偏少时，判定为伪流式并使模型结论变为“可疑”；时间分布异常但分块正常时仅作警告，避免因网络合包误判。Vertex 目标的 Base URL 需包含 /v1/projects/{project}/locations/{location}/publishers/google 资源路径，鉴权使用 Bearer access token。")
+	}
+	if cfg.Checks.Integrity {
+		sigLimit := 0.0
+		if cfg.Integrity.SignatureCharsPerThoughtToken != nil {
+			sigLimit = *cfg.Integrity.SignatureCharsPerThoughtToken
+		}
+		out = append(out, fmt.Sprintf("输入/响应完整性检测（Gemini）覆盖：非法 gs:// fileData 应被拒绝、提示词库提示词的 Token 对账（优先使用手工校准基准，未维护时使用本地分词器；偏差阈值 %.1f%%）、动态 nonce 与跨提示词固定回复检测、2xx 空包、长上下文思考（目标 %d tokens、%d 次）与 thoughtSignature 长度比例告警（%.1f 字符/思考 token，设为 0 关闭）；所有阈值均来自本次配置。",
+			cfg.Integrity.AnomalyThresholdPct, cfg.Integrity.LongContextTokens, cfg.Integrity.ThinkingSamples, sigLimit))
 	}
 	return out
 }

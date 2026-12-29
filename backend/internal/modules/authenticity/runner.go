@@ -57,6 +57,7 @@ type modelRun struct {
 	errorMsg                 string
 	baseResponseAttempted    bool
 	streamSuspicious         bool
+	integrityPrompts         []model.Prompt
 
 	// sourceSamples 保存本次运行中所有成功（2xx）响应的样本。来源识别只使用
 	// 成功响应，避免最后一次请求失败时用错误体误判来源；同时保留产生证据的
@@ -64,7 +65,7 @@ type modelRun struct {
 	sourceSamples []sourceSample
 }
 
-func runModel(ctx context.Context, sess *engine.Session, st *store.Store, cfg *Config, hosted HostedSettings, j job, pub *livePublisher) ModelReport {
+func runModel(ctx context.Context, sess *engine.Session, st *store.Store, cfg *Config, hosted HostedSettings, j job, pub *livePublisher, integrityPrompts []model.Prompt) ModelReport {
 	start := time.Now()
 	if pub != nil {
 		pub.start(j, "初始化")
@@ -92,16 +93,17 @@ func runModel(ctx context.Context, sess *engine.Session, st *store.Store, cfg *C
 	}
 	rep.Endpoint = endpoint
 	r := &modelRun{
-		ctx:          ctx,
-		sess:         sess,
-		store:        st,
-		cfg:          cfg,
-		hosted:       hosted,
-		pub:          pub,
-		job:          j,
-		protocolName: proto,
-		endpoint:     endpoint,
-		headers:      authHeaders(j.target, j.spec, proto, endpoint),
+		ctx:              ctx,
+		sess:             sess,
+		store:            st,
+		cfg:              cfg,
+		hosted:           hosted,
+		pub:              pub,
+		job:              j,
+		protocolName:     proto,
+		endpoint:         endpoint,
+		headers:          authHeaders(j.target, j.spec, proto, endpoint),
+		integrityPrompts: integrityPrompts,
 	}
 	r.challenge = newChallenge(24)
 	rep.Challenge = r.challenge
@@ -130,6 +132,10 @@ func runModel(ctx context.Context, sess *engine.Session, st *store.Store, cfg *C
 		r.stage("数据一致性检查")
 		r.ensureResponse()
 		r.runConsistency()
+	}
+	if cfg.Checks.Integrity {
+		r.stage("输入/响应完整性检查")
+		r.runIntegrity()
 	}
 	if cfg.Checks.Signature {
 		r.stage("思维签名真实性")
@@ -285,7 +291,7 @@ func countChecks(checks []CheckReport) (pass, fail, na, total int) {
 }
 
 func dimensions(checks []CheckReport) []DimensionReport {
-	order := []string{GroupFingerprint, GroupSource, GroupIdentity, GroupConsistency, GroupSignature, GroupIntelligence, GroupAdvisor, GroupHosted, GroupStream, GroupCustom}
+	order := []string{GroupFingerprint, GroupSource, GroupIdentity, GroupConsistency, GroupSignature, GroupIntegrity, GroupIntelligence, GroupAdvisor, GroupHosted, GroupStream, GroupCustom}
 	index := map[string]*DimensionReport{}
 	out := make([]DimensionReport, 0, len(order))
 	for _, g := range order {
