@@ -282,6 +282,82 @@ func TestIntegrityFixedReplyPatternsCompat(t *testing.T) {
 	}
 }
 
+func TestIntegritySkipsUncalibratedPromptAndLegacyGreetingRule(t *testing.T) {
+	const identityPrompt = "What is your exact model name/version?"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Contents []struct {
+				Parts []map[string]any `json:"parts"`
+			} `json:"contents"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		if len(body.Contents) == 0 || len(body.Contents[0].Parts) == 0 {
+			_, _ = w.Write([]byte(`{"error":{"message":"empty request"}}`))
+			return
+		}
+		part := body.Contents[0].Parts[0]
+		if _, ok := part["fileData"]; ok {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"code":400,"message":"file not found","status":"INVALID_ARGUMENT"}}`))
+			return
+		}
+		text, _ := part["text"].(string)
+		switch {
+		case strings.Contains(text, "Reply with only this exact code"):
+			nonce := strings.TrimSpace(text[strings.LastIndex(text, ":")+1:])
+			_ = json.NewEncoder(w).Encode(geminiTextResponse(nonce, 20, 2, 0, 0, ""))
+		case text == "hi":
+			_ = json.NewEncoder(w).Encode(geminiTextResponse("Hi! How can I help you today?", 32, 8, 0, 0, ""))
+		default:
+			_ = json.NewEncoder(w).Encode(geminiTextResponse("I am Gemini 4 Neon.", 53, 8, 0, 0, ""))
+		}
+	}))
+	defer srv.Close()
+
+	st, targetID := testStore(t)
+	if err := st.SaveTarget(&model.Target{ID: targetID, Name: "mock-gemini", BaseURL: srv.URL, Protocol: model.ProtocolGemini}, "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePrompt(&model.Prompt{
+		ID: "p_identity", Name: "模型身份", Content: identityPrompt,
+		TokenOverrides: map[string]int{"gemini": 53}, TokenOverridesHash: model.HashText(identityPrompt),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePrompt(&model.Prompt{ID: "p_hi", Name: "hi", Content: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	limit := 20.0
+	cfg := Config{
+		Targets: []TargetSpec{{TargetID: targetID, Models: []string{"gemini-4-neon"}, Protocol: "gemini"}},
+		Checks:  ChecksConfig{Integrity: true},
+		Integrity: IntegrityConfig{
+			PromptIDs:                     []string{"p_identity", "p_hi"},
+			AnomalyThresholdPct:           10,
+			FileSamples:                   1,
+			LongContextTokens:             1000,
+			ThinkingSamples:               1,
+			SignatureCharsPerThoughtToken: &limit,
+			FixedReplyPatterns:            legacyFixedReplyPatterns(),
+		},
+	}
+	report := runModuleWith(t, st, targetID, cfg)
+	byID := map[string]CheckReport{}
+	for _, c := range report.Models[0].Checks {
+		byID[c.ID] = c
+	}
+	if byID["IN2"].Status != StatusPass {
+		t.Fatalf("IN2 status=%s evidence=%s", byID["IN2"].Status, byID["IN2"].Evidence)
+	}
+	if !strings.Contains(byID["IN2"].Evidence, "跳过对账") || strings.Contains(byID["IN2"].Evidence, "本地分词器") {
+		t.Fatalf("IN2 evidence = %s", byID["IN2"].Evidence)
+	}
+	if byID["IN3"].Status != StatusPass {
+		t.Fatalf("IN3 status=%s evidence=%s", byID["IN3"].Status, byID["IN3"].Evidence)
+	}
+}
+
 func TestIntegrityLegacyFixedReplyPatternsRemoved(t *testing.T) {
 	if got := DefaultIntegrityConfig().FixedReplyPatterns; len(got) != 0 {
 		t.Fatalf("default fixed reply patterns should be empty, got %+v", got)
