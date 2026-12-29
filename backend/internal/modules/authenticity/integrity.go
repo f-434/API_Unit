@@ -485,13 +485,9 @@ func (r *modelRun) integrityPassthrough(results []integrityPromptResult, samples
 		status = StatusFail
 		evidenceParts = append(evidenceParts, "动态 nonce 未回显，提示词可能未透传或被固定回复替换")
 	}
-	caseFinal := caseID
-	if len(results) > 0 {
-		caseFinal = results[0].caseID + "；" + caseID
-	}
 	r.add(CheckReport{
 		ID: "IN3", Group: GroupIntegrity, Name: "提示词透传与固定回复检测",
-		Status: status, Weight: WeightHard, Evidence: truncateText(strings.Join(evidenceParts, "；"), 1600), CaseID: caseFinal,
+		Status: status, Weight: WeightHard, Evidence: truncateText(strings.Join(evidenceParts, "；"), 1600), CaseID: caseID,
 	})
 }
 

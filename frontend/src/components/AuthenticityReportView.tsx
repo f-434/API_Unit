@@ -902,11 +902,19 @@ function buildTemplateSpec(item: any): string {
 
 async function findCheckItem(runId: string, targetId: string | undefined, model: string | undefined, check: AuthenticityCheck) {
   if (!check.caseId) return null
-  const res = await api.items(runId, { targetId, model, caseId: check.caseId, limit: 50 })
-  const scoped = (res.items || []).filter((it: any) =>
-    (!targetId || it.targetId === targetId) &&
-    (!model || it.model === model))
-  return scoped.find((it: any) => !check.repetition || it.repetition === check.repetition) || scoped[0] || null
+  // 兼容旧报告中由多个 caseId 拼接的写法（如 IN3 聚合检查），逐个尝试。
+  const candidates = Array.from(new Set(
+    check.caseId.split(/[；;]/).map(s => s.trim()).filter(Boolean),
+  ))
+  for (const caseId of candidates) {
+    const res = await api.items(runId, { targetId, model, caseId, limit: 50 })
+    const scoped = (res.items || []).filter((it: any) =>
+      (!targetId || it.targetId === targetId) &&
+      (!model || it.model === model))
+    const hit = scoped.find((it: any) => !check.repetition || it.repetition === check.repetition) || scoped[0]
+    if (hit) return hit
+  }
+  return null
 }
 
 export default function AuthenticityReportView({

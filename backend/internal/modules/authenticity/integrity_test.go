@@ -138,6 +138,9 @@ func TestIntegrityChecksGemini(t *testing.T) {
 		if strings.HasPrefix(c.ID, "IN") && c.CaseID == "" {
 			t.Fatalf("check %s (%s) has no caseId", c.ID, c.Name)
 		}
+		if c.ID == "IN3" && c.CaseID != "integrity.nonce" {
+			t.Fatalf("IN3 caseId = %q, want integrity.nonce", c.CaseID)
+		}
 	}
 	if statuses["IN1"] != StatusFail || statuses["IN2"] != StatusFail || statuses["IN3"] != StatusFail {
 		t.Fatalf("bad statuses = %+v; checks=%+v", statuses, bad.Checks)
