@@ -5,6 +5,8 @@
 package authenticity
 
 import (
+	"regexp"
+
 	"apiunit/internal/engine"
 )
 
@@ -149,6 +151,16 @@ type IntegrityConfig struct {
 	// MaxOutputTokens 是完整性探针的 generationConfig.maxOutputTokens；
 	// 0 表示不发送该字段，由模型使用默认上限，避免输出被截断造成误判。
 	MaxOutputTokens int `json:"maxOutputTokens,omitempty"`
+	// TokenScalingProbe 控制是否对提示词追加可控长度的填充内容，校验上游
+	// promptTokenCount 的增量是否与本地估算一致；nil 默认开启。
+	TokenScalingProbe *bool `json:"tokenScalingProbe,omitempty"`
+	// TokenScalingPadTokens 是缩放探针追加的填充 Token 目标数。
+	TokenScalingPadTokens int `json:"tokenScalingPadTokens,omitempty"`
+	// FixedReplyPatterns 是固定回复/拦截话术的正则列表；nil 使用内置的
+	// 通用问候话术规则，空数组表示关闭该项检测。
+	FixedReplyPatterns []string `json:"fixedReplyPatterns,omitempty"`
+
+	fixedReplyRes []*regexp.Regexp
 }
 
 // StreamConfig 控制流式响应检测的提示词、输出上限、超时与时间判定阈值。

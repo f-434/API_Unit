@@ -257,6 +257,9 @@ export default function AuthenticityNew() {
     setIf('intThinkingSamples', d.thinkingSamples)
     setIf('intSignatureLimit', d.signatureCharsPerThoughtToken)
     setIf('intMaxOutputTokens', d.maxOutputTokens)
+    setIf('intTokenScalingProbe', d.tokenScalingProbe)
+    setIf('intTokenScalingPadTokens', d.tokenScalingPadTokens)
+    if (Array.isArray(d.fixedReplyPatterns)) setIf('intFixedReplyPatterns', d.fixedReplyPatterns.join('\n'))
     if (Object.keys(patch).length) form.setFieldsValue(patch)
   }, [configData, form])
 
@@ -383,6 +386,10 @@ export default function AuthenticityNew() {
           signatureCharsPerThoughtToken: v.intSignatureLimit === undefined || v.intSignatureLimit === null
             ? undefined : Number(v.intSignatureLimit),
           maxOutputTokens: Number(v.intMaxOutputTokens || 0),
+          tokenScalingProbe: v.intTokenScalingProbe !== false,
+          tokenScalingPadTokens: Number(v.intTokenScalingPadTokens || 200),
+          fixedReplyPatterns: String(v.intFixedReplyPatterns || '')
+            .split(/\r?\n/).map(s => s.trim()).filter(Boolean),
         } : undefined,
         advisor: checks.advisor ? {
           toolType: v.advToolType || undefined,
@@ -468,6 +475,12 @@ export default function AuthenticityNew() {
           intThinkingSamples: 1,
           intSignatureLimit: 20,
           intMaxOutputTokens: 0,
+          intTokenScalingProbe: true,
+          intTokenScalingPadTokens: 200,
+          intFixedReplyPatterns: [
+            '(?i)^\\s*(hello|hi|hey)\\b.{0,60}\\b(help|assist)\\b',
+            '(?i)^\\s*(你好|您好).{0,30}(帮助|协助|帮您)',
+          ].join('\n'),
         }}
       >
         <div className="panel">
@@ -616,14 +629,31 @@ export default function AuthenticityNew() {
                 </Col>
               </Row>
               <Row gutter={[12, 12]} align="top" style={{ marginTop: 12 }}>
+                <Col xs={12} lg={4}>
+                  <Form.Item name="intTokenScalingProbe" label="提示词长度缩放校验" valuePropName="checked" style={{ marginBottom: 0 }}>
+                    <Switch />
+                  </Form.Item>
+                </Col>
+                <Col xs={12} lg={5}>
+                  <Form.Item name="intTokenScalingPadTokens" label="缩放填充 tokens" style={{ marginBottom: 0 }}>
+                    <InputNumber min={20} max={200000} step={50} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
                 <Col xs={24} lg={16}>
                   <Form.Item name="intFileUri" label="非法 fileData URI 模板（留空每次随机生成，支持 {nonce}）" style={{ marginBottom: 0 }}>
                     <Input className="code-input" placeholder="留空自动生成 gs://apiunit-nonexistent-<nonce>/nonexistent.jpg" />
                   </Form.Item>
                 </Col>
               </Row>
+              <Row gutter={[12, 12]} align="top" style={{ marginTop: 12 }}>
+                <Col xs={24}>
+                  <Form.Item name="intFixedReplyPatterns" label="固定回复正则（每行一条，留空关闭）" style={{ marginBottom: 0 }}>
+                    <Input.TextArea className="code-input" autoSize={{ minRows: 2, maxRows: 4 }} placeholder="每行一条正则，用于识别被网关替换的固定话术" />
+                  </Form.Item>
+                </Col>
+              </Row>
               <div className="muted" style={{ marginTop: 8, fontSize: 12 }}>
-                检测非法 gs:// fileData 是否被拒绝、提示词库 Token 对账（优先手工校准基准，其次本地分词器）、动态 nonce 与固定回复、2xx 空包、长上下文思考与 thoughtSignature 比例告警。
+                检测非法 gs:// fileData 是否被拒绝、提示词库 Token 对账（手工校准基准 + 本地分词器交叉校验 + 长度缩放增量校验）、动态 nonce 与固定回复规则、2xx 空包、长上下文思考与 thoughtSignature 比例告警。
               </div>
             </CheckModule>
             <CheckModule id="signature" label="思维签名真实性（Gemini / Claude / GPT）" checked={checks.signature} onChange={v => setCheck('signature', v)} />

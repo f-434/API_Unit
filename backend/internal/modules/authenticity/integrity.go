@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
 
 	"apiunit/internal/model"
@@ -14,10 +15,18 @@ import (
 
 const defaultIntegrityPromptID = "p_builtin_model_identity"
 
+func defaultFixedReplyPatterns() []string {
+	return []string{
+		`(?i)^\s*(hello|hi|hey)\b.{0,60}\b(help|assist)\b`,
+		`(?i)^\s*(你好|您好).{0,30}(帮助|协助|帮您)`,
+	}
+}
+
 // DefaultIntegrityConfig 返回经过归一化的完整性检测默认配置；API 会把
 // 它返回给前端作为表单初始值。
 func DefaultIntegrityConfig() IntegrityConfig {
 	limit := 20.0
+	scaling := true
 	return IntegrityConfig{
 		PromptIDs:                     []string{defaultIntegrityPromptID},
 		AnomalyThresholdPct:           10,
@@ -26,7 +35,17 @@ func DefaultIntegrityConfig() IntegrityConfig {
 		ThinkingSamples:               1,
 		SignatureCharsPerThoughtToken: &limit,
 		MaxOutputTokens:               0,
+		TokenScalingProbe:             &scaling,
+		TokenScalingPadTokens:         200,
+		FixedReplyPatterns:            defaultFixedReplyPatterns(),
 	}
+}
+
+func (c *IntegrityConfig) tokenScalingEnabled() bool {
+	if c.TokenScalingProbe == nil {
+		return true
+	}
+	return *c.TokenScalingProbe
 }
 
 func normalizeIntegrityConfig(c *IntegrityConfig, enabled bool) error {
@@ -68,6 +87,33 @@ func normalizeIntegrityConfig(c *IntegrityConfig, enabled bool) error {
 	if c.MaxOutputTokens < 0 {
 		return fmt.Errorf("完整性检测输出上限不能为负数（0 表示不限制）")
 	}
+	if c.TokenScalingPadTokens <= 0 {
+		c.TokenScalingPadTokens = 200
+	}
+	if c.TokenScalingPadTokens < 20 || c.TokenScalingPadTokens > 200000 {
+		return fmt.Errorf("完整性检测稀释填充 Token 数需在 20 到 200000 之间")
+	}
+	if c.FixedReplyPatterns == nil {
+		c.FixedReplyPatterns = defaultFixedReplyPatterns()
+	}
+	c.fixedReplyRes = c.fixedReplyRes[:0]
+	cleanPatterns := make([]string, 0, len(c.FixedReplyPatterns))
+	for _, raw := range c.FixedReplyPatterns {
+		pat := strings.TrimSpace(raw)
+		if pat == "" {
+			continue
+		}
+		re, err := regexp.Compile(pat)
+		if err != nil {
+			return fmt.Errorf("完整性检测固定回复正则无效: %w", err)
+		}
+		cleanPatterns = append(cleanPatterns, pat)
+		c.fixedReplyRes = append(c.fixedReplyRes, re)
+	}
+	if len(cleanPatterns) > 50 {
+		return fmt.Errorf("完整性检测固定回复规则不能超过 50 条")
+	}
+	c.FixedReplyPatterns = cleanPatterns
 	seen := map[string]bool{}
 	ids := make([]string, 0, len(c.PromptIDs))
 	for _, raw := range c.PromptIDs {
@@ -283,6 +329,13 @@ type integrityPromptResult struct {
 	tokenCheck string
 }
 
+type integrityBaselines struct {
+	manualTokens int
+	manualPath   string
+	localTokens  int
+	localSource  string
+}
+
 func (r *modelRun) integrityPromptChecks(samples *[]integritySample) []integrityPromptResult {
 	results := make([]integrityPromptResult, 0, len(r.integrityPrompts))
 	for _, p := range r.integrityPrompts {
@@ -294,7 +347,15 @@ func (r *modelRun) integrityPromptChecks(samples *[]integritySample) []integrity
 		caseName := "完整性：提示词 Token 对账 · " + p.Name
 		res := r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.timeout())
 		parsed := parseGemini(res.Body)
-		local, source, baselinePath := r.resolveIntegrityBaseline(p)
+		bl := r.resolveIntegrityBaselines(p)
+		local := bl.manualTokens
+		source := "manual"
+		baselinePath := bl.manualPath
+		if local <= 0 {
+			local = bl.localTokens
+			source = bl.localSource
+			baselinePath = ""
+		}
 		result := integrityPromptResult{
 			prompt: p, res: res, parsed: parsed, caseID: caseID,
 			text: parsed.Text, normText: normalizeReply(parsed.Text),
@@ -305,24 +366,52 @@ func (r *modelRun) integrityPromptChecks(samples *[]integritySample) []integrity
 			res: res, parsed: parsed, caseID: caseID, caseName: caseName,
 			usage: parsed.Usage, text: parsed.Text,
 		})
-		result.tokenCheck, result.status, result.evidence = r.comparePromptTokens(result)
+		result.tokenCheck, result.status, result.evidence = r.comparePromptTokens(result, bl)
+
+		// 1) 基准可信度：手工校准值与本地分词器差异过大时提示基准可能被同线路污染。
+		var notes []string
+		if bl.manualTokens > 0 && bl.localTokens > 0 {
+			diff := math.Abs(float64(bl.manualTokens-bl.localTokens)) / float64(bl.localTokens) * 100
+			if diff > r.cfg.Integrity.AnomalyThresholdPct {
+				notes = append(notes, fmt.Sprintf("手工基准=%d 与本地分词器=%d（%s）偏差=%.1f%%（阈值 %.1f%%），手工基准可能受同线路校准影响",
+					bl.manualTokens, bl.localTokens, bl.localSource, diff, r.cfg.Integrity.AnomalyThresholdPct))
+			}
+		}
+		// 2) 增量缩放探针：在相同提示词后追加固定长度填充，验证上游 Token 增量是否与本地一致。
+		scaleStatus, scaleEvidence := r.checkPromptScaling(p, result.upstream, bl.localTokens, samples)
+		if scaleEvidence != "" {
+			notes = append(notes, scaleEvidence)
+		}
+		status := result.status
+		if status == "" || status == StatusNA {
+			status = StatusWarn
+		}
+		if scaleStatus == StatusFail {
+			status = StatusFail
+		} else if scaleStatus == StatusWarn && status == StatusPass {
+			status = StatusWarn
+		}
+		if len(notes) > 0 && status == StatusPass {
+			status = StatusWarn
+		}
+		evidence := result.evidence
+		if len(notes) > 0 {
+			evidence += "；" + strings.Join(notes, "；")
+		}
+		result.status = status
+		result.evidence = evidence
 		results = append(results, result)
 
-		checkStatus := result.status
-		checkEvidence := result.evidence
-		if checkStatus == "" || checkStatus == StatusNA {
-			checkStatus = StatusWarn
-			if res.Err == nil && !res.statusOK() {
-				checkEvidence = fmt.Sprintf("HTTP %d：%s", res.Status, truncateText(strings.TrimSpace(string(res.Body)), 240))
-			} else if res.Err != nil {
-				checkEvidence = "网络错误: " + res.Err.Error()
-			} else {
-				checkEvidence = "响应缺少可比较的 usage 或本地基准"
-			}
+		checkStatus := status
+		checkEvidence := evidence
+		if res.Err != nil && !strings.Contains(checkEvidence, "网络错误") {
+			checkEvidence += "；网络错误: " + res.Err.Error()
+		} else if res.Err == nil && !res.statusOK() && !strings.Contains(checkEvidence, fmt.Sprintf("HTTP %d", res.Status)) {
+			checkEvidence += fmt.Sprintf("；HTTP %d：%s", res.Status, truncateText(strings.TrimSpace(string(res.Body)), 240))
 		}
 		r.recordIntegrityItem(res, parsed, caseID, caseName, parsed.Text, CheckReport{
 			ID: "IN2", Group: GroupIntegrity, Name: "提示词 Token 对账",
-			Status: checkStatus, Weight: WeightSoft, Evidence: checkEvidence, CaseID: caseID,
+			Status: checkStatus, Weight: WeightSoft, Evidence: truncateText(checkEvidence, 1200), CaseID: caseID,
 		})
 	}
 
@@ -357,28 +446,114 @@ func (r *modelRun) integrityPromptChecks(samples *[]integritySample) []integrity
 	}
 	r.add(CheckReport{
 		ID: "IN2", Group: GroupIntegrity, Name: "提示词 Token 对账（提示词库 / 校准基准）",
-		Status: status, Weight: WeightHard, Evidence: truncateText(evidence, 1600), CaseID: caseID,
+		Status: status, Weight: WeightHard, Evidence: truncateText(evidence, 2000), CaseID: caseID,
 	})
 	return results
 }
 
-func (r *modelRun) resolveIntegrityBaseline(p model.Prompt) (int, string, string) {
+func (r *modelRun) resolveIntegrityBaselines(p model.Prompt) integrityBaselines {
+	var out integrityBaselines
 	if r.store != nil {
 		tax := tokenmeta.Load(r.store)
 		if n, path, ok := tokenmeta.ResolveForModelWithTaxonomy(p, r.job.target.TokenFamily, r.job.model, tax); ok && n > 0 {
-			return n, "manual", path
+			out.manualTokens = n
+			out.manualPath = path
 		}
 	}
 	if counter := r.sess.Counter(); counter != nil {
 		res := counter.CountChat(r.job.model, []protocol.ChatMessage{{Role: "user", Content: p.Content}}, tokens.StrategyAuto)
 		if res.Tokens > 0 {
-			return res.Tokens, res.Source, ""
+			out.localTokens = res.Tokens
+			out.localSource = res.Source
 		}
 	}
-	return 0, "", ""
+	return out
 }
 
-func (r *modelRun) comparePromptTokens(result integrityPromptResult) (check string, status string, evidence string) {
+func (r *modelRun) localPromptTokens(content string) int {
+	if counter := r.sess.Counter(); counter != nil {
+		res := counter.CountChat(r.job.model, []protocol.ChatMessage{{Role: "user", Content: content}}, tokens.StrategyAuto)
+		if res.Tokens > 0 {
+			return res.Tokens
+		}
+	}
+	return 0
+}
+
+func (r *modelRun) buildIntegrityPadding(targetTokens int) string {
+	const unit = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu "
+	perUnit := 0
+	if counter := r.sess.Counter(); counter != nil {
+		perUnit = counter.CountText(r.job.model, unit, tokens.StrategyAuto).Tokens
+	}
+	if perUnit <= 0 {
+		perUnit = 14
+	}
+	reps := (targetTokens + perUnit - 1) / perUnit
+	if reps < 1 {
+		reps = 1
+	}
+	if reps > 20000 {
+		reps = 20000
+	}
+	return strings.Repeat(unit, reps)
+}
+
+// checkPromptScaling 在提示词后追加固定长度填充，比较上游 promptTokenCount
+// 的增量与本地分词器增量。提示词被截断/改写成固定内容时，上游增量通常为 0
+// 或显著低于本地增量，从而绕开“手工基准来自同线路”的盲区。
+func (r *modelRun) checkPromptScaling(p model.Prompt, baseUpstream, baseLocal int, samples *[]integritySample) (string, string) {
+	if !r.cfg.Integrity.tokenScalingEnabled() {
+		return StatusNA, "长度缩放探针未启用"
+	}
+	padding := r.buildIntegrityPadding(r.cfg.Integrity.TokenScalingPadTokens)
+	paddedContent := p.Content + "\n\nAdditional reference material:\n" + padding + "\n\nRe-read the request above with the additional reference material in mind."
+	localScaled := r.localPromptTokens(paddedContent)
+	localDelta := localScaled - baseLocal
+	body := geminiBody(r.job.model, []any{map[string]any{
+		"role":  "user",
+		"parts": []any{map[string]any{"text": paddedContent}},
+	}}, RequestConfig{MaxTokens: r.cfg.Integrity.MaxOutputTokens})
+	caseID := "integrity.prompt." + p.ID + ".scale"
+	caseName := "完整性：提示词长度缩放校验 · " + p.Name
+	res := r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.timeout())
+	parsed := parseGemini(res.Body)
+	*samples = append(*samples, integritySample{
+		res: res, parsed: parsed, caseID: caseID, caseName: caseName,
+		usage: parsed.Usage, text: parsed.Text,
+	})
+	threshold := r.cfg.Integrity.AnomalyThresholdPct
+	status := StatusWarn
+	evidence := ""
+	upstreamScaled := parsed.Usage.Prompt
+	if res.Err != nil {
+		evidence = fmt.Sprintf("长度缩放探针请求失败: %s", res.Err.Error())
+	} else if !res.statusOK() {
+		evidence = fmt.Sprintf("长度缩放探针 HTTP %d", res.Status)
+	} else if !parsed.Usage.Reported || baseUpstream <= 0 || upstreamScaled <= 0 {
+		evidence = fmt.Sprintf("长度缩放探针缺少 usage（baseline=%d scaled=%d）", baseUpstream, upstreamScaled)
+	} else if localDelta <= 0 {
+		evidence = fmt.Sprintf("长度缩放探针无法取得本地 Token 增量（base=%d scaled=%d）", baseLocal, localScaled)
+	} else {
+		upstreamDelta := upstreamScaled - baseUpstream
+		deviation := math.Abs(float64(upstreamDelta-localDelta)) / float64(localDelta) * 100
+		evidence = fmt.Sprintf("长度缩放：上游 %d→%d（增量 %d），本地 %d→%d（增量 %d），偏差 %.1f%%（阈值 %.1f%%）",
+			baseUpstream, upstreamScaled, upstreamDelta, baseLocal, localScaled, localDelta, deviation, threshold)
+		if upstreamDelta <= 0 || deviation > threshold {
+			status = StatusFail
+			evidence += "（提示词内容可能被截断/忽略/改写）"
+		} else {
+			status = StatusPass
+		}
+	}
+	r.recordIntegrityItem(res, parsed, caseID, caseName, parsed.Text, CheckReport{
+		ID: "IN2", Group: GroupIntegrity, Name: "提示词长度缩放校验",
+		Status: status, Weight: WeightHard, Evidence: evidence, CaseID: caseID,
+	})
+	return status, evidence
+}
+
+func (r *modelRun) comparePromptTokens(result integrityPromptResult, bl integrityBaselines) (check string, status string, evidence string) {
 	threshold := r.cfg.Integrity.AnomalyThresholdPct
 	baseText := fmt.Sprintf("%s：上游 promptTokenCount=%d", result.prompt.Name, result.upstream)
 	if order := jsonTopLevelKeyOrder(result.res.Body); order != "" {
@@ -402,14 +577,18 @@ func (r *modelRun) comparePromptTokens(result integrityPromptResult) (check stri
 	if result.baseline != "" {
 		source = fmt.Sprintf("manual(%s)", result.baseline)
 	}
+	localNote := ""
+	if bl.localTokens > 0 {
+		localNote = fmt.Sprintf("；本地分词器=%d（%s）", bl.localTokens, bl.localSource)
+	}
 	if abs > threshold {
 		direction := "多计"
 		if delta < 0 {
 			direction = "少计"
 		}
-		return "fail", StatusFail, fmt.Sprintf("%s，本地基准=%d（%s），偏差=%.1f%%（%s，阈值 %.1f%%）", baseText, result.local, source, delta, direction, threshold)
+		return "fail", StatusFail, fmt.Sprintf("%s，本地基准=%d（%s）%s，偏差=%.1f%%（%s，阈值 %.1f%%）", baseText, result.local, source, localNote, delta, direction, threshold)
 	}
-	return "pass", StatusPass, fmt.Sprintf("%s，本地基准=%d（%s），偏差=%.1f%%（阈值 %.1f%%）", baseText, result.local, source, delta, threshold)
+	return "pass", StatusPass, fmt.Sprintf("%s，本地基准=%d（%s）%s，偏差=%.1f%%（阈值 %.1f%%）", baseText, result.local, source, localNote, delta, threshold)
 }
 
 func (r *modelRun) integrityPassthrough(results []integrityPromptResult, samples *[]integritySample) {
@@ -468,6 +647,30 @@ func (r *modelRun) integrityPassthrough(results []integrityPromptResult, samples
 			dupParts = append(dupParts, fmt.Sprintf("%s 返回相同内容 %q", strings.Join(names, "、"), truncateText(text, 120)))
 		}
 	}
+	// 固定话术规则：使用配置中的正则列表（默认是通用问候话术），不写死单一文案。
+	var fixedParts []string
+	var replyPreviews []string
+	for _, p := range results {
+		if p.res.Err != nil || !p.res.statusOK() {
+			continue
+		}
+		preview := truncateText(strings.TrimSpace(p.text), 80)
+		if preview != "" {
+			replyPreviews = append(replyPreviews, fmt.Sprintf("%s=%q", p.prompt.Name, preview))
+		}
+		if pat := r.matchFixedReply(p.text); pat != "" {
+			fixedParts = append(fixedParts, fmt.Sprintf("%s 命中固定话术规则 /%s/：%q", p.prompt.Name, pat, preview))
+		}
+	}
+	if res.statusOK() {
+		preview := truncateText(strings.TrimSpace(parsed.Text), 80)
+		if preview != "" {
+			replyPreviews = append(replyPreviews, fmt.Sprintf("nonce 探针=%q", preview))
+		}
+		if pat := r.matchFixedReply(parsed.Text); pat != "" {
+			fixedParts = append(fixedParts, fmt.Sprintf("nonce 探针命中固定话术规则 /%s/：%q", pat, preview))
+		}
+	}
 
 	status := StatusWarn
 	var evidenceParts []string
@@ -475,12 +678,18 @@ func (r *modelRun) integrityPassthrough(results []integrityPromptResult, samples
 	if len(results) == 0 {
 		evidenceParts = append(evidenceParts, "未配置提示词库提示词")
 	}
-	if len(dupParts) > 0 {
+	if len(replyPreviews) > 0 {
+		evidenceParts = append(evidenceParts, "回复预览: "+strings.Join(replyPreviews, "；"))
+	}
+	if len(fixedParts) > 0 {
+		status = StatusFail
+		evidenceParts = append(evidenceParts, "固定话术: "+strings.Join(fixedParts, "；"))
+	} else if len(dupParts) > 0 {
 		status = StatusFail
 		evidenceParts = append(evidenceParts, "跨提示词相同回复: "+strings.Join(dupParts, "；"))
 	} else if nonceStatus == StatusPass {
 		status = StatusPass
-		evidenceParts = append(evidenceParts, "不同提示词未出现相同固定回复")
+		evidenceParts = append(evidenceParts, "未命中固定话术规则，不同提示词未出现相同固定回复")
 	} else if nonceStatus == StatusFail {
 		status = StatusFail
 		evidenceParts = append(evidenceParts, "动态 nonce 未回显，提示词可能未透传或被固定回复替换")
@@ -493,6 +702,22 @@ func (r *modelRun) integrityPassthrough(results []integrityPromptResult, samples
 
 func normalizeReply(s string) string {
 	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(s))), " ")
+}
+
+func (r *modelRun) matchFixedReply(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return ""
+	}
+	for i, re := range r.cfg.Integrity.fixedReplyRes {
+		if re.MatchString(trimmed) {
+			if i < len(r.cfg.Integrity.FixedReplyPatterns) {
+				return r.cfg.Integrity.FixedReplyPatterns[i]
+			}
+			return re.String()
+		}
+	}
+	return ""
 }
 
 // ---------- IN5 / IN6: long-context thinking and signature heuristic ----------

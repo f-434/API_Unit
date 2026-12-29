@@ -11,7 +11,8 @@ import (
 )
 
 func TestIntegrityChecksGemini(t *testing.T) {
-	const promptContent = "What is your exact model name/version and your knowledge cutoff date? Reply concisely in 2 short sentences."
+	promptContent := "What is your exact model name/version and your knowledge cutoff date? Reply concisely in 2 short sentences."
+	localBase := int(float64(len(promptContent))/3.8) + 7
 	var lastNonce string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bad := strings.Contains(r.URL.Path, "gemini-4-neon")
@@ -49,6 +50,22 @@ func TestIntegrityChecksGemini(t *testing.T) {
 			return
 		}
 		text, _ := first["text"].(string)
+		if !bad && strings.Contains(text, "Additional reference material") {
+			// 本地分词器在离线测试中使用 heuristic：tokens = len/3.8 + 7。
+			ascii := 0
+			for _, ch := range text {
+				if ch < 128 {
+					ascii++
+				}
+			}
+			n := int(float64(ascii)/3.8) + 7
+			if n < 1 {
+				n = 1
+			}
+			n += 71 - localBase
+			_ = json.NewEncoder(w).Encode(geminiTextResponse("scaled", n, 5, 0, 0, ""))
+			return
+		}
 		switch {
 		case strings.Contains(text, "Reply with only this exact code"):
 			if idx := strings.LastIndex(text, ":"); idx >= 0 {
@@ -155,7 +172,10 @@ func TestIntegrityChecksGemini(t *testing.T) {
 		if c.ID == "IN1" && !strings.Contains(c.Evidence, "IMAGE=2") {
 			t.Fatalf("IN1 evidence missing modality: %s", c.Evidence)
 		}
-		if c.ID == "IN2" && (!strings.Contains(c.Evidence, "53") || !strings.Contains(c.Evidence, "71") || !strings.Contains(c.Evidence, "manual")) {
+		if c.ID == "IN3" && !strings.Contains(c.Evidence, "固定话术") {
+			t.Fatalf("IN3 evidence missing fixed reply rule match: %s", c.Evidence)
+		}
+		if c.ID == "IN2" && (!strings.Contains(c.Evidence, "53") || !strings.Contains(c.Evidence, "71") || !strings.Contains(c.Evidence, "manual") || !strings.Contains(c.Evidence, "长度缩放")) {
 			t.Fatalf("IN2 evidence = %s", c.Evidence)
 		}
 		if c.ID == "IN6" && !strings.Contains(c.Evidence, "17120") {
