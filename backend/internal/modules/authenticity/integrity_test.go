@@ -271,3 +271,27 @@ func TestGeminiBodyOmitsMaxOutputTokensWhenUnset(t *testing.T) {
 		t.Fatalf("explicit MaxTokens not sent: %+v", body)
 	}
 }
+
+func TestIntegrityFixedReplyPatternsCompat(t *testing.T) {
+	// 旧配置/旧前端可能把正则作为按行分隔的字符串提交，需兼容。
+	var cfg Config
+	if err := json.Unmarshal([]byte(`{"checks":{"integrity":true},"integrity":{"fixedReplyPatterns":"(?i)^hi\nhello"}}`), &cfg); err != nil {
+		t.Fatalf("unmarshal string patterns: %v", err)
+	}
+	if len(cfg.Integrity.FixedReplyPatterns) != 2 || cfg.Integrity.FixedReplyPatterns[0] != "(?i)^hi" {
+		t.Fatalf("patterns = %+v", cfg.Integrity.FixedReplyPatterns)
+	}
+	if err := normalizeIntegrityConfig(&cfg.Integrity, true); err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	if len(cfg.Integrity.fixedReplyRes) != 2 {
+		t.Fatalf("compiled regex count = %d", len(cfg.Integrity.fixedReplyRes))
+	}
+	var arrCfg Config
+	if err := json.Unmarshal([]byte(`{"integrity":{"fixedReplyPatterns":["a","b"]}}`), &arrCfg); err != nil {
+		t.Fatalf("unmarshal array patterns: %v", err)
+	}
+	if len(arrCfg.Integrity.FixedReplyPatterns) != 2 {
+		t.Fatalf("array patterns = %+v", arrCfg.Integrity.FixedReplyPatterns)
+	}
+}

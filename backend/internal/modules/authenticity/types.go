@@ -5,7 +5,9 @@
 package authenticity
 
 import (
+	"encoding/json"
 	"regexp"
+	"strings"
 
 	"apiunit/internal/engine"
 )
@@ -157,10 +159,40 @@ type IntegrityConfig struct {
 	// TokenScalingPadTokens 是缩放探针追加的填充 Token 目标数。
 	TokenScalingPadTokens int `json:"tokenScalingPadTokens,omitempty"`
 	// FixedReplyPatterns 是固定回复/拦截话术的正则列表；nil 使用内置的
-	// 通用问候话术规则，空数组表示关闭该项检测。
-	FixedReplyPatterns []string `json:"fixedReplyPatterns,omitempty"`
+	// 通用问候话术规则，空数组表示关闭该项检测。同时兼容旧配置中以换行
+	// 分隔的字符串形式。
+	FixedReplyPatterns StringList `json:"fixedReplyPatterns,omitempty"`
 
 	fixedReplyRes []*regexp.Regexp
+}
+
+// StringList 兼容 JSON 数组与按行分隔的字符串两种形式。
+type StringList []string
+
+func (s *StringList) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "null" {
+		*s = nil
+		return nil
+	}
+	var arr []string
+	if err := json.Unmarshal(data, &arr); err == nil {
+		*s = arr
+		return nil
+	}
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	lines := make([]string, 0)
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	*s = lines
+	return nil
 }
 
 // StreamConfig 控制流式响应检测的提示词、输出上限、超时与时间判定阈值。

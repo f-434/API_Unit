@@ -225,8 +225,11 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
       when: get => get('checks.integrity') !== false },
     { path: 'integrity.tokenScalingPadTokens', label: '缩放填充 tokens', type: 'number', min: 20, max: 200000, step: 50, defaultValue: 200, advanced: true, span: 5,
       when: get => get('checks.integrity') !== false },
-    { path: 'integrity.fixedReplyPatterns', label: '固定回复正则（每行一条）', type: 'textarea', advanced: true, span: 24,
-      defaultValue: '(?i)^\\s*(hello|hi|hey)\\b.{0,60}\\b(help|assist)\\b\n(?i)^\\s*(你好|您好).{0,30}(帮助|协助|帮您)',
+    { path: 'integrity.fixedReplyPatterns', label: '固定回复正则（每行一条）', type: 'lines', advanced: true, span: 24,
+      defaultValue: [
+        '(?i)^\\s*(hello|hi|hey)\\b.{0,60}\\b(help|assist)\\b',
+        '(?i)^\\s*(你好|您好).{0,30}(帮助|协助|帮您)',
+      ],
       when: get => get('checks.integrity') !== false },
     { path: 'integrity.fileUri', label: '非法 fileData URI 模板', type: 'text', placeholder: '留空随机生成', advanced: true, span: 12,
       when: get => get('checks.integrity') !== false },
