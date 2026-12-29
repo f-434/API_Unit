@@ -614,6 +614,45 @@ func claudeAdaptive(name string) bool {
 	return false
 }
 
+// geminiSupportsThinking 判断 Gemini 模型是否支持思考输出。
+// 官方从 Gemini 2.5 开始支持 thinking，2.0/1.x 不支持；3.x/4.x 支持。
+func geminiSupportsThinking(name string) bool {
+	n := normalizeModel(name)
+	rest := strings.TrimPrefix(n, "gemini-")
+	if rest == n {
+		return false
+	}
+	i := 0
+	major := 0
+	for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+		major = major*10 + int(rest[i]-'0')
+		i++
+	}
+	if i == 0 {
+		return false
+	}
+	if major > 2 {
+		return true
+	}
+	if major < 2 {
+		return false
+	}
+	if i >= len(rest) || rest[i] != '.' {
+		return false
+	}
+	i++
+	minor := 0
+	start := i
+	for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+		minor = minor*10 + int(rest[i]-'0')
+		i++
+	}
+	if i == start {
+		return false
+	}
+	return minor >= 5
+}
+
 func geminiMajor(name string) int {
 	n := normalizeModel(name)
 	rest := strings.TrimPrefix(n, "gemini-")

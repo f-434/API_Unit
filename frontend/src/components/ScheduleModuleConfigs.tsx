@@ -319,10 +319,10 @@ const MODULE_SECTIONS: Record<string, FieldSection[]> = {
     { title: '超时与重试', paths: ['timeoutMs', ...RETRY_PATHS] },
   ],
   cache_hit: [
-    { title: '缓存场景', paths: ['apiStyle', 'count', 'concurrency', 'warmup', 'warmupWaitMs', 'cacheKey'] },
+    { title: '缓存场景', paths: ['apiStyle', 'count', 'concurrency', 'warmup', 'warmupWaitMs', 'cacheKey', 'anomaly.enabled'] },
     { title: '共享前缀与提示词', paths: ['autoPrompt', 'prefixRepeat', 'systemPrompt', 'userPrompt', 'varyInput'] },
-    { title: '异常检测', paths: [
-      'anomaly.enabled', 'anomaly.minSamples', 'anomaly.ratioPrecision',
+    { title: '异常检测阈值', paths: [
+      'anomaly.minSamples', 'anomaly.ratioPrecision',
       'anomaly.concentrationThresholdPct', 'anomaly.minDistinctInputs',
       'anomaly.maxSimpleDenominator', 'anomaly.zeroThinkingMinPromptTokens',
     ], when: get => get('anomaly.enabled') !== false },
@@ -506,7 +506,7 @@ function LinesField({ value, onChange }: { value?: string[] | string; onChange: 
         const raw = e.target.value
         setText(raw)
         const lines = raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
-        onChange(lines.length ? lines : undefined)
+        onChange(lines)
       }}
       placeholder="每行一条"
     />
@@ -642,6 +642,7 @@ const AUTH_CHECK_DEFS: AuthCheckDef[] = [
   { key: 'source', path: 'checks.source', label: '响应来源' },
   { key: 'identity', path: 'checks.identity', label: '模型身份特征' },
   { key: 'consistency', path: 'checks.consistency', label: '数据一致性' },
+  { key: 'signature', path: 'checks.signature', label: '思维签名真实性（Gemini / Claude / GPT）' },
   {
     key: 'integrity',
     path: 'checks.integrity',
@@ -655,7 +656,6 @@ const AUTH_CHECK_DEFS: AuthCheckDef[] = [
       'integrity.fileUri',
     ],
   },
-  { key: 'signature', path: 'checks.signature', label: '思维签名真实性（Gemini / Claude / GPT）' },
   {
     key: 'advisor',
     path: 'checks.advisor',

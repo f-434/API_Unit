@@ -54,6 +54,46 @@ func normalizeAnomalyConfig(a *AnomalyConfig) error {
 	return nil
 }
 
+// geminiSupportsThinking 判断 Gemini 模型是否宣称支持 thinking（2.5+ / 3.x+）。
+func geminiSupportsThinking(modelName string) bool {
+	m := strings.ToLower(strings.TrimSpace(modelName))
+	if i := strings.LastIndex(m, "/"); i >= 0 {
+		m = m[i+1:]
+	}
+	m = strings.TrimPrefix(m, "models/")
+	if i := strings.Index(m, "gemini-"); i >= 0 {
+		m = m[i:]
+	}
+	rest := strings.TrimPrefix(m, "gemini-")
+	if rest == m {
+		return false
+	}
+	i, major := 0, 0
+	for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+		major = major*10 + int(rest[i]-'0')
+		i++
+	}
+	if i == 0 {
+		return false
+	}
+	if major > 2 {
+		return true
+	}
+	if major < 2 {
+		return false
+	}
+	if i >= len(rest) || rest[i] != '.' {
+		return false
+	}
+	i++
+	minor, start := 0, i
+	for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+		minor = minor*10 + int(rest[i]-'0')
+		i++
+	}
+	return i > start && minor >= 5
+}
+
 func isEmpty200Item(it model.Item) bool {
 	if it.Status < 200 || it.Status >= 300 || it.OK {
 		return false
@@ -113,7 +153,8 @@ func analyzeCacheAnomalies(cfg *Config, requests []RequestReport, models map[cac
 			}
 			if r.Status != "error" {
 				m.ReasoningTokens += int64(r.ReasoningTokens)
-				if r.Protocol == string(model.ProtocolGemini) &&
+				if a.enabled() && r.Protocol == string(model.ProtocolGemini) &&
+					geminiSupportsThinking(r.Model) &&
 					r.PromptTokens >= a.ZeroThinkingMinPromptTokens && r.ReasoningTokens == 0 {
 					r.ZeroThinking = true
 					addFlag(r, "zero_thinking")

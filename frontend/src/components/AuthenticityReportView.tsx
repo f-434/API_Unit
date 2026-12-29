@@ -57,7 +57,7 @@ const weightLabel: Record<string, string> = {
   hard: '硬证据', capability: '能力', metadata: '元数据', soft: '软证据',
 }
 
-const groupOrder = ['接口指纹', '响应来源', '工具调用情况', '模型身份', '数据一致性', '输入/响应完整性', '思维签名真实性', '流式响应', '智力测试', 'Claude Advisor Tool', '自定义探针']
+const groupOrder = ['接口指纹', '响应来源', '工具调用情况', '模型身份', '数据一致性', '思维签名真实性', '输入/响应完整性', '流式响应', '智力测试', 'Claude Advisor Tool', '自定义探针']
 
 interface ExecRow {
   key: string

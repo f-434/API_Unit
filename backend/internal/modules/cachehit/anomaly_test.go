@@ -157,3 +157,42 @@ func TestEmpty200IgnoresBlockedAndParseErrors(t *testing.T) {
 		t.Fatal("empty 200 should be empty200")
 	}
 }
+
+func TestGeminiThinkingCapabilityAndAnomalyToggle(t *testing.T) {
+	cases := map[string]bool{
+		"gemini-2.0-flash":        false,
+		"gemini-2.5-pro":          true,
+		"gemini-4-neon":           true,
+		"google/gemini-2.5-flash": true,
+	}
+	for name, want := range cases {
+		if got := geminiSupportsThinking(name); got != want {
+			t.Fatalf("%s: got %v, want %v", name, got, want)
+		}
+	}
+	off := false
+	cfg := baseAnomalyConfig()
+	cfg.Anomaly.Enabled = &off
+	key := cacheModelKey{"t1", "gemini-4-neon"}
+	requests := []RequestReport{{
+		Index: 1, TargetID: "t1", Model: "gemini-4-neon", Protocol: "gemini",
+		Status: "hit", PromptTokens: 40000, CachedTokens: 1000, ReasoningTokens: 0,
+	}}
+	m := &ModelReport{TargetID: "t1", Model: "gemini-4-neon", Requests: 1, Succeeded: 1, Hits: 1}
+	analyzeCacheAnomalies(cfg, requests, map[cacheModelKey]*ModelReport{key: m}, &Summary{})
+	if m.ZeroThinking != 0 || requests[0].ZeroThinking {
+		t.Fatalf("anomaly disabled should skip zero thinking: %+v %+v", m, requests[0])
+	}
+	// gemini-2.0 不支持 thinking，不应判零思考。
+	cfg.Anomaly.Enabled = nil
+	key2 := cacheModelKey{"t1", "gemini-2.0-flash"}
+	requests2 := []RequestReport{{
+		Index: 1, TargetID: "t1", Model: "gemini-2.0-flash", Protocol: "gemini",
+		Status: "hit", PromptTokens: 40000, CachedTokens: 1000, ReasoningTokens: 0,
+	}}
+	m2 := &ModelReport{TargetID: "t1", Model: "gemini-2.0-flash", Requests: 1, Succeeded: 1, Hits: 1}
+	analyzeCacheAnomalies(cfg, requests2, map[cacheModelKey]*ModelReport{key2: m2}, &Summary{})
+	if m2.ZeroThinking != 0 || requests2[0].ZeroThinking {
+		t.Fatalf("gemini 2.0 should not be flagged zero thinking: %+v", m2)
+	}
+}

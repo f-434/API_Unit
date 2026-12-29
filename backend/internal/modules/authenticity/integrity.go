@@ -249,7 +249,7 @@ func classifyFileDataSample(res httpResult, parsed geminiResult) (string, string
 		}
 		return StatusFail, fmt.Sprintf("HTTP %d 返回成功（虚构 gs 地址未被拒绝），text=%q%s%s", res.Status, text, modalities, order)
 	}
-	if res.Status == 401 || res.Status == 403 || res.Status == 429 || res.Status >= 500 {
+	if res.Status == 401 || res.Status == 403 || res.Status == 429 || res.Status == 404 || res.Status >= 500 {
 		return StatusWarn, fmt.Sprintf("HTTP %d（非预期的参数校验错误）", res.Status)
 	}
 	if res.Status >= 400 && res.Status < 500 {
@@ -378,9 +378,14 @@ func (r *modelRun) integrityPromptChecks(samples *[]integritySample) []integrity
 			}
 		}
 		// 2) 增量缩放探针：在相同提示词后追加固定长度填充，验证上游 Token 增量是否与本地一致。
+		var infoNotes []string
 		scaleStatus, scaleEvidence := r.checkPromptScaling(p, result.upstream, bl.localTokens, samples)
 		if scaleEvidence != "" {
-			notes = append(notes, scaleEvidence)
+			if scaleStatus == StatusNA {
+				infoNotes = append(infoNotes, scaleEvidence)
+			} else {
+				notes = append(notes, scaleEvidence)
+			}
 		}
 		status := result.status
 		if status == "" || status == StatusNA {
@@ -397,6 +402,9 @@ func (r *modelRun) integrityPromptChecks(samples *[]integritySample) []integrity
 		evidence := result.evidence
 		if len(notes) > 0 {
 			evidence += "；" + strings.Join(notes, "；")
+		}
+		if len(infoNotes) > 0 {
+			evidence += "；" + strings.Join(infoNotes, "；")
 		}
 		result.status = status
 		result.evidence = evidence
@@ -733,7 +741,7 @@ type integrityThoughtObservation struct {
 
 func (r *modelRun) integrityLongContext(samples *[]integritySample) {
 	cfg := &r.cfg.Integrity
-	if geminiMajor(r.job.model) < 2 {
+	if !geminiSupportsThinking(r.job.model) {
 		r.add(CheckReport{
 			ID: "IN5", Group: GroupIntegrity, Name: "长上下文思考未被剥离",
 			Status: StatusNA, Weight: WeightSoft, Evidence: "当前模型未声称 thinking 能力",
@@ -754,7 +762,8 @@ func (r *modelRun) integrityLongContext(samples *[]integritySample) {
 	} else {
 		body["generationConfig"] = map[string]any{"thinkingConfig": map[string]any{"includeThoughts": true}}
 	}
-	successCount, zeroCount := 0, 0
+	successCount, zeroCount, shortCount := 0, 0, 0
+	minExpectedPrompt := float64(cfg.LongContextTokens) * (1 - cfg.AnomalyThresholdPct/100)
 	var obs []integrityThoughtObservation
 	var evidenceParts []string
 	for i := 0; i < cfg.ThinkingSamples; i++ {
@@ -782,6 +791,10 @@ func (r *modelRun) integrityLongContext(samples *[]integritySample) {
 			if res.Err != nil {
 				sampleEvidence = "网络错误: " + res.Err.Error()
 			}
+		} else if sampleOK && parsed.Usage.Prompt > 0 && float64(parsed.Usage.Prompt) < minExpectedPrompt {
+			shortCount++
+			sampleStatus = StatusWarn
+			sampleEvidence += fmt.Sprintf("（输入 %d 明显低于目标 %d，可能被截断）", parsed.Usage.Prompt, cfg.LongContextTokens)
 		} else if sampleOK && parsed.Usage.Prompt >= cfg.LongContextTokens && parsed.Usage.Reasoning == 0 {
 			zeroCount++
 			sampleStatus = StatusWarn
@@ -809,6 +822,10 @@ func (r *modelRun) integrityLongContext(samples *[]integritySample) {
 	if successCount == 0 {
 		status = StatusNA
 		evidence = "没有取得可用于判断的成功响应；" + evidence
+	} else if shortCount > 0 {
+		status = StatusFail
+		evidence = fmt.Sprintf("%d/%d 次长上下文输入明显低于目标 %d tokens（容差 %.1f%%），疑似被网关截断；%s",
+			shortCount, successCount, cfg.LongContextTokens, cfg.AnomalyThresholdPct, evidence)
 	} else if zeroCount == 0 {
 		status = StatusPass
 	} else {

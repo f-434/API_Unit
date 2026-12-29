@@ -55,6 +55,9 @@ type responsesUsage struct {
 	InputTokensDetails struct {
 		CachedTokens int `json:"cached_tokens"`
 	} `json:"input_tokens_details"`
+	OutputTokensDetails struct {
+		ReasoningTokens int `json:"reasoning_tokens"`
+	} `json:"output_tokens_details"`
 }
 
 type responsesOutput struct {
@@ -255,6 +258,7 @@ func recordResponsesItem(sess *engine.Session, cfg *Config, j job, extractor *Re
 		it.CompletionTokens = parsed.Usage.OutputTokens
 		it.TotalTokens = parsed.Usage.TotalTokens
 		it.CachedTokens = parsed.Usage.InputTokensDetails.CachedTokens
+		it.ReasoningTokens = parsed.Usage.OutputTokensDetails.ReasoningTokens
 		it.TokenSource = "usage"
 		text := responsesText(parsed)
 		it.OutputPreview = truncateText(text, 600)

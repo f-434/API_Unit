@@ -701,7 +701,7 @@ func (r *modelRun) featureGateCheck(caseID string) CheckReport {
 		}
 		return CheckReport{ID: id, Group: GroupIdentity, Name: name, Status: StatusWarn, Weight: WeightMetadata, Evidence: evidence, CaseID: caseID}
 	case model.ProtocolGemini:
-		if geminiMajor(r.job.model) == 0 || geminiMajor(r.job.model) < 2 {
+		if !geminiSupportsThinking(r.job.model) {
 			return CheckReport{ID: id, Group: GroupIdentity, Name: name, Status: StatusNA, Weight: WeightMetadata, Evidence: "未声称 thinking", CaseID: caseID}
 		}
 		if r.lastUsage.Reasoning > 0 || r.lastThoughtParts > 0 || len(r.lastThoughtSigs) > 0 {

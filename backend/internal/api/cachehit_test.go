@@ -560,7 +560,8 @@ func TestCacheHitResponsesEndToEnd(t *testing.T) {
 			}},
 			"usage": map[string]any{
 				"input_tokens": 2000, "output_tokens": 1, "total_tokens": 2001,
-				"input_tokens_details": map[string]any{"cached_tokens": cached},
+				"input_tokens_details":  map[string]any{"cached_tokens": cached},
+				"output_tokens_details": map[string]any{"reasoning_tokens": 123},
 			},
 		})
 	}))
@@ -630,6 +631,11 @@ func TestCacheHitResponsesEndToEnd(t *testing.T) {
 	}
 	if len(report.Requests) != 4 {
 		t.Fatalf("requests = %d", len(report.Requests))
+	}
+	for _, r := range report.Requests {
+		if r.ReasoningTokens != 123 {
+			t.Fatalf("responses reasoning tokens = %d, want 123", r.ReasoningTokens)
+		}
 	}
 }
 

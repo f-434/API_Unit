@@ -295,3 +295,19 @@ func TestIntegrityFixedReplyPatternsCompat(t *testing.T) {
 		t.Fatalf("array patterns = %+v", arrCfg.Integrity.FixedReplyPatterns)
 	}
 }
+
+func TestGeminiSupportsThinking(t *testing.T) {
+	cases := map[string]bool{
+		"gemini-2.0-flash":     false,
+		"gemini-1.5-pro":       false,
+		"gemini-2.5-pro":       true,
+		"gemini-2.5-flash":     true,
+		"gemini-3-pro-preview": true,
+		"gemini-4-neon":        true,
+	}
+	for name, want := range cases {
+		if got := geminiSupportsThinking(name); got != want {
+			t.Fatalf("%s: got %v, want %v", name, got, want)
+		}
+	}
+}

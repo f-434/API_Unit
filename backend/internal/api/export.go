@@ -1195,7 +1195,7 @@ footer{color:var(--muted);text-align:center;font-size:12px;margin-top:28px}
 <td class="{{cacheHitStatusClass .Status}}"><b>{{cacheHitStatusLabel .Status}}</b></td>
 <td class="right">{{.PromptTokens}} / {{.CachedTokens}}</td>
 <td class="right">{{pct .CacheRatio}}</td><td class="right">{{.ReasoningTokens}}</td>
-<td class="mono">{{range $i, $f := .Flags}}{{if $i}},{{end}}{{$f}}{{end}}{{if .Empty200}} empty_200{{end}}{{if .ZeroThinking}} zero_thinking{{end}}</td>
+<td class="mono">{{range $i, $f := .Flags}}{{if $i}},{{end}}{{$f}}{{end}}{{if .Empty200}} empty_200{{end}}</td>
 <td class="right">{{ms .LatencyMs}} ms</td>
 <td class="mono">{{.Region}}</td><td class="mono">{{.RequestID}}</td><td class="mono bad">{{.Error}}</td>
 </tr>{{end}}</table>
