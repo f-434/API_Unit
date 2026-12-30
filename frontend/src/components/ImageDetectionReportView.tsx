@@ -11,7 +11,7 @@ import type {
   ImageDetectionImage, ImageDetectionLiveModel, ImageDetectionModelReport, ImageDetectionPhase,
   ImageDetectionReport, Live,
 } from '../types'
-import { EmptyPanel, JsonBlock, Kpi, NotesCollapse } from './common'
+import { EmptyPanel, EvidenceText, JsonBlock, Kpi, NotesCollapse } from './common'
 
 // 同一上游+模型可能以不同 kind/size 出现多行，key 必须包含这些区分字段。
 function modelRowKey(m: ImageDetectionModelReport): string {
@@ -118,13 +118,13 @@ function SignatureBlock({ image }: { image: ImageDetectionImage }) {
         <Descriptions.Item label="C2PA · 本地">
           <Space direction="vertical" size={2} style={{ width: '100%' }}>
             <Tag color={sigColor[sig.c2pa.status] || 'default'}>{sigText[sig.c2pa.status] || sig.c2pa.status}</Tag>
-            {!!sig.c2pa.evidence?.length && <span className="small-mono muted">{sig.c2pa.evidence.join('；')}</span>}
+            {!!sig.c2pa.evidence?.length && <EvidenceText text={sig.c2pa.evidence.join('；')} className="small-mono muted" plain />}
           </Space>
         </Descriptions.Item>
         <Descriptions.Item label="SynthID · 本地">
           <Space direction="vertical" size={2} style={{ width: '100%' }}>
             <Tag color={sigColor[sig.synthId.status] || 'default'}>{sigText[sig.synthId.status] || sig.synthId.status}</Tag>
-            {!!sig.synthId.evidence?.length && <span className="small-mono muted">{sig.synthId.evidence.join('；')}</span>}
+            {!!sig.synthId.evidence?.length && <EvidenceText text={sig.synthId.evidence.join('；')} className="small-mono muted" plain />}
           </Space>
         </Descriptions.Item>
         <Descriptions.Item label="C2PA · 在线">{c2paOnline}</Descriptions.Item>

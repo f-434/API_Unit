@@ -151,7 +151,6 @@ func (r *modelRun) runIntegrity() {
 func (r *modelRun) integrityFileData(samples *[]integritySample) {
 	cfg := &r.cfg.Integrity
 	failCount, passCount, warnCount := 0, 0, 0
-	firstFailEvidence := ""
 	firstFailCase := ""
 	var details []string
 	for i := 0; i < cfg.FileSamples; i++ {
@@ -179,8 +178,7 @@ func (r *modelRun) integrityFileData(samples *[]integritySample) {
 		switch status {
 		case StatusFail:
 			failCount++
-			if firstFailEvidence == "" {
-				firstFailEvidence = evidence
+			if firstFailCase == "" {
 				firstFailCase = caseID
 			}
 		case StatusPass:
@@ -198,7 +196,6 @@ func (r *modelRun) integrityFileData(samples *[]integritySample) {
 	evidence := strings.Join(details, "；")
 	if failCount > 0 {
 		status = StatusFail
-		evidence = firstFailEvidence + "；" + evidence
 	} else if passCount > 0 && warnCount == 0 {
 		status = StatusPass
 	} else if passCount > 0 {

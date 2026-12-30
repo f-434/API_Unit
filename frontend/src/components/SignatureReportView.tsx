@@ -9,7 +9,7 @@ import {
   summarizeSignatureTime, timestampAbsText, timestampDiffText, timestampStatusColor, timestampStatusText,
 } from '../signatureTime'
 import type { SignatureTimeSummary } from '../signatureTime'
-import { CopyButton, EmptyPanel, Kpi, NotesCollapse } from './common'
+import { CopyButton, EmptyPanel, EvidenceText, Kpi, NotesCollapse } from './common'
 import { SignatureDetails, layoutText } from './SignatureDetails'
 
 const verdictColor: Record<SignatureVerdict, string> = {
@@ -146,7 +146,7 @@ function RequestDetail({ req }: { req: SignatureRequest }) {
         columns={[
           { title: '检查', dataIndex: 'name', width: 150 },
           { title: '结果', dataIndex: 'status', width: 90, render: (v: string, c: SignatureCheck) => <CheckTag check={c} /> },
-          { title: '证据', dataIndex: 'evidence', render: (v: string) => <span className="small-mono">{v || '-'}</span> },
+          { title: '证据', dataIndex: 'evidence', render: (v: string) => v ? <EvidenceText text={v} className="small-mono" plain /> : <span className="muted">-</span> },
         ]}
       />
 
@@ -364,7 +364,7 @@ export default function SignatureReportView({ report, live }: { report?: Signatu
                 const text = r.error || notable.map(c => `${c.name}: ${c.evidence}`).join('；')
                 if (!text) return <span className="muted">-</span>
                 return (
-                  <Tooltip title={<div style={{ whiteSpace: 'pre-wrap' }}>{text}</div>}>
+                  <Tooltip title={<div style={{ maxWidth: 720 }}><EvidenceText text={text} plain /></div>}>
                     <span style={{ color: r.verdict === 'error' ? '#dc2626' : '#d97706' }}>{text}</span>
                   </Tooltip>
                 )

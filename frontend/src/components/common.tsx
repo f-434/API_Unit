@@ -43,6 +43,91 @@ export function NotesCollapse({ notes, title = '判定口径' }: { notes?: strin
   )
 }
 
+interface EvidenceSegment {
+  prefix?: string
+  label?: string
+  text: string
+  code?: boolean
+}
+
+/** 将用“；”拼接的证据拆成顶层片段，忽略引号与括号内部的“；”。 */
+function splitEvidenceSegments(text: string): string[] {
+  const input = (text || '').replace(/\r\n?/g, '\n').trim()
+  if (!input) return []
+  const out: string[] = []
+  let buf = ''
+  let depth = 0
+  let inQuote = false
+  let escaped = false
+  const flush = () => {
+    const s = buf.trim()
+    if (s) out.push(s)
+    buf = ''
+  }
+  for (const ch of input) {
+    if (inQuote) {
+      buf += ch
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === '"') inQuote = false
+      continue
+    }
+    if (ch === '"') { inQuote = true; buf += ch; continue }
+    if (ch === '[' || ch === '{' || ch === '(') { depth++; buf += ch; continue }
+    if (ch === ']' || ch === '}' || ch === ')') { if (depth > 0) depth--; buf += ch; continue }
+    if (ch === '；' && depth === 0) { flush(); continue }
+    buf += ch
+  }
+  flush()
+  return out
+}
+
+function parseEvidenceSegment(segment: string): EvidenceSegment {
+  if (/^(\{|\[|HTTP\s+\d+\s*\{)/.test(segment)) return { text: segment, code: true }
+  const item = segment.match(/^(#\d+|\d+\/\d+\s*次)\s*([\s\S]+)$/)
+  if (item) return { prefix: item[1], text: item[2] }
+  const label = segment.match(/^([^\d:：\n/][^:：\n/]{0,39})[:：]\s*([\s\S]*)$/)
+  if (label && label[2].trim() && !label[2].startsWith('//') && !/[={}[\]"]/.test(label[1])) {
+    return { label: label[1].trim(), text: label[2].trim() }
+  }
+  return { text: segment }
+}
+
+/**
+ * 证据/告警文本的统一排版：按分号拆成独立条目，识别 #序号/次数前缀与
+ * “标签：内容”，JSON 片段以可滚动代码块展示，避免长文本挤成一大段。
+ */
+export function EvidenceText({ text, className, tone, plain }: {
+  text?: string
+  className?: string
+  tone?: string
+  plain?: boolean
+}) {
+  const raw = splitEvidenceSegments(text || '')
+  if (!raw.length) return null
+  const segments = raw.map(parseEvidenceSegment)
+  const single = segments.length === 1 && !segments[0].code
+  const classes = [
+    'evidence-lines',
+    plain || single ? 'is-plain' : '',
+    tone ? `tone-${tone}` : '',
+    className || '',
+  ].filter(Boolean).join(' ')
+  return (
+    <div className={classes}>
+      {segments.map((seg, i) => seg.code ? (
+        <pre className="evidence-row is-code" key={i}><code>{seg.text}</code></pre>
+      ) : (
+        <div className="evidence-row" key={i}>
+          {seg.prefix && <span className="evidence-prefix">{seg.prefix}</span>}
+          {seg.label && <span className="evidence-label">{seg.label}：</span>}
+          <span className="evidence-text">{seg.text}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export function Kpi({ label, value, suffix, color }: { label: string; value: React.ReactNode; suffix?: string; color?: string }) {
   return (
     <div className="kpi">

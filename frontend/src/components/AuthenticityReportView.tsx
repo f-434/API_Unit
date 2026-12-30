@@ -10,7 +10,7 @@ import { api } from '../api'
 import type {
   AuthenticityCheck, AuthenticityLiveModel, AuthenticityModelReport, AuthenticityReport, Live,
 } from '../types'
-import { EmptyPanel, IntelDownloadButtons, IntelMathResult, JsonBlock, Kpi, NotesCollapse } from './common'
+import { EmptyPanel, EvidenceText, IntelDownloadButtons, IntelMathResult, JsonBlock, Kpi, NotesCollapse } from './common'
 import { ItemDrawer } from './RunItems'
 import { fmtBytes, fmtMs, fmtTime } from '../format'
 
@@ -407,9 +407,9 @@ function CheckRow({
             {!!check.durationMs && <span>{check.group === 'stream' ? `${(check.durationMs / 1000).toFixed(2)} s` : `${check.durationMs} ms`}</span>}
             {blocked && <span className="sig-blocked-meta">被 {check.blockedBy} 阻塞，未执行</span>}
           </div>
-          {check.reason && <div className="auth-check-reason">{check.reason}</div>}
+          {check.reason && <EvidenceText text={check.reason} className="auth-check-reason" plain />}
           {check.evidence && check.evidence !== check.reason && (
-            <div className="auth-check-evidence">{checkEvidenceText(check)}</div>
+            <EvidenceText text={checkEvidenceText(check)} className="auth-check-evidence" tone={check.status} />
           )}
         </div>
         <div className="auth-check-actions">
@@ -455,7 +455,9 @@ function CheckRow({
                 <Descriptions.Item label="HTTP / 状态">{detail.item.status || '-'}</Descriptions.Item>
                 <Descriptions.Item label="请求 ID"><span className="small-mono">{detail.item.requestId || '-'}</span></Descriptions.Item>
                 {check.reason && (
-                  <Descriptions.Item label="说明" span={3}>{check.reason}</Descriptions.Item>
+                  <Descriptions.Item label="说明" span={3}>
+                    <EvidenceText text={check.reason} plain />
+                  </Descriptions.Item>
                 )}
               </Descriptions>
               <Tabs
@@ -587,7 +589,11 @@ function CheckGroupBlock({
         {sigStatus && <Tag color={sigStatus.color} style={{ marginInlineEnd: 0 }}>{sigStatus.label}</Tag>}
         <span className="count">{group.checks.length} 项</span>
       </div>
-      {sigStatus?.hint && <div className="sig-group-reason">{sigStatus.hint}</div>}
+      {sigStatus?.hint && (
+        <div className="sig-group-reason">
+          <EvidenceText text={sigStatus.hint} plain />
+        </div>
+      )}
       {signature ? (
         <div className="sig-steps">
           {steps.map(step => {
@@ -606,7 +612,9 @@ function CheckGroupBlock({
                   </div>
                   {step.intent && <div className="sig-step-intent">{step.intent}</div>}
                   {st === 'blocked' && blockedReason && (
-                    <div className="sig-step-blocked">未执行原因：{blockedReason}</div>
+                    <div className="sig-step-blocked">
+                      未执行原因：<EvidenceText text={blockedReason} plain />
+                    </div>
                   )}
                 </div>
                 <div className="sig-step-body">
@@ -847,14 +855,8 @@ function StreamPreviewCard({ item, index, onDetail }: { item: any; index: number
       </div>
       <StreamTimeline metrics={metrics} timeline={timeline} />
       {note && (
-        <div
-          className="small-mono"
-          style={{
-            marginTop: 8, padding: '6px 8px', borderRadius: 6, background: isProblem ? '#fff2f0' : '#f7f8fa',
-            color: isProblem ? '#a8071a' : '#4e5969', fontSize: 12, lineHeight: 1.5, maxHeight: 110, overflow: 'auto', whiteSpace: 'pre-wrap',
-          }}
-        >
-          {convertStreamEvidenceText(note)}
+        <div style={{ marginTop: 8, maxHeight: 180, overflow: 'auto' }}>
+          <EvidenceText text={convertStreamEvidenceText(note)} tone={isProblem ? 'fail' : undefined} />
         </div>
       )}
       {!!meta.streamPrompt && (
@@ -1122,7 +1124,11 @@ export default function AuthenticityReportView({
                   const failed = (m.checks || []).filter(c => c.status === 'fail')
                   const lastFailed = failed[failed.length - 1]
                   const text = lastFailed ? `${lastFailed.name}: ${checkEvidenceText(lastFailed)}` : ''
-                  return <Tooltip title={text || '-'}><span className="small-mono" style={{ color: text ? '#dc2626' : undefined }}>{text || '-'}</span></Tooltip>
+                  return (
+                    <Tooltip title={text ? <div style={{ maxWidth: 720 }}><EvidenceText text={text} plain /></div> : '-'}>
+                      <span className="small-mono" style={{ color: text ? '#dc2626' : undefined }}>{text || '-'}</span>
+                    </Tooltip>
+                  )
                 },
               },
             ]}
@@ -1175,7 +1181,9 @@ export default function AuthenticityReportView({
                     {row.source?.gateway && <Tag color="gold">经中转</Tag>}
                   </Space>
                   {!!row.source?.evidence?.length && (
-                    <div className="small-mono muted" style={{ marginTop: 2 }}>{row.source.evidence.join('；')}</div>
+                    <div style={{ marginTop: 2 }}>
+                      <EvidenceText text={row.source.evidence.join('；')} className="small-mono muted" plain />
+                    </div>
                   )}
                   {row.source?.gateway && (
                     <div className="small-mono muted" style={{ marginTop: 2 }}>网关特征：{row.source.gateway}</div>
@@ -1253,7 +1261,7 @@ export default function AuthenticityReportView({
               const last = failed[failed.length - 1]
               const text = r.error || (last ? `${last.name}: ${checkEvidenceText(last)}` : '')
               return (
-                <Tooltip title={<div style={{ whiteSpace: 'pre-wrap', maxWidth: 720 }}>{text || '-'}</div>}>
+                <Tooltip title={text ? <div style={{ maxWidth: 720 }}><EvidenceText text={text} plain /></div> : '-'}>
                   <span className="small-mono" style={{ color: text ? '#dc2626' : undefined }}>{text || '-'}</span>
                 </Tooltip>
               )
