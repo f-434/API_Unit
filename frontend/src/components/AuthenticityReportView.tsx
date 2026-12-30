@@ -904,7 +904,7 @@ function buildTemplateSpec(item: any): string {
 
 async function findCheckItem(runId: string, targetId: string | undefined, model: string | undefined, check: AuthenticityCheck) {
   if (!check.caseId) return null
-  // 兼容旧报告中由多个 caseId 拼接的写法（如 IN3 聚合检查），逐个尝试。
+  // 兼容旧报告中由多个 caseId 拼接的写法（如旧版聚合检查），逐个尝试。
   const candidates = Array.from(new Set(
     check.caseId.split(/[；;]/).map(s => s.trim()).filter(Boolean),
   ))

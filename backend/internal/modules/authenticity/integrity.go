@@ -140,8 +140,28 @@ func (r *modelRun) runIntegrity() {
 	}
 	var samples []integritySample
 	r.integrityFileData(&samples)
-	promptResults := r.integrityPromptChecks(&samples)
-	r.integrityPassthrough(promptResults, &samples)
+	promptResults, tokenCheck := r.integrityPromptChecks(&samples)
+	ptStatus, ptEvidence, ptCaseID := r.integrityPassthrough(promptResults, &samples)
+	status := mergeCheckStatus(tokenCheck.Status, ptStatus)
+	evidenceParts := []string{}
+	if tokenCheck.Evidence != "" {
+		evidenceParts = append(evidenceParts, "Token 对账："+tokenCheck.Evidence)
+	}
+	if ptEvidence != "" {
+		evidenceParts = append(evidenceParts, "透传与固定回复："+ptEvidence)
+	}
+	caseID := tokenCheck.CaseID
+	if tokenCheck.Status != StatusFail && ptStatus == StatusFail && ptCaseID != "" {
+		caseID = ptCaseID
+	}
+	if caseID == "" {
+		caseID = ptCaseID
+	}
+	r.add(CheckReport{
+		ID: "IN2", Group: GroupIntegrity, Name: "提示词透传与 Token 对账（提示词库 / 校准基准）",
+		Status: status, Weight: WeightHard,
+		Evidence: truncateText(strings.Join(evidenceParts, "；"), 3200), CaseID: caseID,
+	})
 	r.integrityLongContext(&samples)
 	r.integrityEmpty200(samples)
 }
@@ -295,7 +315,20 @@ func jsonTopLevelKeyOrder(raw []byte) string {
 	return strings.Join(keys, ",")
 }
 
-// ---------- IN2 / IN3: prompt passthrough and token reconciliation ----------
+// ---------- IN2: prompt passthrough, fixed reply and token reconciliation ----------
+
+func mergeCheckStatus(a, b string) string {
+	if a == StatusFail || b == StatusFail {
+		return StatusFail
+	}
+	if a == StatusWarn || b == StatusWarn {
+		return StatusWarn
+	}
+	if a == StatusPass || b == StatusPass {
+		return StatusPass
+	}
+	return StatusNA
+}
 
 type integrityPromptResult struct {
 	prompt     model.Prompt
@@ -311,7 +344,7 @@ type integrityPromptResult struct {
 	tokenCheck string
 }
 
-func (r *modelRun) integrityPromptChecks(samples *[]integritySample) []integrityPromptResult {
+func (r *modelRun) integrityPromptChecks(samples *[]integritySample) ([]integrityPromptResult, CheckReport) {
 	results := make([]integrityPromptResult, 0, len(r.integrityPrompts))
 	for _, p := range r.integrityPrompts {
 		body := geminiBody(r.job.model, []any{map[string]any{
@@ -383,15 +416,23 @@ func (r *modelRun) integrityPromptChecks(samples *[]integritySample) []integrity
 	} else if hasWarn {
 		status = StatusWarn
 	}
-	caseID := "integrity.prompt.1"
-	if len(results) > 0 {
+	caseID := ""
+	for _, p := range results {
+		if p.status == StatusFail {
+			caseID = p.caseID
+			break
+		}
+	}
+	if caseID == "" && len(results) > 0 {
 		caseID = results[0].caseID
 	}
-	r.add(CheckReport{
+	if caseID == "" {
+		caseID = "integrity.prompt.1"
+	}
+	return results, CheckReport{
 		ID: "IN2", Group: GroupIntegrity, Name: "提示词 Token 对账（提示词库 / 校准基准）",
 		Status: status, Weight: WeightHard, Evidence: truncateText(evidence, 2000), CaseID: caseID,
-	})
-	return results
+	}
 }
 
 func (r *modelRun) resolveIntegrityBaseline(p model.Prompt) (int, string, bool) {
@@ -439,7 +480,7 @@ func (r *modelRun) comparePromptTokens(result integrityPromptResult, baseline in
 	return "pass", StatusPass, fmt.Sprintf("%s，校准基准=%d（%s），偏差=%.1f%%（阈值 %.1f%%）", baseText, baseline, source, delta, threshold)
 }
 
-func (r *modelRun) integrityPassthrough(results []integrityPromptResult, samples *[]integritySample) {
+func (r *modelRun) integrityPassthrough(results []integrityPromptResult, samples *[]integritySample) (string, string, string) {
 	nonce := strings.ToUpper(randomHex(16))
 	noncePrompt := "Reply with only this exact code and nothing else: " + nonce
 	body := geminiBody(r.job.model, []any{map[string]any{
@@ -468,8 +509,8 @@ func (r *modelRun) integrityPassthrough(results []integrityPromptResult, samples
 		nonceEvidence += "（命中）"
 	}
 	r.recordIntegrityItem(res, parsed, caseID, caseName, parsed.Text, CheckReport{
-		ID: "IN3", Group: GroupIntegrity, Name: "提示词透传与固定回复检测",
-		Status: nonceStatus, Weight: WeightHard, Evidence: nonceEvidence, CaseID: caseID,
+		ID: "IN2", Group: GroupIntegrity, Name: "提示词透传与固定回复检测",
+		Status: nonceStatus, Weight: WeightSoft, Evidence: nonceEvidence, CaseID: caseID,
 	})
 
 	// 跨提示词固定回复检测：不同提示词归一化后完全一致。
@@ -542,10 +583,7 @@ func (r *modelRun) integrityPassthrough(results []integrityPromptResult, samples
 		status = StatusFail
 		evidenceParts = append(evidenceParts, "动态 nonce 未回显，提示词可能未透传或被固定回复替换")
 	}
-	r.add(CheckReport{
-		ID: "IN3", Group: GroupIntegrity, Name: "提示词透传与固定回复检测",
-		Status: status, Weight: WeightHard, Evidence: truncateText(strings.Join(evidenceParts, "；"), 1600), CaseID: caseID,
-	})
+	return status, strings.Join(evidenceParts, "；"), caseID
 }
 
 func normalizeReply(s string) string {

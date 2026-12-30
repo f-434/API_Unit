@@ -138,11 +138,11 @@ func TestIntegrityChecksGemini(t *testing.T) {
 		if strings.HasPrefix(c.ID, "IN") && c.CaseID == "" {
 			t.Fatalf("check %s (%s) has no caseId", c.ID, c.Name)
 		}
-		if c.ID == "IN3" && c.CaseID != "integrity.nonce" {
-			t.Fatalf("IN3 caseId = %q, want integrity.nonce", c.CaseID)
-		}
 	}
-	if statuses["IN1"] != StatusFail || statuses["IN2"] != StatusFail || statuses["IN3"] != StatusFail {
+	if _, ok := statuses["IN3"]; ok {
+		t.Fatalf("IN3 should be merged into IN2; checks=%+v", bad.Checks)
+	}
+	if statuses["IN1"] != StatusFail || statuses["IN2"] != StatusFail {
 		t.Fatalf("bad statuses = %+v; checks=%+v", statuses, bad.Checks)
 	}
 	if statuses["IN4"] != StatusPass || statuses["IN5"] != StatusPass || statuses["IN6"] != StatusWarn {
@@ -155,11 +155,11 @@ func TestIntegrityChecksGemini(t *testing.T) {
 		if c.ID == "IN1" && !strings.Contains(c.Evidence, "IMAGE=2") {
 			t.Fatalf("IN1 evidence missing modality: %s", c.Evidence)
 		}
-		if c.ID == "IN3" && !strings.Contains(c.Evidence, "跨提示词相同回复") {
-			t.Fatalf("IN3 evidence missing duplicate reply detection: %s", c.Evidence)
-		}
 		if c.ID == "IN2" && (!strings.Contains(c.Evidence, "53") || !strings.Contains(c.Evidence, "71") || !strings.Contains(c.Evidence, "manual")) {
-			t.Fatalf("IN2 evidence = %s", c.Evidence)
+			t.Fatalf("IN2 token evidence = %s", c.Evidence)
+		}
+		if c.ID == "IN2" && !strings.Contains(c.Evidence, "跨提示词相同回复") {
+			t.Fatalf("IN2 evidence missing duplicate reply detection: %s", c.Evidence)
 		}
 		if c.ID == "IN2" && strings.Contains(c.Evidence, "本地分词器") {
 			t.Fatalf("IN2 evidence should not use local tokenizer estimate: %s", c.Evidence)
@@ -353,8 +353,11 @@ func TestIntegritySkipsUncalibratedPromptAndLegacyGreetingRule(t *testing.T) {
 	if !strings.Contains(byID["IN2"].Evidence, "跳过对账") || strings.Contains(byID["IN2"].Evidence, "本地分词器") {
 		t.Fatalf("IN2 evidence = %s", byID["IN2"].Evidence)
 	}
-	if byID["IN3"].Status != StatusPass {
-		t.Fatalf("IN3 status=%s evidence=%s", byID["IN3"].Status, byID["IN3"].Evidence)
+	if !strings.Contains(byID["IN2"].Evidence, "未命中固定话术规则") {
+		t.Fatalf("IN2 evidence missing passthrough result: %s", byID["IN2"].Evidence)
+	}
+	if _, ok := byID["IN3"]; ok {
+		t.Fatalf("IN3 should be merged into IN2; checks=%+v", report.Models[0].Checks)
 	}
 }
 
