@@ -42,7 +42,7 @@ func judge(r *modelRun) (string, string) {
 	if r.streamSuspicious {
 		return VerdictSuspicious, "medium"
 	}
-	integrityFail := hasAnyFail(r.checks, "IN1", "IN2", "IN4", "IN5")
+	integrityFail := hasAnyFail(r.checks, "IN1", "IN2", "IN4")
 	if integrityFail {
 		return VerdictSuspicious, "medium"
 	}

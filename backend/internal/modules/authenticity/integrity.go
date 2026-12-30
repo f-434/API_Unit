@@ -9,7 +9,6 @@ import (
 
 	"apiunit/internal/model"
 	"apiunit/internal/tokenmeta"
-	"apiunit/internal/tokens"
 )
 
 const defaultIntegrityPromptID = "p_builtin_model_identity"
@@ -32,8 +31,6 @@ func DefaultIntegrityConfig() IntegrityConfig {
 		PromptIDs:                     []string{defaultIntegrityPromptID},
 		AnomalyThresholdPct:           10,
 		FileSamples:                   3,
-		LongContextTokens:             30000,
-		ThinkingSamples:               1,
 		SignatureCharsPerThoughtToken: &limit,
 		MaxOutputTokens:               0,
 		FixedReplyPatterns:            []string{},
@@ -56,18 +53,6 @@ func normalizeIntegrityConfig(c *IntegrityConfig, enabled bool) error {
 	}
 	if c.FileSamples > 20 {
 		return fmt.Errorf("完整性检测 fileData 采样次数不能超过 20")
-	}
-	if c.LongContextTokens <= 0 {
-		c.LongContextTokens = 30000
-	}
-	if c.LongContextTokens < 1000 || c.LongContextTokens > 200000 {
-		return fmt.Errorf("完整性检测长上下文 Token 目标需在 1000 到 200000 之间")
-	}
-	if c.ThinkingSamples <= 0 {
-		c.ThinkingSamples = 1
-	}
-	if c.ThinkingSamples > 10 {
-		return fmt.Errorf("完整性检测思考采样次数不能超过 10")
 	}
 	if c.SignatureCharsPerThoughtToken == nil {
 		limit := 20.0
@@ -162,7 +147,7 @@ func (r *modelRun) runIntegrity() {
 		Status: status, Weight: WeightHard,
 		Evidence: truncateText(strings.Join(evidenceParts, "；"), 3200), CaseID: caseID,
 	})
-	r.integrityLongContext(&samples)
+	r.integritySignatureRatio(promptResults)
 	r.integrityEmpty200(samples)
 }
 
@@ -606,124 +591,19 @@ func (r *modelRun) matchFixedReply(text string) string {
 	return ""
 }
 
-// ---------- IN5 / IN6: long-context thinking and signature heuristic ----------
+// ---------- IN6: thoughtSignature ratio heuristic ----------
 
 type integrityThoughtObservation struct {
 	caseID      string
 	thoughtToks int
 	thoughtText int
 	maxSigLen   int
-	signatures  int
-	promptToks  int
 }
 
-func (r *modelRun) integrityLongContext(samples *[]integritySample) {
+// integritySignatureRatio 复用提示词对账的响应计算签名/思考 Token 比例，
+// 不再单独构造长上下文请求，避免依赖本地分词器估算输入长度。
+func (r *modelRun) integritySignatureRatio(results []integrityPromptResult) {
 	cfg := &r.cfg.Integrity
-	if !geminiSupportsThinking(r.job.model) {
-		r.add(CheckReport{
-			ID: "IN5", Group: GroupIntegrity, Name: "长上下文思考未被剥离",
-			Status: StatusNA, Weight: WeightSoft, Evidence: "当前模型未声称 thinking 能力",
-		})
-		r.add(CheckReport{
-			ID: "IN6", Group: GroupIntegrity, Name: "thoughtSignature 比例合理",
-			Status: StatusNA, Weight: WeightSoft, Evidence: "当前模型未声称 thinking 能力",
-		})
-		return
-	}
-	longPrompt := r.buildLongContextPrompt(cfg.LongContextTokens)
-	body := geminiBody(r.job.model, []any{map[string]any{
-		"role":  "user",
-		"parts": []any{map[string]any{"text": longPrompt}},
-	}}, RequestConfig{MaxTokens: cfg.MaxOutputTokens})
-	if gen, ok := body["generationConfig"].(map[string]any); ok {
-		gen["thinkingConfig"] = map[string]any{"includeThoughts": true}
-	} else {
-		body["generationConfig"] = map[string]any{"thinkingConfig": map[string]any{"includeThoughts": true}}
-	}
-	successCount, zeroCount, shortCount := 0, 0, 0
-	minExpectedPrompt := float64(cfg.LongContextTokens) * (1 - cfg.AnomalyThresholdPct/100)
-	var obs []integrityThoughtObservation
-	var evidenceParts []string
-	for i := 0; i < cfg.ThinkingSamples; i++ {
-		caseID := fmt.Sprintf("integrity.long.%d", i+1)
-		caseName := fmt.Sprintf("完整性：长上下文思考 #%d", i+1)
-		res := r.postWithRetry(r.ctx, r.endpoint, r.headers, body, r.timeout())
-		parsed := parseGemini(res.Body)
-		*samples = append(*samples, integritySample{
-			res: res, parsed: parsed, caseID: caseID, caseName: caseName,
-			usage: parsed.Usage, text: parsed.Text,
-		})
-		thoughtText, sigLens := geminiThoughtDetails(res.Body)
-		maxSig := 0
-		for _, n := range sigLens {
-			if n > maxSig {
-				maxSig = n
-			}
-		}
-		sampleOK := res.Err == nil && res.statusOK() && parsed.Usage.Reported
-		sampleStatus := StatusPass
-		sampleEvidence := fmt.Sprintf("HTTP %d prompt=%d thoughts=%d thoughtParts=%d sigs=%d", res.Status, parsed.Usage.Prompt, parsed.Usage.Reasoning, parsed.ThoughtParts, len(parsed.ThoughtSignatures))
-		if res.Err != nil || !res.statusOK() {
-			sampleStatus = StatusWarn
-			sampleEvidence = fmt.Sprintf("请求失败: HTTP %d", res.Status)
-			if res.Err != nil {
-				sampleEvidence = "网络错误: " + res.Err.Error()
-			}
-		} else if sampleOK && parsed.Usage.Prompt > 0 && float64(parsed.Usage.Prompt) < minExpectedPrompt {
-			shortCount++
-			sampleStatus = StatusWarn
-			sampleEvidence += fmt.Sprintf("（输入 %d 明显低于目标 %d，可能被截断）", parsed.Usage.Prompt, cfg.LongContextTokens)
-		} else if sampleOK && parsed.Usage.Prompt >= cfg.LongContextTokens && parsed.Usage.Reasoning == 0 {
-			zeroCount++
-			sampleStatus = StatusWarn
-			sampleEvidence += "（零思考）"
-		}
-		if sampleOK && parsed.Usage.Reasoning > 0 && maxSig > 0 {
-			obs = append(obs, integrityThoughtObservation{
-				caseID: caseID, thoughtToks: parsed.Usage.Reasoning,
-				thoughtText: len([]rune(thoughtText)), maxSigLen: maxSig,
-				signatures: len(parsed.ThoughtSignatures), promptToks: parsed.Usage.Prompt,
-			})
-		}
-		if sampleOK {
-			successCount++
-		}
-		evidenceParts = append(evidenceParts, sampleEvidence)
-		r.recordIntegrityItem(res, parsed, caseID, caseName, parsed.Text, CheckReport{
-			ID: "IN5", Group: GroupIntegrity, Name: "长上下文思考未被剥离",
-			Status: sampleStatus, Weight: WeightCapability, Evidence: sampleEvidence, CaseID: caseID,
-		})
-	}
-
-	status := StatusWarn
-	evidence := strings.Join(evidenceParts, "；")
-	if successCount == 0 {
-		status = StatusNA
-		evidence = "没有取得可用于判断的成功响应；" + evidence
-	} else if shortCount > 0 {
-		status = StatusFail
-		evidence = fmt.Sprintf("%d/%d 次长上下文输入明显低于目标 %d tokens（容差 %.1f%%），疑似被网关截断；%s",
-			shortCount, successCount, cfg.LongContextTokens, cfg.AnomalyThresholdPct, evidence)
-	} else if zeroCount == 0 {
-		status = StatusPass
-	} else {
-		rate := float64(zeroCount) / float64(successCount) * 100
-		if rate > cfg.AnomalyThresholdPct {
-			status = StatusFail
-		}
-		evidence = fmt.Sprintf("%d/%d 次长上下文请求出现零思考（%.1f%%，阈值 %.1f%%）；%s",
-			zeroCount, successCount, rate, cfg.AnomalyThresholdPct, evidence)
-	}
-	caseID := "integrity.long.1"
-	if len(obs) > 0 {
-		caseID = obs[0].caseID
-	}
-	r.add(CheckReport{
-		ID: "IN5", Group: GroupIntegrity, Name: "长上下文思考未被剥离",
-		Status: status, Weight: WeightCapability, Evidence: truncateText(evidence, 1600), CaseID: caseID,
-	})
-
-	// IN6: signature ratio heuristic, warning only.
 	limit := 0.0
 	if cfg.SignatureCharsPerThoughtToken != nil {
 		limit = *cfg.SignatureCharsPerThoughtToken
@@ -734,6 +614,29 @@ func (r *modelRun) integrityLongContext(samples *[]integritySample) {
 			Status: StatusNA, Weight: WeightSoft, Evidence: "签名比例启发式已关闭",
 		})
 		return
+	}
+	var obs []integrityThoughtObservation
+	for _, result := range results {
+		if result.res.Err != nil || !result.res.statusOK() || !result.parsed.Usage.Reported {
+			continue
+		}
+		if result.parsed.Usage.Reasoning <= 0 {
+			continue
+		}
+		thoughtText, sigLens := geminiThoughtDetails(result.res.Body)
+		maxSig := 0
+		for _, n := range sigLens {
+			if n > maxSig {
+				maxSig = n
+			}
+		}
+		if maxSig <= 0 {
+			continue
+		}
+		obs = append(obs, integrityThoughtObservation{
+			caseID: result.caseID, thoughtToks: result.parsed.Usage.Reasoning,
+			thoughtText: len([]rune(thoughtText)), maxSigLen: maxSig,
+		})
 	}
 	if len(obs) == 0 {
 		r.add(CheckReport{
@@ -771,37 +674,6 @@ func (r *modelRun) integrityLongContext(samples *[]integritySample) {
 		Evidence: truncateText(fmt.Sprintf("阈值 %.1f 字符/思考 token，超过 %d/%d 次；%s", limit, warnCount, len(obs), strings.Join(obsParts, "；")), 1600),
 		CaseID:   obs[0].caseID,
 	})
-}
-
-func (r *modelRun) buildLongContextPrompt(targetTokens int) string {
-	const base = "Enterprise architecture guidance covers distributed tracing, idempotent API design, circuit breakers, exponential backoff, zero-downtime migrations, observability metrics, and cache routing considerations. "
-	header := "The following numbered sections contain deterministic reference material for long-context evaluation. Read them and answer the question at the end.\n\n"
-	footer := "\n\nQuestion: Based on the reference material above, identify the main operational risks in at most 3 short sentences and give one mitigation."
-	perRepeat := 0
-	if counter := r.sess.Counter(); counter != nil {
-		perRepeat = counter.CountText(r.job.model, base, tokens.StrategyAuto).Tokens
-	}
-	if perRepeat <= 0 {
-		perRepeat = 30
-	}
-	target := targetTokens
-	if target < 1 {
-		target = 1
-	}
-	repeats := (target + perRepeat - 1) / perRepeat
-	if repeats < 1 {
-		repeats = 1
-	}
-	if repeats > 5000 {
-		repeats = 5000
-	}
-	var b strings.Builder
-	b.WriteString(header)
-	for i := 1; i <= repeats; i++ {
-		fmt.Fprintf(&b, "[Section %04d] %s\n", i, base)
-	}
-	b.WriteString(footer)
-	return b.String()
 }
 
 func geminiThoughtDetails(raw []byte) (thoughtText string, signatureLens []int) {

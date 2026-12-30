@@ -213,10 +213,6 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
       when: get => get('checks.integrity') !== false },
     { path: 'integrity.fileSamples', label: '非法 fileData 采样次数', type: 'number', min: 1, max: 20, defaultValue: 3, advanced: true, span: 4,
       when: get => get('checks.integrity') !== false },
-    { path: 'integrity.longContextTokens', label: '长上下文目标 tokens', type: 'number', min: 1000, max: 200000, step: 1000, defaultValue: 30000, advanced: true, span: 5,
-      when: get => get('checks.integrity') !== false },
-    { path: 'integrity.thinkingSamples', label: '思考采样次数', type: 'number', min: 1, max: 10, defaultValue: 1, advanced: true, span: 4,
-      when: get => get('checks.integrity') !== false },
     { path: 'integrity.signatureCharsPerThoughtToken', label: '签名/思考 Token 告警阈值', type: 'number', min: 0, max: 1000, defaultValue: 20, advanced: true, span: 5,
       when: get => get('checks.integrity') !== false },
     { path: 'integrity.maxOutputTokens', label: '完整性输出上限（0=不限制）', type: 'number', min: 0, step: 256, defaultValue: 0, advanced: true, span: 5,
@@ -338,7 +334,6 @@ const MODULE_SECTIONS: Record<string, FieldSection[]> = {
     ] },
     { title: '输入/响应完整性参数', paths: [
       'integrity.promptIds', 'integrity.anomalyThresholdPct', 'integrity.fileSamples',
-      'integrity.longContextTokens', 'integrity.thinkingSamples',
       'integrity.signatureCharsPerThoughtToken', 'integrity.maxOutputTokens',
       'integrity.fixedReplyPatterns', 'integrity.fileUri',
     ], when: get => get('checks.integrity') !== false },
@@ -640,8 +635,7 @@ const AUTH_CHECK_DEFS: AuthCheckDef[] = [
     label: '输入/响应完整性（Gemini）',
     fields: [
       'integrity.promptIds', 'integrity.anomalyThresholdPct',
-      'integrity.fileSamples', 'integrity.longContextTokens',
-      'integrity.thinkingSamples', 'integrity.signatureCharsPerThoughtToken',
+      'integrity.fileSamples', 'integrity.signatureCharsPerThoughtToken',
       'integrity.maxOutputTokens', 'integrity.fixedReplyPatterns',
       'integrity.fileUri',
     ],

@@ -186,7 +186,7 @@ export default function QuickStart() {
     if (itg) {
       for (const key of [
         'promptIds', 'anomalyThresholdPct', 'fileUri', 'fileSamples',
-        'longContextTokens', 'thinkingSamples', 'signatureCharsPerThoughtToken',
+        'signatureCharsPerThoughtToken',
         'maxOutputTokens', 'fixedReplyPatterns',
       ] as const) {
         const value = itg[key]

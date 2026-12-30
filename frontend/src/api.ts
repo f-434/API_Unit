@@ -139,8 +139,6 @@ export const api = {
       anomalyThresholdPct?: number
       fileUri?: string
       fileSamples?: number
-      longContextTokens?: number
-      thinkingSamples?: number
       signatureCharsPerThoughtToken?: number
       maxOutputTokens?: number
       fixedReplyPatterns?: string[]

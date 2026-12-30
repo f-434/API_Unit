@@ -61,38 +61,10 @@ func TestIntegrityChecksGemini(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(geminiTextResponse(lastNonce, 20, 5, 0, 0, ""))
 		case strings.Contains(text, "model name/version"):
 			if bad {
-				_ = json.NewEncoder(w).Encode(geminiTextResponse("Hello! How can I help you today?", 53, 5, 0, 0, ""))
+				_ = json.NewEncoder(w).Encode(geminiTextResponse("Hello! How can I help you today?", 53, 5, 430, 0, strings.Repeat("A", 17120)))
 				return
 			}
 			_ = json.NewEncoder(w).Encode(geminiTextResponse("I am Gemini 4. My knowledge cutoff is early 2025.", 71, 10, 0, 0, ""))
-		case strings.Contains(text, "Question: Based on the reference material"):
-			if bad {
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"candidates": []any{map[string]any{
-						"content": map[string]any{"parts": []any{
-							map[string]any{"thought": true, "text": strings.Repeat("t", 353), "thoughtSignature": strings.Repeat("A", 17120)},
-							map[string]any{"text": "answer"},
-						}},
-						"finishReason": "STOP",
-					}},
-					"usageMetadata": map[string]any{
-						"promptTokenCount": 1200, "candidatesTokenCount": 10, "thoughtsTokenCount": 430, "totalTokenCount": 1640,
-					},
-				})
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"candidates": []any{map[string]any{
-					"content": map[string]any{"parts": []any{
-						map[string]any{"thought": true, "text": "some reasoning", "thoughtSignature": strings.Repeat("A", 1000)},
-						map[string]any{"text": "answer"},
-					}},
-					"finishReason": "STOP",
-				}},
-				"usageMetadata": map[string]any{
-					"promptTokenCount": 1200, "candidatesTokenCount": 10, "thoughtsTokenCount": 500, "totalTokenCount": 1710,
-				},
-			})
 		default:
 			_ = json.NewEncoder(w).Encode(geminiTextResponse("ok", 20, 2, 0, 0, ""))
 		}
@@ -118,8 +90,6 @@ func TestIntegrityChecksGemini(t *testing.T) {
 			PromptIDs:                     []string{"p_test_integrity"},
 			AnomalyThresholdPct:           10,
 			FileSamples:                   1,
-			LongContextTokens:             1000,
-			ThinkingSamples:               1,
 			SignatureCharsPerThoughtToken: &limit,
 		},
 	}
@@ -142,10 +112,13 @@ func TestIntegrityChecksGemini(t *testing.T) {
 	if _, ok := statuses["IN3"]; ok {
 		t.Fatalf("IN3 should be merged into IN2; checks=%+v", bad.Checks)
 	}
+	if _, ok := statuses["IN5"]; ok {
+		t.Fatalf("IN5 should be removed; checks=%+v", bad.Checks)
+	}
 	if statuses["IN1"] != StatusFail || statuses["IN2"] != StatusFail {
 		t.Fatalf("bad statuses = %+v; checks=%+v", statuses, bad.Checks)
 	}
-	if statuses["IN4"] != StatusPass || statuses["IN5"] != StatusPass || statuses["IN6"] != StatusWarn {
+	if statuses["IN4"] != StatusPass || statuses["IN6"] != StatusWarn {
 		t.Fatalf("bad statuses = %+v; checks=%+v", statuses, bad.Checks)
 	}
 	if bad.Verdict != VerdictSuspicious {
@@ -227,7 +200,7 @@ func TestIntegrityEmpty200(t *testing.T) {
 		Checks:  ChecksConfig{Integrity: true},
 		Integrity: IntegrityConfig{
 			PromptIDs: []string{"p_empty200"}, FileSamples: 1,
-			LongContextTokens: 1000, ThinkingSamples: 1, SignatureCharsPerThoughtToken: &limit,
+			SignatureCharsPerThoughtToken: &limit,
 		},
 	}
 	report := runModuleWith(t, st, targetID, cfg)
@@ -336,8 +309,6 @@ func TestIntegritySkipsUncalibratedPromptAndLegacyGreetingRule(t *testing.T) {
 			PromptIDs:                     []string{"p_identity", "p_hi"},
 			AnomalyThresholdPct:           10,
 			FileSamples:                   1,
-			LongContextTokens:             1000,
-			ThinkingSamples:               1,
 			SignatureCharsPerThoughtToken: &limit,
 			FixedReplyPatterns:            legacyFixedReplyPatterns(),
 		},
