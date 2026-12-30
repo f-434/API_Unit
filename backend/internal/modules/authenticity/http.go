@@ -48,6 +48,9 @@ type httpResult struct {
 	LatencyMs    float64
 	Endpoint     string
 	Err          error
+
+	// attemptID 标识一次真实发出的 HTTP 请求，用于把每次尝试完整记录到 items。
+	attemptID int64
 }
 
 func (r httpResult) statusOK() bool { return r.Status >= 200 && r.Status < 300 }
@@ -380,10 +383,13 @@ func (r *modelRun) do(ctx context.Context, method, endpoint string, headers map[
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "apiunit-authenticity/1.0")
+	r.attemptSeq++
+	out.attemptID = r.attemptSeq
 	resp, err := rawClient.Do(req)
 	out.LatencyMs = float64(time.Since(start).Microseconds()) / 1000.0
 	if err != nil {
 		out.Err = err
+		r.pendingAttempts = append(r.pendingAttempts, out)
 		return out
 	}
 	defer resp.Body.Close()
@@ -399,6 +405,7 @@ func (r *modelRun) do(ctx context.Context, method, endpoint string, headers map[
 	if readErr != nil && out.Err == nil {
 		out.Err = readErr
 	}
+	r.pendingAttempts = append(r.pendingAttempts, out)
 	return out
 }
 

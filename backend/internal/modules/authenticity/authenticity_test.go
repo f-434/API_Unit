@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"apiunit/internal/engine"
@@ -187,5 +188,68 @@ func TestPingAttemptedOnceOnNetworkError(t *testing.T) {
 	}
 	if pingItems != 1 {
 		t.Fatalf("ping items=%d, want 1", pingItems)
+	}
+}
+
+func TestAuthenticityRetainsRetryAttempts(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":{"message":"temporary upstream error"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":400,"message":"Invalid JSON payload received. Unknown name \"xxx\" at 'tools[0]': Cannot find field.","status":"INVALID_ARGUMENT"}}`))
+	}))
+	defer srv.Close()
+
+	st, targetID := testStore(t)
+	if err := st.SaveTarget(&model.Target{ID: targetID, Name: "mock-gemini", BaseURL: srv.URL, Protocol: model.ProtocolGemini}, "sk-test"); err != nil {
+		t.Fatal(err)
+	}
+	report, runID := runModuleWithID(t, st, targetID, Config{
+		Targets: []TargetSpec{{TargetID: targetID, Models: []string{"gemini-4-neon"}, Protocol: "gemini"}},
+		Checks:  ChecksConfig{Fingerprint: true},
+		Retry: engine.RetryPolicy{
+			MaxRetries: 1, RetryOn5xx: true, BackoffMs: 1, MaxBackoffMs: 1,
+		},
+	})
+	foundPass := false
+	for _, c := range report.Models[0].Checks {
+		if c.ID == "P1-7" && c.Status == StatusPass {
+			foundPass = true
+		}
+	}
+	if !foundPass {
+		t.Fatalf("P1-7 did not pass after retry; checks=%+v", report.Models[0].Checks)
+	}
+	if calls != 2 {
+		t.Fatalf("upstream calls=%d, want 2", calls)
+	}
+	items, _, err := st.ListItems(store.ItemFilter{RunID: runID, CaseID: "fp.gemini.invalid_tools", Limit: 20, OrderAsc: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("stored attempts=%d, want 2", len(items))
+	}
+	attempts := 0
+	for _, it := range items {
+		d, err := st.GetItem(runID, it.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.RequestJSON == "" || d.ResponseJSON == "" {
+			t.Fatalf("item %d missing request/response body", it.ID)
+		}
+		if it.Meta["attempt"] == true {
+			attempts++
+		}
+	}
+	if attempts != 1 {
+		t.Fatalf("raw attempt items=%d, want 1", attempts)
 	}
 }

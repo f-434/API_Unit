@@ -450,6 +450,7 @@ func (r *modelRun) postStreamWithRetry(ctx context.Context, endpoint string, hea
 	streamOptRetried := false
 	for i := 1; i <= attempts; i++ {
 		last = r.postStreamOnce(ctx, endpoint, headers, body, timeout)
+		r.pendingStreamAttempts = append(r.pendingStreamAttempts, last)
 		if ctx.Err() != nil {
 			return last
 		}
@@ -1781,7 +1782,7 @@ func maxInt(a, b int) int {
 	return b
 }
 
-func (r *modelRun) recordStreamItem(res streamHTTPResult, endpoint string, ev streamEvaluation, caseID, caseName string) model.Item {
+func (r *modelRun) buildStreamRecordItem(res streamHTTPResult, endpoint string, ev streamEvaluation, caseID, caseName string) model.Item {
 	hr := httpResult{
 		Status:       res.Status,
 		Header:       res.Header,
@@ -1870,6 +1871,32 @@ func (r *modelRun) recordStreamItem(res streamHTTPResult, endpoint string, ev st
 	} else if res.Status >= 400 && status == StatusFail {
 		it.ErrorType = "probe"
 		it.ErrorMessage = redactSecrets(truncateText(strings.TrimSpace(string(hr.Body)), 500), secrets)
+	}
+	return it
+}
+
+func (r *modelRun) recordStreamItem(res streamHTTPResult, endpoint string, ev streamEvaluation, caseID, caseName string) model.Item {
+	attempts := r.pendingStreamAttempts
+	r.pendingStreamAttempts = nil
+	if len(attempts) > 1 {
+		for i := 0; i < len(attempts)-1; i++ {
+			attempt := attempts[i]
+			attemptEv := evaluateStream(r.protocolName, attempt, r.streamConfig())
+			it := r.buildStreamRecordItem(attempt, endpoint, attemptEv, caseID, caseName)
+			it.Meta["attempt"] = true
+			it.Meta["attemptIndex"] = i + 1
+			it.Meta["attemptTotal"] = len(attempts)
+			if attempt.Err != nil || attempt.ReadErr != nil || attempt.Status < 200 || attempt.Status >= 300 {
+				it.OK = false
+				it.Verdict = StatusFail
+				it.Meta["checkStatus"] = StatusFail
+			}
+			r.sess.Record(it)
+		}
+	}
+	it := r.buildStreamRecordItem(res, endpoint, ev, caseID, caseName)
+	if len(attempts) > 1 {
+		it.Meta["attemptTotal"] = len(attempts)
 	}
 	return r.sess.Record(it)
 }

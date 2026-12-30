@@ -63,6 +63,12 @@ type modelRun struct {
 	// 成功响应，避免最后一次请求失败时用错误体误判来源；同时保留产生证据的
 	// 用例 ID，便于前端回溯原始请求/响应。
 	sourceSamples []sourceSample
+
+	// 请求尝试缓冲：每个真实发出的请求都先进入这里，语义 record 时连同
+	// 重试/回退/多轮探针一起落库，避免只保留最终一次或任意一条。
+	attemptSeq            int64
+	pendingAttempts       []httpResult
+	pendingStreamAttempts []streamHTTPResult
 }
 
 func runModel(ctx context.Context, sess *engine.Session, st *store.Store, cfg *Config, hosted HostedSettings, j job, pub *livePublisher, integrityPrompts []model.Prompt) ModelReport {
@@ -349,54 +355,102 @@ func (r *modelRun) observe(res httpResult) {
 	r.lastLatency = res.LatencyMs
 }
 
-// recordSourceProbe 保存来源探针的请求/响应，但不像 record 那样回写
-// lastModel/lastUsage 等状态，避免影响后续身份与一致性检查。
-func (r *modelRun) recordSourceProbe(res httpResult, caseID, caseName, apiStyle string) model.Item {
-	parsed := parseResponses(res.Body)
+func (r *modelRun) takePendingAttempts() []httpResult {
+	if len(r.pendingAttempts) == 0 {
+		return nil
+	}
+	out := r.pendingAttempts
+	r.pendingAttempts = nil
+	return out
+}
+
+func (r *modelRun) primaryAttemptIndex(attempts []httpResult, res httpResult) int {
+	if res.attemptID == 0 {
+		return -1
+	}
+	for i := len(attempts) - 1; i >= 0; i-- {
+		if attempts[i].attemptID == res.attemptID {
+			return i
+		}
+	}
+	return -1
+}
+
+func (r *modelRun) parseAttemptSummary(res httpResult) (responseModel, requestID, finish, text string, usage usageInfo) {
+	if len(res.Body) == 0 {
+		return "", "", "", "", usageInfo{}
+	}
+	switch r.protocolName {
+	case model.ProtocolGemini:
+		p := parseGemini(res.Body)
+		return p.ModelVersion, p.ResponseID, p.FinishReason, p.Text, p.Usage
+	case model.ProtocolClaude:
+		p := parseClaude(res.Body)
+		return p.Model, p.ID, p.StopReason, p.Text, p.Usage
+	default:
+		if strings.Contains(strings.ToLower(res.Endpoint), "/responses") {
+			p := parseResponses(res.Body)
+			return p.Model, p.ID, p.Status, p.OutputText, p.Usage
+		}
+		p := parseOpenAIChat(res.Body)
+		return p.Model, p.ID, p.FinishReason, p.Content, p.Usage
+	}
+}
+
+// recordAttemptItem 保存语义记录之外的其他请求尝试（重试、回退、多轮选择中
+// 未被采用的那一次等），确保所有发出的请求都保留完整的请求/响应。
+func (r *modelRun) recordAttemptItem(res httpResult, caseID, caseName, category string, checks []CheckReport, attemptIndex, attemptTotal int) model.Item {
 	secrets := r.secretValues()
-	status := StatusFail
-	if res.statusOK() {
-		status = StatusPass
+	responseModel, requestID, finish, text, usage := r.parseAttemptSummary(res)
+	attemptStatus := StatusFail
+	if res.Err == nil && res.statusOK() {
+		attemptStatus = StatusPass
+	}
+	meta := map[string]any{
+		"endpoint":     redactSecrets(res.Endpoint, secrets),
+		"httpStatus":   res.Status,
+		"checkStatus":  attemptStatus,
+		"authenticity": true,
+		"repetition":   r.job.repetition,
+		"attempt":      true,
+		"attemptIndex": attemptIndex + 1,
+		"attemptTotal": attemptTotal,
+	}
+	if len(checks) > 0 {
+		meta["checkId"] = checks[0].ID
+		meta["checkName"] = checks[0].Name
 	}
 	it := model.Item{
 		TargetID:      r.job.target.ID,
 		TargetName:    r.job.target.Name,
 		Model:         r.job.model,
-		ResponseModel: parsed.Model,
+		ResponseModel: responseModel,
 		Protocol:      string(r.protocolName),
 		CaseID:        caseID,
 		CaseName:      caseName,
-		Category:      GroupSource,
-		Severity:      WeightSoft,
-		Repetition:    r.job.repetition,
+		Category:      category,
+		Severity:      primaryWeight(checks),
 		Status:        res.Status,
-		OK:            res.statusOK(),
+		OK:            attemptStatus == StatusPass,
 		LatencyMs:     res.LatencyMs,
-		FinishReason:  parsed.Status,
-		OutputText:    parsed.OutputText,
-		OutputPreview: previewText(parsed.OutputText),
+		FinishReason:  finish,
+		OutputText:    text,
+		OutputPreview: previewText(text),
 		RequestJSON:   redactSecrets(res.RequestJSON, secrets),
 		ResponseJSON:  redactSecrets(res.ResponseJSON, secrets),
-		RequestID:     parsed.ID,
+		RequestID:     requestID,
 		Attempts:      1,
-		Verdict:       status,
-		Meta: map[string]any{
-			"endpoint":     redactSecrets(res.Endpoint, secrets),
-			"httpStatus":   res.Status,
-			"checkStatus":  status,
-			"authenticity": true,
-			"repetition":   r.job.repetition,
-			"apiStyle":     apiStyle,
-			"sourceProbe":  true,
-		},
+		Repetition:    r.job.repetition,
+		Verdict:       attemptStatus,
+		Meta:          meta,
 	}
-	applyUsage(&it, parsed.Usage)
+	if responseModel != "" {
+		it.Meta["upstreamModel"] = responseModel
+	}
 	if headers := responseHeaderSnapshot(res.Header, secrets); len(headers) > 0 {
 		it.Meta["responseHeaders"] = headers
 	}
-	if parsed.Model != "" {
-		it.Meta["upstreamModel"] = parsed.Model
-	}
+	applyUsage(&it, usage)
 	if res.Err != nil {
 		it.ErrorType = "network"
 		it.ErrorMessage = redactSecrets(res.Err.Error(), secrets)
@@ -407,14 +461,112 @@ func (r *modelRun) recordSourceProbe(res httpResult, caseID, caseName, apiStyle 
 	return r.sess.Record(it)
 }
 
+// recordSourceProbe 保存来源探针的请求/响应，但不像 record 那样回写
+// lastModel/lastUsage 等状态，避免影响后续身份与一致性检查。
+func (r *modelRun) recordSourceProbe(res httpResult, caseID, caseName, apiStyle string) model.Item {
+	attempts := r.takePendingAttempts()
+	primary := r.primaryAttemptIndex(attempts, res)
+	build := func(attempt httpResult) model.Item {
+		parsed := parseResponses(attempt.Body)
+		secrets := r.secretValues()
+		status := StatusFail
+		if attempt.statusOK() {
+			status = StatusPass
+		}
+		it := model.Item{
+			TargetID:      r.job.target.ID,
+			TargetName:    r.job.target.Name,
+			Model:         r.job.model,
+			ResponseModel: parsed.Model,
+			Protocol:      string(r.protocolName),
+			CaseID:        caseID,
+			CaseName:      caseName,
+			Category:      GroupSource,
+			Severity:      WeightSoft,
+			Repetition:    r.job.repetition,
+			Status:        attempt.Status,
+			OK:            attempt.statusOK(),
+			LatencyMs:     attempt.LatencyMs,
+			FinishReason:  parsed.Status,
+			OutputText:    parsed.OutputText,
+			OutputPreview: previewText(parsed.OutputText),
+			RequestJSON:   redactSecrets(attempt.RequestJSON, secrets),
+			ResponseJSON:  redactSecrets(attempt.ResponseJSON, secrets),
+			RequestID:     parsed.ID,
+			Attempts:      1,
+			Verdict:       status,
+			Meta: map[string]any{
+				"endpoint":     redactSecrets(attempt.Endpoint, secrets),
+				"httpStatus":   attempt.Status,
+				"checkStatus":  status,
+				"authenticity": true,
+				"repetition":   r.job.repetition,
+				"apiStyle":     apiStyle,
+				"sourceProbe":  true,
+			},
+		}
+		applyUsage(&it, parsed.Usage)
+		if headers := responseHeaderSnapshot(attempt.Header, secrets); len(headers) > 0 {
+			it.Meta["responseHeaders"] = headers
+		}
+		if parsed.Model != "" {
+			it.Meta["upstreamModel"] = parsed.Model
+		}
+		if attempt.Err != nil {
+			it.ErrorType = "network"
+			it.ErrorMessage = redactSecrets(attempt.Err.Error(), secrets)
+		} else if attempt.Status >= 400 {
+			it.ErrorType = "probe"
+			it.ErrorMessage = redactSecrets(truncateText(strings.TrimSpace(string(attempt.Body)), 500), secrets)
+		}
+		return r.sess.Record(it)
+	}
+	if primary < 0 {
+		for i, attempt := range attempts {
+			r.recordAttemptItem(attempt, caseID, caseName, GroupSource, nil, i, len(attempts))
+		}
+		return build(res)
+	}
+	var primaryItem model.Item
+	for i, attempt := range attempts {
+		if i == primary {
+			primaryItem = build(res)
+		} else {
+			r.recordAttemptItem(attempt, caseID, caseName, GroupSource, nil, i, len(attempts))
+		}
+	}
+	return primaryItem
+}
+
 func (r *modelRun) record(res httpResult, caseID, caseName, category, output string, checks ...CheckReport) model.Item {
 	return r.recordExtra(res, caseID, caseName, category, output, nil, checks...)
 }
 
 // recordExtra 与 record 相同，但允许追加模块专属的 meta 字段（例如智力
 // 测试提取出的可预览 HTML）。Meta 会在写入前就合并，避免记录后才修改
-// 导致落库丢失。
+// 导致落库丢失。所有尚未落库的请求尝试会按发出顺序一并保存，主请求附带
+// 语义检查结果，其余尝试作为完整请求/响应保留。
 func (r *modelRun) recordExtra(res httpResult, caseID, caseName, category, output string, extra map[string]any, checks ...CheckReport) model.Item {
+	attempts := r.takePendingAttempts()
+	primary := r.primaryAttemptIndex(attempts, res)
+	if primary < 0 {
+		for i, attempt := range attempts {
+			r.recordAttemptItem(attempt, caseID, caseName, category, checks, i, len(attempts))
+		}
+		return r.buildRecordItem(res, caseID, caseName, category, output, extra, checks...)
+	}
+	var primaryItem model.Item
+	for i, attempt := range attempts {
+		if i == primary {
+			primaryItem = r.buildRecordItem(res, caseID, caseName, category, output, extra, checks...)
+		} else {
+			r.recordAttemptItem(attempt, caseID, caseName, category, checks, i, len(attempts))
+		}
+	}
+	return primaryItem
+}
+
+func (r *modelRun) buildRecordItem(res httpResult, caseID, caseName, category, output string, extra map[string]any, checks ...CheckReport) model.Item {
 	status := primaryStatus(checks)
 	secrets := r.secretValues()
 	it := model.Item{

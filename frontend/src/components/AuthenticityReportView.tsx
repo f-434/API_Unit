@@ -291,7 +291,10 @@ function CheckRow({
   const canTemplate = check.id.startsWith('P5-') || (check.caseId || '').startsWith('fp.')
   const [expanded, setExpanded] = useState(false)
   const [loading, setLoading] = useState(false)
-  const [detail, setDetail] = useState<{ item?: any; error?: string } | null>(null)
+  const [detail, setDetail] = useState<{ items?: any[]; error?: string } | null>(null)
+  const [activeItemId, setActiveItemId] = useState<number | undefined>(undefined)
+  const [detailDrawerId, setDetailDrawerId] = useState<number | undefined>(undefined)
+  const [detailDrawerOpen, setDetailDrawerOpen] = useState(false)
   const [previewOpen, setPreviewOpen] = useState(false)
   const [previewItems, setPreviewItems] = useState<any[]>([])
   const [previewLoading, setPreviewLoading] = useState(false)
@@ -301,21 +304,28 @@ function CheckRow({
   const [streamItemId, setStreamItemId] = useState<number | undefined>(undefined)
   const [streamDrawerOpen, setStreamDrawerOpen] = useState(false)
 
-  // 按 caseId 找回产生该检查证据的 item，再取完整正文。列表接口不返回
-  // 请求/响应体，所以这里先定位 id，再调用单条详情接口。
-  const fetchItem = async () => {
-    const hit = await findCheckItem(runId, targetId, model, check)
-    if (!hit) return null
-    const d = await api.item(runId, hit.id)
-    return d.item
+  // 找回产生该检查证据的全部关联请求（含多次探针、重试与回退），列表接口
+  // 不返回请求/响应体，因此先定位 id，再并发读取每条完整详情。
+  const fetchItems = async () => {
+    const hits = await findCheckItems(runId, targetId, model, check)
+    if (!hits.length) return []
+    const details = await Promise.all(hits.map(async hit => {
+      try {
+        const d = await api.item(runId, hit.id)
+        return d.item
+      } catch {
+        return null
+      }
+    }))
+    return details.filter(Boolean)
   }
 
   const load = async () => {
-    if (!check.caseId) return
     setLoading(true)
     try {
-      const item = await fetchItem()
-      setDetail(item ? { item } : { error: '未找到对应请求正文（可能已被保留策略清理）' })
+      const items = await fetchItems()
+      setDetail(items.length ? { items } : { error: '未找到对应请求正文（可能已被保留策略清理）' })
+      setActiveItemId(items[0]?.id)
     } catch (e: any) {
       setDetail({ error: e?.message || '读取请求正文失败' })
     } finally {
@@ -392,6 +402,8 @@ function CheckRow({
   }
 
   const blocked = !!check.blockedBy
+  const detailItems = detail?.items || []
+  const activeItem = detailItems.find(it => it.id === activeItemId) || detailItems[0]
   return (
     <div className={`auth-check-item is-${check.status}`}>
       <div className={`auth-check-row is-${check.status}${blocked ? ' is-blocked' : ''}`}>
@@ -423,7 +435,7 @@ function CheckRow({
               流式明细
             </Button>
           )}
-          {check.caseId && check.group !== 'stream' && (
+          {(check.caseId || check.id) && check.group !== 'stream' && (
             <Button size="small" type="link" icon={<CodeOutlined />} onClick={toggle}>
               {expanded ? '收起' : '请求/响应'}
             </Button>
@@ -441,8 +453,24 @@ function CheckRow({
             <div style={{ padding: 8 }}><Spin size="small" /> <span className="muted">读取请求/响应…</span></div>
           ) : detail?.error ? (
             <Alert type="warning" showIcon message={detail.error} />
-          ) : detail?.item ? (
+          ) : activeItem ? (
             <>
+              {detailItems.length > 1 && (
+                <div className="auth-item-picker">
+                  {detailItems.map((it, idx) => (
+                    <Button
+                      key={it.id || idx}
+                      size="small"
+                      type={it.id === activeItem.id ? 'primary' : 'default'}
+                      onClick={() => setActiveItemId(it.id)}
+                      title={`${it.caseName || it.caseId || '请求'} · HTTP ${it.status || '-'}${it.latencyMs ? ` · ${Math.round(it.latencyMs)} ms` : ''}`}
+                    >
+                      #{idx + 1} {it.caseName || it.caseId || '请求'} · HTTP {it.status || '-'}
+                      {it.meta?.attemptIndex ? ` · 第 ${it.meta.attemptIndex}/${it.meta.attemptTotal} 次` : ''}
+                    </Button>
+                  ))}
+                </div>
+              )}
               <Descriptions size="small" column={3} style={{ marginBottom: 8 }}>
                 <Descriptions.Item label="步骤">{check.stepName || '-'}</Descriptions.Item>
                 <Descriptions.Item label="检查项">{check.id} · {check.name}</Descriptions.Item>
@@ -451,9 +479,14 @@ function CheckRow({
                     {blocked ? `未执行（被 ${check.blockedBy} 阻塞）` : (statusLabel[check.status] || check.status)}
                   </Tag>
                 </Descriptions.Item>
-                <Descriptions.Item label="用例">{detail.item.caseName || check.caseId}</Descriptions.Item>
-                <Descriptions.Item label="HTTP / 状态">{detail.item.status || '-'}</Descriptions.Item>
-                <Descriptions.Item label="请求 ID"><span className="small-mono">{detail.item.requestId || '-'}</span></Descriptions.Item>
+                <Descriptions.Item label="用例">{activeItem.caseName || check.caseId}</Descriptions.Item>
+                <Descriptions.Item label="HTTP / 状态">{activeItem.status || '-'}</Descriptions.Item>
+                <Descriptions.Item label="请求 ID"><span className="small-mono">{activeItem.requestId || '-'}</span></Descriptions.Item>
+                {activeItem.meta?.attempt && (
+                  <Descriptions.Item label="尝试">
+                    第 {activeItem.meta.attemptIndex}/{activeItem.meta.attemptTotal} 次请求（非最终采用的检查结果）
+                  </Descriptions.Item>
+                )}
                 {check.reason && (
                   <Descriptions.Item label="说明" span={3}>
                     <EvidenceText text={check.reason} plain />
@@ -465,56 +498,66 @@ function CheckRow({
                 items={[
                   {
                     key: 'req', label: '请求体',
-                    children: detail.item.requestJson
-                      ? <JsonBlock value={detail.item.requestJson} maxHeight={240} />
+                    children: activeItem.requestJson
+                      ? <JsonBlock value={activeItem.requestJson} maxHeight={240} />
                       : <Alert type="info" showIcon message="该次请求没有保存请求体" />,
                   },
                   {
                     key: 'resp', label: '响应体',
-                    children: detail.item.responseJson
-                      ? <JsonBlock value={detail.item.responseJson} maxHeight={300} />
+                    children: activeItem.responseJson
+                      ? <JsonBlock value={activeItem.responseJson} maxHeight={300} />
                       : <Alert type="info" showIcon message="该次请求没有保存响应体" />,
                   },
                   {
                     key: 'headers', label: '响应头',
-                    children: Object.keys(detail.item.meta?.responseHeaders || {}).length
-                      ? <JsonBlock value={detail.item.meta.responseHeaders} maxHeight={240} />
+                    children: Object.keys(activeItem.meta?.responseHeaders || {}).length
+                      ? <JsonBlock value={activeItem.meta.responseHeaders} maxHeight={240} />
                       : <Alert type="info" showIcon message="该次请求没有保存响应头（旧数据或请求失败）" />,
                   },
-                  ...(detail.item.meta?.intelHtml ? [{
+                  ...(activeItem.meta?.intelHtml ? [{
                     key: 'intel', label: '本场景预览',
                     children: (
                       <>
                         <iframe
                           title="SVG 动画预览"
                           sandbox=""
-                          srcDoc={String(detail.item.meta.intelHtml)}
+                          srcDoc={String(activeItem.meta.intelHtml)}
                           style={{ width: '100%', height: 420, border: '1px solid #e5e6eb', borderRadius: 8, background: '#fff' }}
                         />
                         <div style={{ marginTop: 8 }}>
                           <IntelDownloadButtons
-                            html={String(detail.item.meta.intelHtml)}
-                            name={`智力测试-${detail.item.model}-${detail.item.meta?.intelSubject || '场景'}-${detail.item.meta?.intelIndex || 1}`}
+                            html={String(activeItem.meta.intelHtml)}
+                            name={`智力测试-${activeItem.model}-${activeItem.meta?.intelSubject || '场景'}-${activeItem.meta?.intelIndex || 1}`}
                             runId={runId}
-                            itemId={detail.item.id}
+                            itemId={activeItem.id}
                           />
                         </div>
                       </>
                     ),
                   }] : []),
-                  ...(detail.item.meta?.intelMode === 'math' ? [{
+                  ...(activeItem.meta?.intelMode === 'math' ? [{
                     key: 'math', label: '数学判定',
                     children: (
                       <IntelMathResult
-                        meta={detail.item.meta}
-                        output={detail.item.outputText || detail.item.outputPreview || detail.item.meta?.intelError || ''}
+                        meta={activeItem.meta}
+                        output={activeItem.outputText || activeItem.outputPreview || activeItem.meta?.intelError || ''}
                       />
                     ),
                   }] : []),
                 ]}
               />
-              {onOpen && (
-                <Button size="small" type="link" icon={<EyeOutlined />} onClick={() => onOpen(check)}>打开完整详情</Button>
+              {activeItem.id && (
+                <Button
+                  size="small"
+                  type="link"
+                  icon={<EyeOutlined />}
+                  onClick={() => {
+                    setDetailDrawerId(activeItem.id)
+                    setDetailDrawerOpen(true)
+                  }}
+                >
+                  打开完整详情
+                </Button>
               )}
             </>
           ) : (
@@ -559,6 +602,12 @@ function CheckRow({
           ))}
         </div>
       </Modal>
+      <ItemDrawer
+        runId={runId}
+        itemId={detailDrawerId}
+        open={detailDrawerOpen}
+        onClose={() => setDetailDrawerOpen(false)}
+      />
       <ItemDrawer
         runId={runId}
         itemId={streamItemId}
@@ -902,21 +951,45 @@ function buildTemplateSpec(item: any): string {
   return JSON.stringify(spec, null, 2)
 }
 
-async function findCheckItem(runId: string, targetId: string | undefined, model: string | undefined, check: AuthenticityCheck) {
-  if (!check.caseId) return null
+async function findCheckItems(runId: string, targetId: string | undefined, model: string | undefined, check: AuthenticityCheck) {
   // 兼容旧报告中由多个 caseId 拼接的写法（如旧版聚合检查），逐个尝试。
   const candidates = Array.from(new Set(
-    check.caseId.split(/[；;]/).map(s => s.trim()).filter(Boolean),
+    (check.caseId || '').split(/[；;]/).map(s => s.trim()).filter(Boolean),
   ))
+  const seen = new Map<number, any>()
+  const add = (items: any[]) => {
+    for (const it of items || []) {
+      if (targetId && it.targetId !== targetId) continue
+      if (model && it.model !== model) continue
+      if (check.repetition && (it.repetition || 1) !== check.repetition) continue
+      if (it.id !== undefined && !seen.has(it.id)) seen.set(it.id, it)
+    }
+  }
   for (const caseId of candidates) {
     const res = await api.items(runId, { targetId, model, caseId, limit: 50 })
-    const scoped = (res.items || []).filter((it: any) =>
-      (!targetId || it.targetId === targetId) &&
-      (!model || it.model === model))
-    const hit = scoped.find((it: any) => !check.repetition || it.repetition === check.repetition) || scoped[0]
-    if (hit) return hit
+    add((res.items || []).filter((it: any) => it.caseId === caseId))
   }
-  return null
+  // 同一检查项可能由多次探针、重试或回退产生多条 item，全部关联出来而不是只取任意一条。
+  if (check.id) {
+    const res = await api.items(runId, {
+      targetId, model, category: check.group, limit: 500,
+    })
+    const matched = (res.items || []).filter((it: any) => {
+      if (candidates.includes(it.caseId)) return true
+      if (it.meta?.checkId === check.id) return true
+      if (Array.isArray(it.meta?.checkIds) && it.meta.checkIds.includes(check.id)) return true
+      if (Array.isArray(it.checks) && it.checks.some((c: any) => c.check?.value === check.id)) return true
+      return false
+    })
+    add(matched)
+  }
+  return [...seen.values()].sort((a, b) =>
+    ((a.index ?? 0) - (b.index ?? 0)) || ((a.id ?? 0) - (b.id ?? 0)))
+}
+
+async function findCheckItem(runId: string, targetId: string | undefined, model: string | undefined, check: AuthenticityCheck) {
+  const items = await findCheckItems(runId, targetId, model, check)
+  return items[0] || null
 }
 
 export default function AuthenticityReportView({
