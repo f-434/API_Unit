@@ -404,6 +404,19 @@ function CheckRow({
   const blocked = !!check.blockedBy
   const detailItems = detail?.items || []
   const activeItem = detailItems.find(it => it.id === activeItemId) || detailItems[0]
+  const pickerModels = Array.from(new Set(detailItems.map(it => it.model).filter(Boolean))) as string[]
+  const renderPickerButton = (it: any, idx: number) => (
+    <Button
+      key={it.id || idx}
+      size="small"
+      type={it.id === activeItem?.id ? 'primary' : 'default'}
+      onClick={() => setActiveItemId(it.id)}
+      title={`${it.model || ''} · ${it.caseName || it.caseId || '请求'} · HTTP ${it.status || '-'}${it.latencyMs ? ` · ${Math.round(it.latencyMs)} ms` : ''}`}
+    >
+      #{idx + 1} {it.caseName || it.caseId || '请求'} · HTTP {it.status || '-'}
+      {it.meta?.attemptIndex ? ` · 第 ${it.meta.attemptIndex}/${it.meta.attemptTotal} 次` : ''}
+    </Button>
+  )
   return (
     <div className={`auth-check-item is-${check.status}`}>
       <div className={`auth-check-row is-${check.status}${blocked ? ' is-blocked' : ''}`}>
@@ -456,20 +469,22 @@ function CheckRow({
           ) : activeItem ? (
             <>
               {detailItems.length > 1 && (
-                <div className="auth-item-picker">
-                  {detailItems.map((it, idx) => (
-                    <Button
-                      key={it.id || idx}
-                      size="small"
-                      type={it.id === activeItem.id ? 'primary' : 'default'}
-                      onClick={() => setActiveItemId(it.id)}
-                      title={`${it.caseName || it.caseId || '请求'} · HTTP ${it.status || '-'}${it.latencyMs ? ` · ${Math.round(it.latencyMs)} ms` : ''}`}
-                    >
-                      #{idx + 1} {it.caseName || it.caseId || '请求'} · HTTP {it.status || '-'}
-                      {it.meta?.attemptIndex ? ` · 第 ${it.meta.attemptIndex}/${it.meta.attemptTotal} 次` : ''}
-                    </Button>
-                  ))}
-                </div>
+                pickerModels.length > 1 ? (
+                  <div>
+                    {pickerModels.map(modelName => (
+                      <div className="auth-item-group" key={modelName}>
+                        <div className="auth-item-group-title">{modelName}</div>
+                        <div className="auth-item-picker">
+                          {detailItems.map((it, idx) => it.model === modelName ? renderPickerButton(it, idx) : null)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="auth-item-picker">
+                    {detailItems.map((it, idx) => renderPickerButton(it, idx))}
+                  </div>
+                )
               )}
               <Descriptions size="small" column={3} style={{ marginBottom: 8 }}>
                 <Descriptions.Item label="步骤">{check.stepName || '-'}</Descriptions.Item>

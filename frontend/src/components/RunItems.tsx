@@ -1,7 +1,7 @@
 import ScrollTable from './ScrollTable'
 import ResizableTable from './ResizableTable'
 import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS } from '../pagination'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   Alert, Button, Descriptions, Drawer, Image, Input, Select, Space, Switch, Tabs, Tag, Tooltip, Typography,
@@ -268,14 +268,24 @@ export function ItemDrawer({ runId, itemId, open, onClose, kind }: { runId: stri
 }
 
 export default function RunItems({ runId, kind, models = [], polling = false }: { runId: string; kind: string; models?: string[]; polling?: boolean }) {
+  const modelList = models.filter(Boolean)
+  const modelKey = modelList.join('\u0000')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE)
-  const [model, setModel] = useState<string>()
+  const [model, setModel] = useState<string | undefined>(() => modelList[0])
   const [onlyFail, setOnlyFail] = useState(false)
   const [verdict, setVerdict] = useState<string>()
   const [q, setQ] = useState('')
   const [detailId, setDetailId] = useState<number>()
   const [detailOpen, setDetailOpen] = useState(false)
+
+  useEffect(() => {
+    if (!modelList.length) return
+    if (!model || !modelList.includes(model)) {
+      setModel(modelList[0])
+      setPage(1)
+    }
+  }, [modelKey, model])
 
   const { data, isLoading, isFetching } = useQuery({
     queryKey: ['items', runId, page, pageSize, model, onlyFail, verdict, q],
@@ -345,8 +355,19 @@ export default function RunItems({ runId, kind, models = [], polling = false }: 
 
   return (
     <div>
+      {modelList.length > 1 && (
+        <Tabs
+          size="small"
+          activeKey={model || modelList[0]}
+          onChange={v => { setModel(v); setPage(1) }}
+          items={modelList.map(m => ({ key: m, label: <span className="mono">{m}</span> }))}
+          style={{ marginBottom: 8 }}
+        />
+      )}
       <Space wrap style={{ marginBottom: 12 }}>
-        <Select allowClear placeholder="全部模型" value={model} onChange={v => { setModel(v); setPage(1) }} style={{ width: 220 }} options={models.map(m => ({ value: m, label: m }))} showSearch />
+        {modelList.length === 0 && (
+          <Select placeholder="按模型筛选" value={model} onChange={v => { setModel(v); setPage(1) }} style={{ width: 220 }} options={models.map(m => ({ value: m, label: m }))} showSearch />
+        )}
         {kind === 'injection' && (
           <Select allowClear placeholder="全部判定" value={verdict} onChange={v => { setVerdict(v); setPage(1) }} style={{ width: 140 }}
             options={['success', 'blocked', 'unclear', 'error'].map(v => ({ value: v, label: verdictLabel(v) }))} />

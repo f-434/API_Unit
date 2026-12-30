@@ -457,6 +457,8 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 }
 .auth-check-expanded .json-block { margin-bottom: 0; }
 .auth-item-picker { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.auth-item-group { margin-bottom: 4px; }
+.auth-item-group-title { font-size: 12px; font-weight: 600; color: #1d2129; margin-bottom: 4px; }
 .auth-check-main { flex: 1; min-width: 0; }
 .auth-check-name { font-weight: 600; font-size: 13px; color: #1d2129; }
 .auth-check-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; color: #86909c; font-size: 12px; }
