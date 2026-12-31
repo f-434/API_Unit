@@ -66,6 +66,13 @@ const RETRY_FIELDS: FieldDef[] = [
 
 const RETRY_PATHS = RETRY_FIELDS.map(f => f.path)
 
+// 并发压测不限制数值上限，仅保留其他模块通用的默认约束定义。
+const STRESS_RETRY_FIELDS: FieldDef[] = RETRY_FIELDS.map(f => {
+  const next = { ...f }
+  delete next.max
+  return next
+})
+
 const PHASE_OPTIONS = [
   { value: 'generation_transparent', label: '文生图 transparent' },
   { value: 'generation_opaque', label: '文生图 opaque' },
@@ -82,35 +89,35 @@ const MODULE_FIELDS: Record<string, FieldDef[]> = {
     { path: 'promptIds', label: '提示词轮换', type: 'prompts', span: 24 },
     { path: 'request.systemPrompt', label: 'System Prompt', type: 'textarea', span: 12 },
     { path: 'request.prompt', label: 'User Prompt', type: 'textarea', defaultValue: '请用三句话介绍你自己。', span: 12 },
-    { path: 'request.maxTokens', label: 'maxTokens', type: 'number', min: 1, max: 32000, defaultValue: 256, span: 4 },
-    { path: 'request.temperature', label: 'temperature', type: 'number', min: 0, max: 2, step: 0.1, defaultValue: 0.7, span: 4 },
-    { path: 'request.topP', label: 'top_p（可空）', type: 'number', min: 0, max: 1, step: 0.05, span: 4 },
+    { path: 'request.maxTokens', label: 'maxTokens', type: 'number', min: 1, defaultValue: 256, span: 4 },
+    { path: 'request.temperature', label: 'temperature', type: 'number', min: 0, step: 0.1, defaultValue: 0.7, span: 4 },
+    { path: 'request.topP', label: 'top_p（可空）', type: 'number', min: 0, step: 0.05, span: 4 },
     { path: 'request.stream', label: '流式', type: 'switch', defaultValue: true, span: 4 },
     { path: 'load.mode', label: '负载模式', type: 'select', defaultValue: 'fixed', span: 4, options: [
       { value: 'fixed', label: '固定请求数' },
       { value: 'duration', label: '持续时长' },
       { value: 'ramp', label: '并发爬坡' },
     ] },
-    { path: 'load.totalRequests', label: '每模型请求数', type: 'number', min: 1, max: 200000, defaultValue: 20, span: 4,
+    { path: 'load.totalRequests', label: '每模型请求数', type: 'number', min: 1, defaultValue: 20, span: 4,
       when: get => (get('load.mode') || 'fixed') === 'fixed' },
-    { path: 'load.concurrency', label: '并发', type: 'number', min: 1, max: 500, defaultValue: 5, span: 4,
+    { path: 'load.concurrency', label: '并发', type: 'number', min: 1, defaultValue: 5, span: 4,
       when: get => (get('load.mode') || 'fixed') !== 'ramp' },
-    { path: 'load.durationSec', label: '持续秒数', type: 'number', min: 5, max: 3600, step: 5, defaultValue: 60, span: 4,
+    { path: 'load.durationSec', label: '持续秒数', type: 'number', min: 5, step: 5, defaultValue: 60, span: 4,
       when: get => get('load.mode') === 'duration' },
-    { path: 'load.rampStart', label: '起始并发', type: 'number', min: 1, max: 500, defaultValue: 1, span: 4,
+    { path: 'load.rampStart', label: '起始并发', type: 'number', min: 1, defaultValue: 1, span: 4,
       when: get => get('load.mode') === 'ramp' },
-    { path: 'load.rampEnd', label: '结束并发', type: 'number', min: 1, max: 500, defaultValue: 10, span: 4,
+    { path: 'load.rampEnd', label: '结束并发', type: 'number', min: 1, defaultValue: 10, span: 4,
       when: get => get('load.mode') === 'ramp' },
-    { path: 'load.rampStep', label: '步长', type: 'number', min: 1, max: 500, defaultValue: 2, span: 4,
+    { path: 'load.rampStep', label: '步长', type: 'number', min: 1, defaultValue: 2, span: 4,
       when: get => get('load.mode') === 'ramp' },
-    { path: 'load.rampStepSec', label: '每阶段秒数', type: 'number', min: 3, max: 600, defaultValue: 10, span: 4,
+    { path: 'load.rampStepSec', label: '每阶段秒数', type: 'number', min: 3, defaultValue: 10, span: 4,
       when: get => get('load.mode') === 'ramp' },
     { path: 'load.rpsLimit', label: 'RPS 上限', type: 'number', min: 0, step: 1, defaultValue: 0, span: 4 },
     { path: 'parallelModels', label: '多模型并行', type: 'switch', defaultValue: false, span: 4 },
     { path: 'captureBodies', label: '保存请求/响应正文', type: 'switch', defaultValue: false, span: 4 },
     { path: 'tokenizerStrategy', label: '缺失 usage 估算', type: 'select', optionsKey: 'tokenizers', defaultValue: 'auto', span: 4 },
-    { path: 'timeoutMs', label: '单请求超时（ms）', type: 'number', min: 1000, max: 600000, step: 1000, defaultValue: 120000, span: 6 },
-    ...RETRY_FIELDS,
+    { path: 'timeoutMs', label: '单请求超时（ms）', type: 'number', min: 1000, step: 1000, defaultValue: 120000, span: 6 },
+    ...STRESS_RETRY_FIELDS,
   ],
   cache_hit: [
     { path: 'apiStyle', label: '接口（OpenAI）', type: 'select', defaultValue: 'chat', span: 4, options: [

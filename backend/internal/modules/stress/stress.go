@@ -88,9 +88,6 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 	if len(models) == 0 {
 		return nil, fmt.Errorf("请至少选择一个模型")
 	}
-	if len(models) > 50 {
-		return nil, fmt.Errorf("一次最多测试 50 个模型")
-	}
 	c.Models = models
 	seenPrompts := map[string]bool{}
 	promptIDs := make([]string, 0, len(c.PromptIDs))
@@ -102,9 +99,6 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 		seenPrompts[id] = true
 		promptIDs = append(promptIDs, id)
 	}
-	if len(promptIDs) > 200 {
-		return nil, fmt.Errorf("提示词数量不能超过 200")
-	}
 	c.PromptIDs = promptIDs
 	if len(c.PromptIDs) == 0 && strings.TrimSpace(c.Request.Prompt) == "" {
 		return nil, fmt.Errorf("请输入测试提示词，或选择提示词库中的提示词")
@@ -112,20 +106,17 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 	if c.Request.MaxTokens <= 0 {
 		c.Request.MaxTokens = 256
 	}
-	if c.Request.MaxTokens > 32000 {
-		return nil, fmt.Errorf("maxTokens 不能超过 32000")
+	if c.Request.Temperature != nil && *c.Request.Temperature < 0 {
+		return nil, fmt.Errorf("temperature 不能为负数")
 	}
-	if c.Request.Temperature != nil && (*c.Request.Temperature < 0 || *c.Request.Temperature > 2) {
-		return nil, fmt.Errorf("temperature 必须在 0-2 之间")
-	}
-	if c.Request.TopP != nil && (*c.Request.TopP < 0 || *c.Request.TopP > 1) {
-		return nil, fmt.Errorf("topP 必须在 0-1 之间")
+	if c.Request.TopP != nil && *c.Request.TopP < 0 {
+		return nil, fmt.Errorf("topP 不能为负数")
 	}
 	if c.TimeoutMs <= 0 {
 		c.TimeoutMs = 120000
 	}
-	if c.TimeoutMs < 1000 || c.TimeoutMs > 600000 {
-		return nil, fmt.Errorf("超时时间必须在 1-600 秒之间")
+	if c.TimeoutMs < 1000 {
+		return nil, fmt.Errorf("超时时间不能小于 1 秒")
 	}
 	if c.Load.Mode == "" {
 		c.Load.Mode = "fixed"
@@ -135,12 +126,9 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 		if c.Load.TotalRequests <= 0 {
 			c.Load.TotalRequests = 20
 		}
-		if c.Load.TotalRequests > 200000 {
-			return nil, fmt.Errorf("固定请求数不能超过 200000")
-		}
 	case "duration":
-		if c.Load.DurationSec < 5 || c.Load.DurationSec > 3600 {
-			return nil, fmt.Errorf("持续时长必须在 5-3600 秒之间")
+		if c.Load.DurationSec < 5 {
+			return nil, fmt.Errorf("持续时长不能小于 5 秒")
 		}
 	case "ramp":
 		if c.Load.RampStart < 1 {
@@ -152,11 +140,8 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 		if c.Load.RampStep < 1 {
 			c.Load.RampStep = 1
 		}
-		if c.Load.RampStepSec < 3 || c.Load.RampStepSec > 600 {
-			return nil, fmt.Errorf("每个爬坡阶段必须为 3-600 秒")
-		}
-		if c.Load.RampEnd > 500 {
-			return nil, fmt.Errorf("并发不能超过 500")
+		if c.Load.RampStepSec < 3 {
+			return nil, fmt.Errorf("每个爬坡阶段不能少于 3 秒")
 		}
 	default:
 		return nil, fmt.Errorf("未知压测模式: %s", c.Load.Mode)
@@ -164,14 +149,8 @@ func (m *Module) Validate(raw json.RawMessage) (any, error) {
 	if c.Load.Concurrency <= 0 {
 		c.Load.Concurrency = 5
 	}
-	if c.Load.Concurrency > 500 {
-		return nil, fmt.Errorf("并发不能超过 500")
-	}
 	if c.Load.RPSLimit < 0 {
 		return nil, fmt.Errorf("RPS 限制不能为负数")
-	}
-	if c.Load.Mode == "fixed" && int64(len(c.Models))*int64(c.Load.TotalRequests) > 200000 {
-		return nil, fmt.Errorf("总请求数（模型数×请求数）不能超过 200000")
 	}
 	strategy, ok := tokens.ParseStrategy(c.TokenizerStrategy)
 	if !ok {
@@ -208,7 +187,7 @@ func (m *Module) Run(ctx context.Context, sess *engine.Session, cfgAny any) erro
 		}
 	}
 	if cfg.Load.Mode == "fixed" {
-		sess.SetPlanned(int64(len(cfg.Models)) * int64(cfg.Load.TotalRequests))
+		sess.SetPlanned(plannedTotal(len(cfg.Models), cfg.Load.TotalRequests))
 	}
 	sess.SetRateLimit(cfg.Load.RPSLimit)
 
@@ -236,7 +215,7 @@ func (m *Module) Run(ctx context.Context, sess *engine.Session, cfgAny any) erro
 			Stream:            cfg.Request.Stream,
 			Stop:              cfg.Request.Stop,
 			Seed:              cfg.Request.Seed,
-			Timeout:           time.Duration(cfg.TimeoutMs) * time.Millisecond,
+			Timeout:           millisecondsDuration(cfg.TimeoutMs),
 			Retry:             cfg.Retry,
 			Capture:           cfg.CaptureBodies,
 			TokenizerStrategy: tokens.Strategy(cfg.TokenizerStrategy),
@@ -255,18 +234,22 @@ func (m *Module) Run(ctx context.Context, sess *engine.Session, cfgAny any) erro
 			})
 		case "duration":
 			sess.SetPhase("持续压测 " + ms.Model)
-			m.runDuration(ctx, sess, ms.Model, time.Duration(cfg.Load.DurationSec)*time.Second, cfg.Load.Concurrency, func(idx, worker int) engine.ExecRequest {
+			m.runDuration(ctx, sess, ms.Model, secondsDuration(cfg.Load.DurationSec), cfg.Load.Concurrency, func(idx, worker int) engine.ExecRequest {
 				return makeReq(ms, prompts[0], idx, worker, cfg.Load.Concurrency)
 			})
 		case "ramp":
-			for level := cfg.Load.RampStart; level <= cfg.Load.RampEnd; level += cfg.Load.RampStep {
+			for level := cfg.Load.RampStart; level <= cfg.Load.RampEnd; {
 				if ctx.Err() != nil {
 					break
 				}
 				sess.SetPhase(fmt.Sprintf("%s 并发 %d", ms.Model, level))
-				m.runDuration(ctx, sess, ms.Model, time.Duration(cfg.Load.RampStepSec)*time.Second, level, func(idx, worker int) engine.ExecRequest {
+				m.runDuration(ctx, sess, ms.Model, secondsDuration(cfg.Load.RampStepSec), level, func(idx, worker int) engine.ExecRequest {
 					return makeReq(ms, prompts[0], idx, worker, level)
 				})
+				if level > cfg.Load.RampEnd-cfg.Load.RampStep {
+					break
+				}
+				level += cfg.Load.RampStep
 			}
 		}
 	}
@@ -291,6 +274,44 @@ func (m *Module) Run(ctx context.Context, sess *engine.Session, cfgAny any) erro
 		}
 	}
 	return ctx.Err()
+}
+
+const maxDuration = time.Duration(1<<63 - 1)
+
+// secondsDuration / millisecondsDuration 在上限取消后仍避免换算成
+// time.Duration 时溢出为负数；超出可表示范围时饱和为最大时长。
+func secondsDuration(sec int) time.Duration {
+	if sec <= 0 {
+		return 0
+	}
+	if int64(sec) > int64(maxDuration)/int64(time.Second) {
+		return maxDuration
+	}
+	return time.Duration(sec) * time.Second
+}
+
+func millisecondsDuration(ms int) time.Duration {
+	if ms <= 0 {
+		return 0
+	}
+	if int64(ms) > int64(maxDuration)/int64(time.Millisecond) {
+		return maxDuration
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+// plannedTotal 计算固定压测总请求数，超出 int64 时饱和，避免进度与取消统计出现负数。
+func plannedTotal(models, perModel int) int64 {
+	if models <= 0 || perModel <= 0 {
+		return 0
+	}
+	const maxInt64 = int64(^uint64(0) >> 1)
+	m := int64(models)
+	p := int64(perModel)
+	if m > maxInt64/p {
+		return maxInt64
+	}
+	return m * p
 }
 
 func (m *Module) runFixed(ctx context.Context, sess *engine.Session, modelName string, total, conc int, makeReq func(idx, worker int) engine.ExecRequest) {

@@ -536,28 +536,41 @@ func (s *Store) GetPrompts(ids []string) ([]model.Prompt, error) {
 	if len(ids) == 0 {
 		return s.ListPrompts()
 	}
-	ph := make([]string, len(ids))
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		ph[i] = "?"
-		args[i] = id
-	}
-	rows, err := s.db.Query(`SELECT id,name,category,content,builtin,token_overrides_json,token_overrides_hash,created_at,updated_at FROM prompts WHERE id IN (`+strings.Join(ph, ",")+`)`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	const chunkSize = 500
 	byID := map[string]model.Prompt{}
-	for rows.Next() {
-		var p model.Prompt
-		var builtin int
-		var overrides, hash string
-		if err := rows.Scan(&p.ID, &p.Name, &p.Category, &p.Content, &builtin, &overrides, &hash, &p.CreatedAt, &p.UpdatedAt); err != nil {
+	for start := 0; start < len(ids); start += chunkSize {
+		end := start + chunkSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		ph := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			ph[i] = "?"
+			args[i] = id
+		}
+		rows, err := s.db.Query(`SELECT id,name,category,content,builtin,token_overrides_json,token_overrides_hash,created_at,updated_at FROM prompts WHERE id IN (`+strings.Join(ph, ",")+`)`, args...)
+		if err != nil {
 			return nil, err
 		}
-		p.Builtin = builtin != 0
-		parsePromptOverrides(&p, overrides, hash)
-		byID[p.ID] = p
+		for rows.Next() {
+			var p model.Prompt
+			var builtin int
+			var overrides, hash string
+			if err := rows.Scan(&p.ID, &p.Name, &p.Category, &p.Content, &builtin, &overrides, &hash, &p.CreatedAt, &p.UpdatedAt); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			p.Builtin = builtin != 0
+			parsePromptOverrides(&p, overrides, hash)
+			byID[p.ID] = p
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
 	}
 	out := make([]model.Prompt, 0, len(ids))
 	for _, id := range ids {
@@ -565,7 +578,7 @@ func (s *Store) GetPrompts(ids []string) ([]model.Prompt, error) {
 			out = append(out, p)
 		}
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (s *Store) SavePrompt(p *model.Prompt) error {

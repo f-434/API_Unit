@@ -134,10 +134,10 @@ export default function StressNew() {
             </Col>
           </Row>
           <Row gutter={[14, 6]}>
-            <Col xs={12} lg={4}><Form.Item name="maxTokens" label="maxTokens"><InputNumber min={1} max={32000} style={{ width: '100%' }} /></Form.Item></Col>
-            <Col xs={12} lg={4}><Form.Item name="temperature" label="temperature"><InputNumber min={0} max={2} step={0.1} style={{ width: '100%' }} /></Form.Item></Col>
-            <Col xs={12} lg={4}><Form.Item name="topP" label="top_p（可空）"><InputNumber min={0} max={1} step={0.05} style={{ width: '100%' }} /></Form.Item></Col>
-            <Col xs={12} lg={4}><Form.Item name="timeoutSec" label="单请求超时（秒）"><InputNumber min={1} max={600} style={{ width: '100%' }} /></Form.Item></Col>
+            <Col xs={12} lg={4}><Form.Item name="maxTokens" label="maxTokens"><InputNumber min={1} style={{ width: '100%' }} /></Form.Item></Col>
+            <Col xs={12} lg={4}><Form.Item name="temperature" label="temperature"><InputNumber min={0} step={0.1} style={{ width: '100%' }} /></Form.Item></Col>
+            <Col xs={12} lg={4}><Form.Item name="topP" label="top_p（可空）"><InputNumber min={0} step={0.05} style={{ width: '100%' }} /></Form.Item></Col>
+            <Col xs={12} lg={4}><Form.Item name="timeoutSec" label="单请求超时（秒）"><InputNumber min={1} style={{ width: '100%' }} /></Form.Item></Col>
             <Col xs={12} lg={3}><Form.Item name="stream" label="流式" valuePropName="checked"><Switch /></Form.Item></Col>
             <Col xs={12} lg={5}>
               <Form.Item name="tokenizerStrategy" label="缺失 usage 时的估算">
@@ -158,22 +158,22 @@ export default function StressNew() {
           </Form.Item>
           {mode === 'fixed' && (
             <Row gutter={[14, 6]}>
-              <Col xs={12} lg={6}><Form.Item name="totalRequests" label="每模型请求数"><InputNumber min={1} max={200000} style={{ width: '100%' }} /></Form.Item></Col>
-              <Col xs={12} lg={6}><Form.Item name="concurrency" label="并发"><InputNumber min={1} max={500} style={{ width: '100%' }} /></Form.Item></Col>
+              <Col xs={12} lg={6}><Form.Item name="totalRequests" label="每模型请求数"><InputNumber min={1} style={{ width: '100%' }} /></Form.Item></Col>
+              <Col xs={12} lg={6}><Form.Item name="concurrency" label="并发"><InputNumber min={1} style={{ width: '100%' }} /></Form.Item></Col>
             </Row>
           )}
           {mode === 'duration' && (
             <Row gutter={[14, 6]}>
-              <Col xs={12} lg={6}><Form.Item name="durationSec" label="持续秒数"><InputNumber min={5} max={3600} style={{ width: '100%' }} /></Form.Item></Col>
-              <Col xs={12} lg={6}><Form.Item name="concurrency" label="并发"><InputNumber min={1} max={500} style={{ width: '100%' }} /></Form.Item></Col>
+              <Col xs={12} lg={6}><Form.Item name="durationSec" label="持续秒数"><InputNumber min={5} style={{ width: '100%' }} /></Form.Item></Col>
+              <Col xs={12} lg={6}><Form.Item name="concurrency" label="并发"><InputNumber min={1} style={{ width: '100%' }} /></Form.Item></Col>
             </Row>
           )}
           {mode === 'ramp' && (
             <Row gutter={[14, 6]}>
-              <Col xs={12} lg={4}><Form.Item name="rampStart" label="起始并发"><InputNumber min={1} max={500} style={{ width: '100%' }} /></Form.Item></Col>
-              <Col xs={12} lg={4}><Form.Item name="rampEnd" label="结束并发"><InputNumber min={1} max={500} style={{ width: '100%' }} /></Form.Item></Col>
-              <Col xs={12} lg={4}><Form.Item name="rampStep" label="步长"><InputNumber min={1} max={500} style={{ width: '100%' }} /></Form.Item></Col>
-              <Col xs={12} lg={4}><Form.Item name="rampStepSec" label="每阶段秒数"><InputNumber min={3} max={600} style={{ width: '100%' }} /></Form.Item></Col>
+              <Col xs={12} lg={4}><Form.Item name="rampStart" label="起始并发"><InputNumber min={1} style={{ width: '100%' }} /></Form.Item></Col>
+              <Col xs={12} lg={4}><Form.Item name="rampEnd" label="结束并发"><InputNumber min={1} style={{ width: '100%' }} /></Form.Item></Col>
+              <Col xs={12} lg={4}><Form.Item name="rampStep" label="步长"><InputNumber min={1} style={{ width: '100%' }} /></Form.Item></Col>
+              <Col xs={12} lg={4}><Form.Item name="rampStepSec" label="每阶段秒数"><InputNumber min={3} style={{ width: '100%' }} /></Form.Item></Col>
             </Row>
           )}
           <Row gutter={[14, 6]}>
@@ -194,9 +194,9 @@ export default function StressNew() {
         <div className="panel">
           <div className="panel-title">4. 重试策略</div>
           <Row gutter={[14, 6]}>
-            <Col xs={12} lg={4}><Form.Item name="maxRetries" label="最大重试"><InputNumber min={0} max={10} style={{ width: '100%' }} /></Form.Item></Col>
-            <Col xs={12} lg={4}><Form.Item name="backoffMs" label="退避基数 ms"><InputNumber min={0} max={60000} style={{ width: '100%' }} /></Form.Item></Col>
-            <Col xs={12} lg={4}><Form.Item name="maxBackoffMs" label="最大退避 ms"><InputNumber min={0} max={120000} style={{ width: '100%' }} /></Form.Item></Col>
+            <Col xs={12} lg={4}><Form.Item name="maxRetries" label="最大重试"><InputNumber min={0} style={{ width: '100%' }} /></Form.Item></Col>
+            <Col xs={12} lg={4}><Form.Item name="backoffMs" label="退避基数 ms"><InputNumber min={0} style={{ width: '100%' }} /></Form.Item></Col>
+            <Col xs={12} lg={4}><Form.Item name="maxBackoffMs" label="最大退避 ms"><InputNumber min={0} style={{ width: '100%' }} /></Form.Item></Col>
             <Col xs={8} lg={3}><Form.Item name="retryOn429" label="429" valuePropName="checked"><Switch /></Form.Item></Col>
             <Col xs={8} lg={3}><Form.Item name="retryOn5xx" label="5xx/流中断" valuePropName="checked"><Switch /></Form.Item></Col>
             <Col xs={8} lg={3}><Form.Item name="retryOnNetwork" label="网络错误" valuePropName="checked"><Switch /></Form.Item></Col>

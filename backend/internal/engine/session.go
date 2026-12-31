@@ -515,13 +515,17 @@ func (s *Session) Exec(ctx context.Context, req ExecRequest) (model.Item, bool) 
 		if attempt >= maxAttempts || !shouldRetry(out, lastErr, req.Retry, ctx) {
 			break
 		}
-		delay := time.Duration(backoff) * time.Millisecond
+		delay := millisecondsDuration(backoff)
+		maxDelay := millisecondsDuration(maxBackoff)
 		for i := 1; i < attempt; i++ {
-			delay *= 2
-			if delay > time.Duration(maxBackoff)*time.Millisecond {
-				delay = time.Duration(maxBackoff) * time.Millisecond
+			if delay >= maxDelay/2 {
+				delay = maxDelay
 				break
 			}
+			delay *= 2
+		}
+		if delay > maxDelay {
+			delay = maxDelay
 		}
 		if ra := retryAfter(out); ra > delay {
 			delay = ra
@@ -891,17 +895,28 @@ func dedupeStrings(in []string) []string {
 	return out
 }
 
-// maxRetryAttempts 是单次请求允许的最大重试次数，避免超限配置造成长期空转，
-// 也防止 MaxRetries+1 在极端值下溢出。
-const maxRetryAttempts = 10
+const maxDuration = time.Duration(1<<63 - 1)
+
+// millisecondsDuration 将毫秒数换算为 time.Duration，超出范围时饱和，
+// 避免取消上限后的极大退避值溢出为负数。
+func millisecondsDuration(ms int) time.Duration {
+	if ms <= 0 {
+		return 0
+	}
+	if int64(ms) > int64(maxDuration)/int64(time.Millisecond) {
+		return maxDuration
+	}
+	return time.Duration(ms) * time.Millisecond
+}
 
 func retryAttempts(p RetryPolicy) int {
 	n := p.MaxRetries
 	if n < 0 {
 		n = 0
 	}
-	if n > maxRetryAttempts {
-		n = maxRetryAttempts
+	maxInt := int(^uint(0) >> 1)
+	if n >= maxInt {
+		return maxInt
 	}
 	return n + 1
 }
