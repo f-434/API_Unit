@@ -83,7 +83,6 @@ func (r *modelRun) runOpenAISignature() {
 				break
 			}
 			toolRetries++
-			toolChoice = "auto"
 			prompt = openaiSignatureStrongPrompt(r.challenge.Nonce)
 			fallback = appendFallback(fallback, "未产生工具调用，已用强化提示重试一次")
 			res = postRound1(prompt, toolChoice)
@@ -332,12 +331,12 @@ func openaiSignatureReasoningRejected(res httpResult) bool {
 		return false
 	}
 	s := message + " " + code + " " + raw
-	if strings.Contains(s, "reasoning.effort") {
-		return true
-	}
 	if strings.Contains(s, "tool_choice") || strings.Contains(s, "tool choice") ||
 		strings.Contains(s, "encrypted_content") || strings.Contains(s, "include") {
 		return false
+	}
+	if strings.Contains(s, "reasoning.effort") {
+		return true
 	}
 	if !strings.Contains(s, "reasoning") {
 		return false

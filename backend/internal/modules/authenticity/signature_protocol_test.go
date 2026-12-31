@@ -515,6 +515,7 @@ func TestOpenAISignatureReasoningRejectedClassification(t *testing.T) {
 		{"message only", `{"error":{"message":"Unsupported parameter: 'reasoning' is not supported with this model."}}`, true},
 		{"tool choice mentions reasoning models", `{"error":{"message":"Invalid value for 'tool_choice': 'required' is not supported with reasoning models","param":"tool_choice"}}`, false},
 		{"include encrypted content", `{"error":{"message":"Include reasoning.encrypted_content is not supported","param":"include"}}`, false},
+		{"tool choice mentions reasoning effort", `{"error":{"message":"Invalid value for 'tool_choice': 'required' is not supported when reasoning.effort is set","param":null}}`, false},
 		{"unrelated error", `{"error":{"message":"The model does not exist","code":"model_not_found"}}`, false},
 	}
 	for _, tc := range cases {
