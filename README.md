@@ -297,7 +297,7 @@ Base URL 支持带或不带 `/v1`、`/v1beta`、`/v1/chat/completions` 等后缀
 4. **思维签名真实性**（Gemini / Claude / GPT）：
    - Gemini：先让模型调用 `check_flight(AA100)` 并拿到带 `thoughtSignature` 的 functionCall；再把真实签名回放一次，要求 200 且使用工具结果；最后用伪造签名 `xxxxxxxxxxxx` 回放，真实 Gemini 应返回 400。伪造签名仍返回 200 视为「签名未被上游校验」，结论至少为可疑。
    - Claude：开启 thinking 并调用 `check_flight(AA100)`，提取 thinking block 的 signature；真实 signature 连同 tool_result 回放要求 200 且使用工具结果；篡改 signature 回放，真实 Claude 应返回 400。
-   - GPT（OpenAI 协议）：通过 Responses API（`store=false`、`include=["reasoning.encrypted_content"]`）拿到 reasoning item 的 `encrypted_content` 与 function_call；真实 encrypted_content 回放并附 `function_call_output` 要求 200 且使用工具结果；篡改 encrypted_content 回放，真实上游应返回 400。
+   - GPT（OpenAI 协议）：通过 Responses API（`store=false`、`include=["reasoning.encrypted_content"]`、推理模型显式设置 `reasoning.effort`）配合需要推理的提示词触发 reasoning item，拿到 `encrypted_content` 与 function_call（上游拒绝 `reasoning` 参数时自动回退为不指定）；真实 encrypted_content 回放并附 `function_call_output` 要求 200 且使用工具结果；篡改 encrypted_content 回放，真实上游应返回 400。
    - 模型不支持或未返回对应签名时记 N/A。
 5. **流式响应真实性（可选，默认关闭）**：按配置次数（默认 3 次，串行执行）发起真实流式请求（OpenAI / Azure 走 Chat Completions，Claude 走 Messages，Gemini 走 `streamGenerateContent?alt=sse`，自动识别 AI Studio 与 Vertex），记录每个 SSE 事件到达时间并校验官方字段、内容增量分块数与时间分布。整段回答仅 1 个内容块，或内容块全部集中在响应末尾窗口且分块明显偏少时判为伪流式，模型结论标为「可疑」；仅有时间集中但分块正常时只作警告。报告中「流式明细」可并排查看每次结果、指标与内容块到达时间线；Vertex 目标需将 Base URL 配到 `/v1/projects/{project}/locations/{location}/publishers/google` 资源根路径，并使用 Bearer access token。
 6. **输入/响应完整性（Gemini，可选，默认关闭）**：面向 Gemini 原生接口检测入口网关常见的改写/吞包问题，所有阈值均在配置中可调：
